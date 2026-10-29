@@ -120,6 +120,7 @@ for (const { processor, name, datasheet, chip, registers, config, example } of C
     ...(chip.ccp.length ? ['#define ENKI_HAS_CCP'] : []),
     ...(chip.analogInputs ? ['#define ENKI_HAS_ADC'] : []),
     ...(chip.mssp ? ['#define ENKI_HAS_MSSP'] : []),
+    ...(chip.usart ? ['#define ENKI_HAS_USART'] : []),
     '',
     '/*',
     ' * The configuration word, at program address 0x2007. Combine settings with &:',

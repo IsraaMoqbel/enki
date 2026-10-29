@@ -1,0 +1,198 @@
+import { BOARD_IDS, PIC_CLOCK_HZ, type BoardId } from '../shared/compileApi';
+import type { Block, Flowchart, Variable } from './flowchart/model';
+import { PART_TYPES } from './parts/partTypes';
+import type { PartConfig, PartKind } from './parts/types';
+
+// A project as a file (Save and Open) and as a link (Share). Both hold the same JSON; a link carries it compressed
+// after #project=, and browsers don't send what's after # to any server. Files and links can come from anyone, so
+// reading one checks every field and keeps only the fields Enki knows.
+
+/** Everything the user made. */
+export interface Project {
+  board: BoardId;
+  /** The tab that was open. */
+  view: 'code' | 'flowchart';
+  flowchart: Flowchart;
+  parts: PartConfig[];
+  /** The Code tab's program for the Arduino boards ("arduino") and for each PIC chip, by board id. */
+  code: Record<string, string>;
+}
+
+/** The project format's version, saved in the "enki" field. A change that older Enki can't read increases it. */
+const VERSION = 1;
+export const PROJECT_EXTENSION = '.enki';
+/** Files and links bigger than this aren't read: a project is a few kilobytes. */
+export const MAX_PROJECT_BYTES = 2_000_000;
+const LINK_PREFIX = '#project=';
+// Deeper nesting than this isn't something people build, and reading it could overflow the stack.
+const MAX_DEPTH = 50;
+const CODE_KEYS = ['arduino', ...Object.keys(PIC_CLOCK_HZ)];
+
+export function projectToJson(project: Project): string {
+  return JSON.stringify({ enki: VERSION, ...project });
+}
+
+/** Reads a project saved by projectToJson. Throws an Error that says what's wrong. */
+export function projectFromJson(text: string): Project {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error('This isn’t an Enki project.');
+  }
+  if (!isRecord(value) || typeof value.enki !== 'number') throw new Error('This isn’t an Enki project.');
+  if (value.enki > VERSION) throw new Error('This project was saved by a newer version of Enki.');
+
+  const blockIds = new Set<string>();
+  const flowchart = record(value.flowchart, 'the flowchart');
+  const parts = list(value.parts, 'the parts').map(readPart);
+  if (new Set(parts.map((part) => part.id)).size < parts.length) damaged('two parts have the same id');
+  const code = record(value.code, 'the code');
+  return {
+    board: oneOf(value.board, BOARD_IDS, 'the board'),
+    view: oneOf(value.view, ['code', 'flowchart'] as const, 'the open tab'),
+    flowchart: {
+      variables: list(flowchart.variables, 'the variables').map(readVariable),
+      setup: readBlocks(flowchart.setup, blockIds, 0),
+      loop: readBlocks(flowchart.loop, blockIds, 0),
+    },
+    parts,
+    code: Object.fromEntries(CODE_KEYS.filter((key) => key in code).map((key) => [key, string(code[key], 'a program')])),
+  };
+}
+
+/** A link that opens `project`: `page` (this page's address) with the project after #project=. */
+export async function projectLink(project: Project, page: string): Promise<string> {
+  const json = new TextEncoder().encode(projectToJson(project));
+  return `${page}${LINK_PREFIX}${toBase64Url(await pipe(json, new CompressionStream('deflate-raw')))}`;
+}
+
+/** The project in a page address's hash (location.hash), or null if it has none. Throws an Error if it can't be read. */
+export async function projectFromHash(hash: string): Promise<Project | null> {
+  if (!hash.startsWith(LINK_PREFIX)) return null;
+  let json: Uint8Array;
+  try {
+    json = await pipe(fromBase64Url(hash.slice(LINK_PREFIX.length)), new DecompressionStream('deflate-raw'), MAX_PROJECT_BYTES);
+  } catch {
+    throw new Error('This link’s project is cut short or damaged. Ask for the link again.');
+  }
+  return projectFromJson(new TextDecoder().decode(json));
+}
+
+/** `bytes` through a compression or decompression stream. Throws past `limit` bytes of output. */
+async function pipe(bytes: Uint8Array, transform: CompressionStream | DecompressionStream, limit = Infinity): Promise<Uint8Array> {
+  const reader = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(transform).getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let read = await reader.read(); !read.done; read = await reader.read()) {
+    size += read.value.length;
+    if (size > limit) {
+      await reader.cancel();
+      throw new Error('Too big');
+    }
+    chunks.push(read.value);
+  }
+  const all = new Uint8Array(size);
+  chunks.reduce((offset, chunk) => (all.set(chunk, offset), offset + chunk.length), 0);
+  return all;
+}
+
+/** Base64 with - and _ for + and /, and no padding, so it needs no escaping in a link. */
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(text: string): Uint8Array {
+  return Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (character) => character.charCodeAt(0));
+}
+
+function damaged(what: string): never {
+  throw new Error(`This project is damaged: ${what}.`);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function record(value: unknown, what: string): Record<string, unknown> {
+  return isRecord(value) ? value : damaged(`${what} is missing`);
+}
+
+function list(value: unknown, what: string): unknown[] {
+  return Array.isArray(value) ? value : damaged(`${what} are missing`);
+}
+
+function string(value: unknown, what: string): string {
+  return typeof value === 'string' ? value : damaged(`${what} isn’t text`);
+}
+
+function oneOf<T extends string>(value: unknown, options: readonly T[], what: string): T {
+  return options.includes(value as T) ? (value as T) : damaged(`Enki doesn’t know ${what} “${String(value)}”`);
+}
+
+function strings(value: unknown, what: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(record(value, what)).map(([key, text]) => [key, string(text, what)]));
+}
+
+function readVariable(value: unknown): Variable {
+  const variable = record(value, 'a variable');
+  return {
+    name: string(variable.name, 'a variable’s name'),
+    type: oneOf(variable.type, ['whole', 'decimal', 'boolean'] as const, 'the variable type'),
+    initial: string(variable.initial, 'a variable’s start value'),
+  };
+}
+
+function readPart(value: unknown): PartConfig {
+  const part = record(value, 'a part');
+  const kind = oneOf(part.kind, Object.keys(PART_TYPES) as PartKind[], 'the part');
+  const type = PART_TYPES[kind];
+  const pins = strings(part.pins, 'a part’s pins');
+  const read: PartConfig = {
+    id: string(part.id, 'a part’s id'),
+    kind,
+    name: string(part.name, 'a part’s name'),
+    pins: Object.fromEntries(type.pins.map((pin) => [pin.id, pins[pin.id] ?? damaged(`a part has no ${pin.label} pin`)])),
+  };
+  if (type.value && typeof part.value === 'number' && Number.isFinite(part.value)) {
+    read.value = Math.min(Math.max(part.value, type.value.min), type.value.max);
+  }
+  if (type.variants?.some((variant) => variant.id === part.variant)) read.variant = part.variant as string;
+  return read;
+}
+
+function readBlocks(value: unknown, ids: Set<string>, depth: number): Block[] {
+  if (depth > MAX_DEPTH) damaged('blocks are nested too deeply');
+  return list(value, 'blocks').map((item) => readBlock(item, ids, depth));
+}
+
+function readBlock(value: unknown, ids: Set<string>, depth: number): Block {
+  const block = record(value, 'a block');
+  const id = string(block.id, 'a block’s id');
+  if (ids.has(id)) damaged('two blocks have the same id');
+  ids.add(id);
+  const text = (field: string) => string(block[field], `a block’s ${field}`);
+  const inner = (field: string) => readBlocks(block[field], ids, depth + 1);
+  switch (block.type) {
+    case 'writePin':
+      return { id, type: 'writePin', pin: text('pin'), level: oneOf(block.level, ['HIGH', 'LOW'] as const, 'the level') };
+    case 'delay':
+      return { id, type: 'delay', milliseconds: text('milliseconds') };
+    case 'setVariable':
+      return { id, type: 'setVariable', variable: text('variable'), value: text('value') };
+    case 'if':
+      return { id, type: 'if', condition: text('condition'), then: inner('then'), else: inner('else') };
+    case 'repeat':
+      return { id, type: 'repeat', times: text('times'), body: inner('body') };
+    case 'while':
+      return { id, type: 'while', condition: text('condition'), body: inner('body') };
+    case 'partAction':
+      return { id, type: 'partAction', partId: text('partId'), action: text('action'), settings: strings(block.settings, 'a block’s settings') };
+    case 'print':
+      return { id, type: 'print', text: text('text'), newLine: block.newLine !== false };
+    default:
+      return damaged(`Enki doesn’t know the block “${String(block.type)}”`);
+  }
+}

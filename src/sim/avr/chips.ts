@@ -21,6 +21,7 @@ import {
   timer1Config,
   timer2Config,
   twiConfig,
+  usart0Config,
   attinyTimer1Config,
   type ADCConfig,
   type ADCMuxConfiguration,
@@ -30,6 +31,9 @@ import {
   type AVRTimerConfig,
   type TWIConfig,
 } from 'avr8js';
+
+// avr8js doesn't export the type of its USART configurations.
+type USARTConfig = typeof usart0Config;
 
 /** The parts of an AVR chip that the simulator needs to know about. */
 export interface AvrChip {
@@ -44,6 +48,8 @@ export interface AvrChip {
   adc: ADCConfig;
   /** The I2C controller ("two-wire interface"), on chips that have one. */
   twi?: TWIConfig;
+  /** The serial port Arduino's Serial uses (USART0), on chips that have one. */
+  usart?: USARTConfig;
   /** Data addresses of GPIOR0, GPIOR1 and GPIOR2, which the flowchart debugger uses (see avrBoard.ts). */
   gpior: [number, number, number];
 }
@@ -56,6 +62,7 @@ export const ATMEGA328P: AvrChip = {
   timers: [timer0Config, timer1Config, timer2Config],
   adc: adcConfig,
   twi: twiConfig,
+  usart: usart0Config,
   gpior: [0x3e, 0x4a, 0x4b],
 };
 
@@ -259,5 +266,12 @@ export const ATMEGA2560: AvrChip = {
   },
   // Same registers as the ATmega328P; only the interrupt vector differs.
   twi: { ...twiConfig, twiInterrupt: vector(39) },
+  // USART0 has the ATmega328P's registers, at vectors 25 (receive), 26 (data register empty) and 27 (transmit).
+  usart: {
+    ...usart0Config,
+    rxCompleteInterrupt: vector(25),
+    dataRegisterEmptyInterrupt: vector(26),
+    txCompleteInterrupt: vector(27),
+  },
   gpior: [0x3e, 0x4a, 0x4b],
 };

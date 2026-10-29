@@ -1,6 +1,6 @@
 import type { PartConfig } from '../parts/types';
 import type { PinName } from '../sim/board';
-import { PART_CODE } from './partCode';
+import { PART_CODE, isQuotedText } from './partCode';
 
 // A flowchart is stored as a tree: Setup and Loop each hold a list of blocks, and If, Repeat and While blocks hold
 // lists of their own. Expressions (conditions, times, values) are kept as the text the user typed; see expression.ts.
@@ -57,7 +57,25 @@ export interface PartActionBlock {
   settings: Record<string, string>;
 }
 
-export type Block = WritePinBlock | DelayBlock | SetVariableBlock | IfBlock | RepeatBlock | WhileBlock | PartActionBlock;
+/** Shows text or a value in the serial monitor, as Arduino's Serial.print and println do. */
+export interface PrintBlock {
+  id: string;
+  type: 'print';
+  /** "Quoted text", or a value. */
+  text: string;
+  /** Whether a new line starts after it (println). */
+  newLine: boolean;
+}
+
+export type Block =
+  | WritePinBlock
+  | DelayBlock
+  | SetVariableBlock
+  | IfBlock
+  | RepeatBlock
+  | WhileBlock
+  | PartActionBlock
+  | PrintBlock;
 export type BlockType = Block['type'];
 
 export type VariableType = 'whole' | 'decimal' | 'boolean';
@@ -105,6 +123,8 @@ export function newBlock(type: BlockType, defaults: { pin: PinName; variable: st
       return { id, type, times: '3', body: [] };
     case 'while':
       return { id, type, condition: '', body: [] };
+    case 'print':
+      return { id, type, text: '"Hello"', newLine: true };
   }
 }
 
@@ -201,6 +221,8 @@ export function renameVariable(chart: Flowchart, from: string, to: string): Flow
           return { ...block, times: rename(block.times) };
         case 'partAction':
           return { ...block, settings: Object.fromEntries(Object.entries(block.settings).map(([id, text]) => [id, rename(text)])) };
+        case 'print':
+          return { ...block, text: isQuotedText(block.text) ? block.text : rename(block.text) };
         default:
           return block;
       }

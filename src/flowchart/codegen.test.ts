@@ -219,3 +219,49 @@ test('helpers are written once however many parts need them', () => {
   expect(code.match(/long readDistanceCm\(/g)).toHaveLength(1);
   expect(loopBody(code)[0]).toBe('if (readDistanceCm(2, 3) < readDistanceCm(4, 5)) {');
 });
+
+test('Print starts the serial port and prints with println, or print to stay on the line', () => {
+  const { code } = generateArduino(
+    chart([
+      { id: 'label', type: 'print', text: '"Count: "', newLine: false },
+      { id: 'value', type: 'print', text: 'count * 2', newLine: true },
+    ]),
+    [],
+  );
+  expect(code).toContain('void setup() {\n  Serial.begin(9600);\n}');
+  expect(loopBody(code)).toEqual(['Serial.print("Count: ");', 'Serial.println(count * 2);']);
+});
+
+test('each line of code knows the block or variable that wrote it, report lines too', () => {
+  const { code, lineOwners } = generateArduino(
+    chart(
+      [
+        {
+          id: 'if',
+          type: 'if',
+          condition: 'count > 2',
+          then: [{ id: 'reset', type: 'setVariable', variable: 'count', value: '0' }],
+          else: [{ id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' }],
+        },
+      ],
+      { variables: [{ name: 'count', type: 'whole', initial: '0' }] },
+    ),
+    [],
+    { debug: true },
+  );
+  const owned = code
+    .split('\n')
+    .map((line, index) => [line.trim(), lineOwners[index]] as const)
+    .filter(([, owner]) => owner);
+  expect(owned).toEqual([
+    ['volatile long count = 0;', { variable: 0 }],
+    ['enkiAt(0);', { block: 'if' }],
+    ['if (count > 2) {', { block: 'if' }],
+    ['enkiAt(1);', { block: 'reset' }],
+    ['count = 0;', { block: 'reset' }],
+    ['} else {', { block: 'if' }],
+    ['enkiAt(2);', { block: 'add' }],
+    ['count = count + 1;', { block: 'add' }],
+    ['}', { block: 'if' }],
+  ]);
+});

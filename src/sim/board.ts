@@ -68,4 +68,11 @@ export interface Board {
   after(seconds: number, callback: () => void): void;
   /** Puts `device` on the I2C bus at a 7-bit address. Returns a function that removes it. Does nothing on a chip without I2C. */
   addI2cDevice(address: number, device: I2cDevice): () => void;
+  /**
+   * Calls `listener` with each byte the program sends from its serial port (Arduino's Serial), as a serial monitor
+   * would get it. Returns a function that stops it. Does nothing on a chip without a serial port.
+   */
+  onSerialOutput(listener: (byte: number) => void): () => void;
+  /** Sends `text` to the program's serial port as UTF-8, one byte a frame's time after another, as a serial monitor does. */
+  sendSerial(text: string): void;
 }

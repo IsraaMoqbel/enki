@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import type { PartConfig } from '../parts/types';
-import { BOARDS } from '../sim/boards';
-import type { Block, Flowchart } from './model';
-import { validateChart } from './validate';
+import { BOARDS, samePin } from '../sim/boards';
+import { changePins, type Block, type Flowchart } from './model';
+import { placeCompileErrors, validateChart } from './validate';
 
 const PARTS: PartConfig[] = [
   { id: 'p1', kind: 'led', name: 'red', pins: { pin: '2' } },
@@ -12,13 +12,13 @@ const PARTS: PartConfig[] = [
 ];
 
 function partProblems(blocks: Block[], parts = PARTS) {
-  return [...validateChart({ variables: [], setup: [], loop: blocks }, pins, parts).blocks.values()];
+  return [...validateChart({ variables: [], setup: [], loop: blocks }, uno, parts).blocks.values()];
 }
 
-const pins = BOARDS.uno.pins;
+const uno = BOARDS.uno;
 
 function problemsOf(blocks: Block[], variables: Flowchart['variables'] = []) {
-  const problems = validateChart({ variables, setup: [], loop: blocks }, pins);
+  const problems = validateChart({ variables, setup: [], loop: blocks }, uno);
   return { blocks: [...problems.blocks.values()], variables: [...problems.variables.values()] };
 }
 
@@ -37,7 +37,7 @@ test('a correct flowchart has no problems', () => {
       },
     ],
   };
-  const problems = validateChart(chart, pins);
+  const problems = validateChart(chart, uno);
   expect([...problems.blocks.values(), ...problems.variables.values()]).toEqual([]);
 });
 
@@ -47,7 +47,7 @@ test('points at the block with the problem, inside branches too', () => {
     setup: [],
     loop: [{ id: 'outer', type: 'while', condition: 'true', body: [{ id: 'inner', type: 'delay', milliseconds: 'speed' }] }],
   };
-  expect([...validateChart(chart, pins).blocks]).toEqual([['inner', 'There’s no variable called “speed”']]);
+  expect([...validateChart(chart, uno).blocks]).toEqual([['inner', 'There’s no variable called “speed”']]);
 });
 
 test('explains each kind of block problem', () => {
@@ -118,7 +118,7 @@ test('checks part names', () => {
     { id: 'd', kind: 'servo', name: 'Servo', pins: { signal: '5' } },
   ];
   const chart: Flowchart = { variables: [{ name: 'count', type: 'whole', initial: '0' }], setup: [], loop: [] };
-  expect([...validateChart(chart, pins, parts).parts]).toEqual([
+  expect([...validateChart(chart, uno, parts).parts]).toEqual([
     ['b', 'Another part is already called “led1”'],
     ['c', 'A variable is already called “count”'],
     ['d', '“Servo” already means something in Arduino or PIC code; pick another name'],
@@ -152,12 +152,12 @@ test('checks variable names and start values', () => {
 test('variables can’t take the names of PIC registers and their bits', () => {
   const names = ['PORTB', 'GIE', 'TRISB0', 'RB0', 'ADCON0bits', 'lcd_init'];
   const variables = names.map((name) => ({ name, type: 'whole' as const, initial: '0' }));
-  const { variables: problems } = validateChart({ variables, setup: [], loop: [] }, BOARDS.pic16f877a.pins, [], 'pic16f877a');
+  const { variables: problems } = validateChart({ variables, setup: [], loop: [] }, BOARDS.pic16f877a);
   expect(problems.size).toBe(variables.length);
 });
 
 describe('on the PIC', () => {
-  const pins = BOARDS.pic16f877a.pins;
+  const pic = BOARDS.pic16f877a;
   const knob: PartConfig = { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'RA3' } };
 
   test('a pin the A/D makes analog along with a knob can’t be written', () => {
@@ -167,11 +167,12 @@ describe('on the PIC', () => {
       { id: 'ra1', type: 'writePin', pin: 'RA1', level: 'HIGH' },
       { id: 'ra2', type: 'writePin', pin: 'RA2', level: 'HIGH' },
     ];
-    const { blocks } = validateChart({ variables: [], setup: [], loop }, pins, [knob], 'pic16f877a');
+    const { blocks } = validateChart({ variables: [], setup: [], loop }, pic, [knob]);
     expect([...blocks.keys()]).toEqual(['ra1']);
     expect(blocks.get('ra1')).toContain('RA1 is analog on the PIC while AN3 is read');
     // On an Arduino board the same chart has no problem of the kind.
-    expect(validateChart({ variables: [], setup: [], loop }, pins, [knob]).blocks.size).toBe(0);
+    const unoLoop = changePins({ variables: [], setup: [], loop }, (pin) => samePin(pin, pic.pins, uno.pins)!);
+    expect(validateChart(unoLoop, uno, [{ ...knob, pins: { pin: 'A3' } }]).blocks.size).toBe(0);
   });
 
   test('brightness on RC1 can’t share CCP2 with a servo', () => {
@@ -183,7 +184,7 @@ describe('on the PIC', () => {
       { id: 'dim', type: 'partAction', partId: 'led', action: 'brightness', settings: { level: '100' } },
       { id: 'turn', type: 'partAction', partId: 'servo', action: 'turn', settings: { angle: '90' } },
     ];
-    const { blocks } = validateChart({ variables: [], setup: [], loop }, pins, parts, 'pic16f877a');
+    const { blocks } = validateChart({ variables: [], setup: [], loop }, pic, parts);
     expect(blocks.get('dim')).toContain('need CCP2');
     expect(blocks.has('turn')).toBe(false);
   });
@@ -203,11 +204,85 @@ test('on the PIC16F84A, parts and functions that need what it hasn’t got have 
     { id: 'show', type: 'partAction', partId: 'screen', action: 'clear', settings: {} },
     { id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} },
   ];
-  const { blocks } = validateChart({ variables: [], setup: [], loop }, BOARDS.pic16f84a.pins, parts, 'pic16f84a');
+  const { blocks } = validateChart({ variables: [], setup: [], loop }, BOARDS.pic16f84a, parts);
   expect(Object.fromEntries(blocks)).toEqual({
     turn: 'The PIC16F84A has no Timer1, which servos need',
     far: 'The PIC16F84A has no Timer1, which distance readings need',
     time: 'The PIC16F84A has no Timer1, which millis() needs',
     show: 'The PIC16F84A has no I2C, which the LCD needs',
+  });
+});
+
+describe('Print', () => {
+  const print = (text: string): Block => ({ id: 'p', type: 'print', text, newLine: true });
+
+  test('takes quoted text or a value', () => {
+    const problems = (text: string) => [...validateChart({ variables: [], setup: [], loop: [print(text)] }, uno).blocks.values()];
+    expect(problems('"Hello"')).toEqual([]);
+    expect(problems('millis() / 1000')).toEqual([]);
+    expect(problems('"Say "hi""')).toEqual(['Text goes between two " marks, with no " inside']);
+    expect(problems('')).toEqual(['Type "text" in quotes, or a value']);
+    expect(problems('speed')).toEqual(['There’s no variable called “speed”']);
+  });
+
+  test('needs a serial port the serial monitor shows', () => {
+    for (const board of [BOARDS.attiny85, BOARDS.pic16f84a]) {
+      const { blocks } = validateChart({ variables: [], setup: [], loop: [print('"Hi"')] }, board);
+      expect(blocks.get('p'), board.id).toBe('This board has no serial port that the serial monitor shows');
+    }
+  });
+
+  test('can’t share the serial port’s pins with a part or a Set pin block', () => {
+    const loop: Block[] = [print('"Hi"'), { id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }];
+    const led: PartConfig = { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '1' } };
+    expect(validateChart({ variables: [], setup: [], loop }, uno, [led]).blocks.get('p')).toBe(
+      'Print uses the serial port, on pins 1 and 0, but lamp uses pin 1. Move it to another pin.',
+    );
+    const pinBlock: Block = { id: 'rx', type: 'writePin', pin: 'RC7', level: 'HIGH' };
+    expect(validateChart({ variables: [], setup: [], loop: [print('"Hi"'), pinBlock] }, BOARDS.pic16f877a).blocks.get('p')).toBe(
+      'Print uses the serial port, on pins RC6 and RC7, but A Set pin block uses pin RC7. Move it to another pin.',
+    );
+  });
+});
+
+test('compiler errors go on the block or variable whose code they’re in', () => {
+  const chart: Flowchart = {
+    variables: [{ name: 'PI', type: 'whole', initial: '0' }],
+    setup: [],
+    loop: [{ id: 'w', type: 'delay', milliseconds: '10' }],
+  };
+  const error = (line: number, message: string) => ({ line, column: 1, severity: 'error' as const, message });
+  const owners = [undefined, { variable: 0 }, { block: 'w' }, { block: 'w' }];
+  const { problems, unplaced } = placeCompileErrors(
+    [
+      error(2, 'expected unqualified-id before numeric constant'),
+      error(3, '“x” was not declared'),
+      error(4, 'a second error in the same block'),
+      { ...error(3, 'unused value'), severity: 'warning' },
+      error(1, 'in no block'),
+    ],
+    owners,
+    chart,
+  );
+  expect(Object.fromEntries(problems.blocks)).toEqual({ w: 'The compiler says: “x” was not declared' });
+  expect(problems.variables.get(0)).toBe(
+    '“PI” may already mean something in the board’s code; try another name. The compiler says: expected unqualified-id before numeric constant',
+  );
+  expect(unplaced.map((d) => d.message)).toEqual(['in no block']);
+});
+
+test('a compiler error only in a header’s macro goes on the variable with the macro’s name', () => {
+  // avr-gcc 7's report of `volatile long LED_ON = 0;` with Arduino.h's style of macro, colors left out.
+  const output = [
+    'In file included from /tmp/sketch/sketch.ino.cpp:1:0:',
+    '/opt/arduino/Arduino.h:47:12: error: expected unqualified-id before numeric constant',
+    ' #define LED_ON 3.1415926535897932384626433832795',
+    '            ^',
+    "/opt/arduino/Arduino.h:47:12: note: in definition of macro 'LED_ON'",
+  ].join('\n');
+  const chart: Flowchart = { variables: [{ name: 'speed', type: 'whole', initial: '0' }, { name: 'LED_ON', type: 'whole', initial: '0' }], setup: [], loop: [] };
+  const { problems } = placeCompileErrors([], [], chart, output);
+  expect(Object.fromEntries(problems.variables)).toEqual({
+    1: '“LED_ON” already means something in the board’s code; try another name. The compiler says: expected unqualified-id before numeric constant',
   });
 });

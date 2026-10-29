@@ -22,6 +22,8 @@ function fakeBoard() {
     setVoltage() {},
     after() {},
     addI2cDevice: () => () => {},
+    onSerialOutput: () => () => {},
+    sendSerial() {},
   } satisfies Board;
   /** Moves time to `t` seconds and sets the pin's level there. */
   const setAt = (t: number, next: PinLevel) => {

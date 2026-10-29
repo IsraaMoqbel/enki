@@ -7,9 +7,13 @@
 
 void delay(unsigned long ms) {
 #ifdef ENKI_HAS_TIMER1
+  /* A millisecond at a time, without multiplying: SDCC's long multiply takes 26 bytes of RAM of its own. */
   unsigned long start = micros();
-  unsigned long length = ms * 1000;
-  while (micros() - start < length);
+  while (ms) {
+    if (micros() - start < 1000) continue;
+    start += 1000;
+    ms--;
+  }
 #else
   while (ms >= 60000) {
     delay_ms(60000);

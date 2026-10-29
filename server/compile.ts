@@ -74,7 +74,8 @@ async function compileArduino(source: string, board: keyof typeof FQBN, symbols:
   try {
     await mkdir(sketchDir);
     await writeFile(join(sketchDir, 'sketch.ino'), source);
-    const result = await run(ARDUINO_CLI, ['compile', '--fqbn', FQBN[board], '--output-dir', outDir, sketchDir]);
+    // Without colors, the output shows as plain text in the app.
+    const result = await run(ARDUINO_CLI, ['compile', '--no-color', '--fqbn', FQBN[board], '--output-dir', outDir, sketchDir]);
     const output = result.output.replaceAll(`${workDir}/`, '');
     const diagnostics = parseDiagnostics(output);
     if (result.failed) return { ok: false, diagnostics, output };

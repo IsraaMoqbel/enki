@@ -1,7 +1,7 @@
 import type { PicBoardId } from '../../shared/compileApi';
 import type { PartConfig } from '../parts/types';
 import type { PinInfo, PinName } from '../sim/board';
-import { expressionsOf, generate, mapValues, usedParts, type Dialect, type GeneratedCode } from './codegen';
+import { expressionsOf, generate, mapValues, printsToSerial, usedParts, type Dialect, type GeneratedCode } from './codegen';
 import { namesIn, parseExpression, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart, type VariableType } from './model';
 import { PART_CODE, isQuotedText } from './partCode';
@@ -37,6 +37,9 @@ const CHIPS: Record<PicBoardId, { name: string; header: string; config: string[]
 };
 
 const MAIN = ['void main(void) {', '  enki_start();', '  setup();', '  while (1) loop();', '}'];
+
+/** The serial port's print for each kind of value; whole numbers and true/false print as numbers, as in Arduino. */
+const SERIAL_PRINT: Partial<Record<VariableType | 'text', string>> = { text: 'serial_print_text', decimal: 'serial_print_decimal' };
 
 // In debug mode the program reports each block before it runs, at the chip's debug port: three unimplemented
 // registers that a real chip ignores and the simulator watches (see picBoard.ts).
@@ -89,7 +92,7 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
     helpers: () => [],
     setupHeader: 'void setup(void)',
     loopHeader: 'void loop(void)',
-    setup: (used, outputPins) => {
+    setup: (used, outputPins, chart) => {
       const analogChannels = [0, 1, 2, 3, 4, 5, 6, 7].filter((n) => analog.mask & (1 << n)).map((n) => `AN${n}`);
       const value = `0x${(0x80 | analog.pcfg).toString(16).toUpperCase()}`;
       const adcon1 = analogChannels.length
@@ -98,7 +101,8 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
       const partSetup = used.flatMap((part) => PIC_PART_CODE[part.kind].setup?.(part) ?? []);
       const outputs = outputPins.map((pin) => `${trisBit(pin)} = 0;  // ${pin} is an output`);
       // A chip with an A/D starts with PORTA analog.
-      return [...(CHIPS[chip].adc ? [adcon1] : []), ...new Set(partSetup), ...outputs];
+      const serial = printsToSerial(chart) ? ['serial_begin(9600);'] : [];
+      return [...serial, ...(CHIPS[chip].adc ? [adcon1] : []), ...new Set(partSetup), ...outputs];
     },
     footer: [MAIN],
     name: (name) => name,
@@ -115,6 +119,11 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
     reading: (part, id) => PIC_PART_CODE[part.kind].readings[id]?.(part),
     writePin: (pin, level) => `${pin} = ${level};`,
     delay: (milliseconds) => `delay(${milliseconds});`,
+    // C has no print that takes any type, so the value's type picks the function.
+    print: (value, typed, newLine) => [
+      `${SERIAL_PRINT[isQuotedText(typed) ? 'text' : valueType(typed)] ?? 'serial_print_number'}(${value});`,
+      ...(newLine ? ['serial_new_line();'] : []),
+    ],
     report: (index) => `enki_at(${index})`,
     partAction: (part, id, values, typed) => {
       const types: Record<string, VariableType | 'text'> = {};

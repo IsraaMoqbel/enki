@@ -141,3 +141,33 @@ test('debug mode reports each block at the chip’s debug port, and makes variab
   expect(blockIds).toEqual(['w', 'add']);
   expect(loopBody(code)).toEqual(['while (enki_at(0), count < 3) {', '  enki_at(1);', '  count = count + 1;', '}']);
 });
+
+test('Print starts the serial port, and the value’s type picks the function', () => {
+  const { code } = generatePic(
+    chart(
+      [
+        { id: 'a', type: 'print', text: '"Speed: "', newLine: false },
+        { id: 'b', type: 'print', text: 'speed / 2', newLine: true },
+        { id: 'c', type: 'print', text: 'count', newLine: true },
+        { id: 'd', type: 'print', text: 'count > 2', newLine: false },
+      ],
+      {
+        variables: [
+          { name: 'count', type: 'whole', initial: '0' },
+          { name: 'speed', type: 'decimal', initial: '1.5' },
+        ],
+      },
+    ),
+    [],
+    { pins, chip: 'pic16f877a' },
+  );
+  expect(code).toContain('void setup(void) {\n  serial_begin(9600);\n  ADCON1 = 0x06;');
+  expect(loopBody(code)).toEqual([
+    'serial_print_text("Speed: ");',
+    'serial_print_decimal(speed / 2);',
+    'serial_new_line();',
+    'serial_print_number(count);',
+    'serial_new_line();',
+    'serial_print_number(count > 2);',
+  ]);
+});

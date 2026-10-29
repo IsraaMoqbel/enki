@@ -4,6 +4,7 @@ import {
   AVRIOPort,
   AVRTimer,
   AVRTWI,
+  AVRUSART,
   CPU,
   PinState,
   avrInstruction,
@@ -77,6 +78,11 @@ export class AvrBoard implements Board {
   private readonly adc: AVRADC;
   /** Absent on chips without an I2C controller, such as the ATtiny85. */
   private readonly i2c: AvrI2cBus | null;
+  /** Absent on chips without a serial port, such as the ATtiny85. */
+  private readonly usart: AVRUSART | null;
+  private readonly serialListeners = new Set<(byte: number) => void>();
+  /** Bytes from the serial monitor still to arrive, after the one on its way. */
+  private readonly serialInput: number[] = [];
   private readonly ports = new Map<string, AVRIOPort>();
   private readonly pinTable = new Map<PinName, AvrPin>();
   private readonly pinsByPort = new Map<string, AvrPin[]>();
@@ -107,6 +113,13 @@ export class AvrBoard implements Board {
       twi.eventHandler = this.i2c;
     } else {
       this.i2c = null;
+    }
+    if (chip.usart) {
+      this.usart = new AVRUSART(this.cpu, chip.usart, spec.clockHz);
+      this.usart.onByteTransmit = (byte) => this.serialListeners.forEach((listener) => listener(byte));
+      this.usart.onRxComplete = () => this.receiveNextByte();
+    } else {
+      this.usart = null;
     }
     for (const [letter, config] of Object.entries(chip.ports)) {
       const port = new AVRIOPort(this.cpu, config);
@@ -195,6 +208,27 @@ export class AvrBoard implements Board {
     return () => {
       if (bus.devices.get(address) === device) bus.devices.delete(address);
     };
+  }
+
+  onSerialOutput(listener: (byte: number) => void): () => void {
+    if (!this.usart) return () => {};
+    this.serialListeners.add(listener);
+    return () => this.serialListeners.delete(listener);
+  }
+
+  sendSerial(text: string): void {
+    if (!this.usart) return;
+    this.serialInput.push(...new TextEncoder().encode(text));
+    if (!this.usart.rxBusy) this.receiveNextByte();
+  }
+
+  /**
+   * Starts the next byte from the serial monitor on its way in; avr8js delivers it a frame's time later and then asks
+   * for the next. While the program has the receiver off, the bytes are lost, as on a real chip.
+   */
+  private receiveNextByte() {
+    const byte = this.serialInput.shift();
+    if (byte !== undefined && !this.usart!.writeByte(byte)) this.serialInput.length = 0;
   }
 
   /** Sets what each pin on a port reads as an input: the level a part drives, else its pull-up, else low. */

@@ -4,10 +4,18 @@ import { namesIn, parseExpression, type BinaryOperator, type Expression } from '
 import { allBlocks, type Block, type Flowchart, type Variable } from './model';
 import { PART_CODE, isQuotedText, type CodePart } from './partCode';
 
+/** What wrote a line of generated code: a block, by id, or a variable's declaration, by the variable's index. */
+export type LineOwner = { block: string } | { variable: number };
+
 export interface GeneratedCode {
   code: string;
   /** The line (from 1) where each block's code starts, by block id. */
   lines: Map<string, number>;
+  /**
+   * What wrote each line (index 0 is line 1), so the compiler's errors can be shown where they come from. The
+   * program's own lines (includes, the parts' setup) have none.
+   */
+  lineOwners: (LineOwner | undefined)[];
   /** In debug mode, the block id for each number the program reports (see DEBUG_REPORT). */
   blockIds: string[];
 }
@@ -38,6 +46,8 @@ export interface Dialect {
   reading(part: CodePart, id: string): { code: string; precedence?: number } | undefined;
   writePin(pin: PinName, level: 'HIGH' | 'LOW'): string;
   delay(milliseconds: string): string;
+  /** A Print block's statements, given its text or value written as code, and as typed. */
+  print(value: string, typed: string, newLine: boolean): string[];
   /** A part action's statements, given its settings already written as code ('' when left empty). */
   partAction(
     part: CodePart,
@@ -137,8 +147,13 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
 
   const out: string[] = [];
   const lines = new Map<string, number>();
+  const lineOwners: (LineOwner | undefined)[] = [];
+  let owner: LineOwner | undefined;
   const blockIds: string[] = [];
-  const write = (depth: number, line: string) => out.push(line ? '  '.repeat(depth) + line : '');
+  const write = (depth: number, line: string) => {
+    out.push(line ? '  '.repeat(depth) + line : '');
+    lineOwners.push(owner);
+  };
   const section = (group: string[]) => {
     if (!group.length) return;
     write(0, '');
@@ -148,12 +163,15 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
 
   const writeBlocks = (blocks: Block[], depth: number, repeatDepth: number) => {
     for (const block of blocks) {
+      const outer = owner;
+      owner = { block: block.id };
       // Loops report inside their condition, so the debugger sees every check, not just the first.
       const reported = report ? report(blockIds.push(block.id) - 1) : '';
       const isLoop = block.type === 'repeat' || block.type === 'while';
       if (reported && !isLoop) write(depth, `${reported};`);
       lines.set(block.id, out.length + 1);
       writeBlock(block, depth, repeatDepth, reported ? `${reported}, ` : '');
+      owner = outer;
     }
   };
   const writeBody = (header: string, blocks: Block[], depth: number, repeatDepth: number) => {
@@ -198,12 +216,22 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
         for (const line of dialect.partAction(part, action.id, values, block.settings) ?? []) write(depth, line);
         return;
       }
+      case 'print': {
+        const text = block.text.trim();
+        for (const line of dialect.print(isQuotedText(text) ? text : expression(text), text, block.newLine)) write(depth, line);
+        return;
+      }
     }
   };
 
   write(0, '// Made from a flowchart in Enki. Edits here don’t change the flowchart.');
   for (const group of dialect.declarations(used, debug)) section(group);
-  section(chart.variables.map((v) => `${debug ? 'volatile ' : ''}${dialect.types[v.type]} ${v.name} = ${v.initial.trim()};`));
+  if (chart.variables.length) write(0, '');
+  chart.variables.forEach((v, index) => {
+    owner = { variable: index };
+    write(0, `${debug ? 'volatile ' : ''}${dialect.types[v.type]} ${v.name} = ${v.initial.trim()};`);
+  });
+  owner = undefined;
   for (const helper of dialect.helpers(used)) section(helper);
 
   // Pins that Set pin blocks drive need to be outputs.
@@ -219,7 +247,12 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
   write(0, '}');
   for (const group of dialect.footer) section(group);
 
-  return { code: out.join('\n') + '\n', lines, blockIds };
+  return { code: out.join('\n') + '\n', lines, lineOwners, blockIds };
+}
+
+/** Whether the flowchart prints to the serial monitor, so its program starts the serial port. */
+export function printsToSerial(chart: Flowchart): boolean {
+  return allBlocks(chart).some(({ block }) => block.type === 'print');
 }
 
 /** The ids of the parts the flowchart uses, in a part block or a reading. Only their code goes in the program. */
@@ -254,6 +287,8 @@ export function expressionsOf(block: Block): string[] {
       return [block.times];
     case 'partAction':
       return Object.values(block.settings).filter((text) => !isQuotedText(text));
+    case 'print':
+      return isQuotedText(block.text) ? [] : [block.text];
     case 'writePin':
       return [];
   }
@@ -282,7 +317,8 @@ function arduinoDialect(pins: readonly PinInfo[]): Dialect {
     },
     setupHeader: 'void setup()',
     loopHeader: 'void loop()',
-    setup: (used, outputPins) => [
+    setup: (used, outputPins, chart) => [
+      ...(printsToSerial(chart) ? ['Serial.begin(9600);'] : []),
       ...used.flatMap((part) => PART_CODE[part.kind].setup?.(part) ?? []),
       ...outputPins.map((pin) => `pinMode(${pinCode(pin)}, OUTPUT);`),
     ],
@@ -302,6 +338,7 @@ function arduinoDialect(pins: readonly PinInfo[]): Dialect {
     },
     writePin: (pin, level) => `digitalWrite(${pinCode(pin)}, ${level});`,
     delay: (milliseconds) => `delay(${milliseconds});`,
+    print: (value, _typed, newLine) => [`Serial.${newLine ? 'println' : 'print'}(${value});`],
     partAction: (part, id, values) => PART_CODE[part.kind].actions.find((a) => a.id === id)?.code(part, values),
     report: (index) => `enkiAt(${index})`,
   };

@@ -6,7 +6,7 @@
  * enki_start() must run first. It starts Timer1 counting microseconds and turns interrupts on; the library's
  * interrupt routine is the program's, so a program that includes enki.h can't have one of its own. Timers in use:
  * Timer1 (micros, millis, delay, distances), CCP2 (servo pulses, timed on Timer1), Timer0 (tones) and Timer2
- * (brightness, by PWM on CCP1 and CCP2).
+ * (brightness, by PWM on CCP1 and CCP2). The serial port is polled, without interrupts.
  */
 #ifndef ENKI_H
 #define ENKI_H
@@ -105,7 +105,23 @@ void lcd_clear(unsigned char address);
 void lcd_set_cursor(unsigned char address, unsigned char column, unsigned char row);
 void lcd_print_text(unsigned char address, const char *text);
 void lcd_print_number(unsigned char address, long number);
-/* Prints with two decimals, as Arduino does. */
+/* Prints with two decimals, as Arduino does, up to about 42 million. */
 void lcd_print_decimal(unsigned char address, float number);
+
+/*
+ * The serial port (USART) on RC6 (TX) and RC7 (RX), as Arduino's Serial: 8 data bits, no parity. 1200 to 19200 baud
+ * come within 0.2% on the 4 MHz crystal. Enki's serial monitor shows what the program prints, and sends what you type
+ * with a newline at the end; serial_read gives the next byte received, or -1 when there's none.
+ */
+void serial_begin(unsigned long baud);
+void serial_write(unsigned char byte);
+void serial_print_text(const char *text);
+void serial_print_number(long number);
+/* Prints with two decimals, as Arduino does, up to about 42 million. */
+void serial_print_decimal(float number);
+/* Ends the line with \r\n, as Arduino's println does. */
+void serial_new_line(void);
+bool serial_available(void);
+int serial_read(void);
 
 #endif

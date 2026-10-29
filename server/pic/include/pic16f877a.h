@@ -731,6 +731,7 @@ extern __at(0x097) __sfr ENKI_REPORT;
 #define ENKI_HAS_CCP
 #define ENKI_HAS_ADC
 #define ENKI_HAS_MSSP
+#define ENKI_HAS_USART
 
 /*
  * The configuration word, at program address 0x2007. Combine settings with &:

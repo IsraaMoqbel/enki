@@ -1,0 +1,102 @@
+import { expect, test } from 'vitest';
+import { EXAMPLES } from './examples/examples';
+import { projectFromHash, projectFromJson, projectLink, projectToJson, type Project } from './project';
+
+const project: Project = {
+  board: 'pic16f877a',
+  view: 'flowchart',
+  flowchart: {
+    variables: [{ name: 'count', type: 'whole', initial: '0' }],
+    setup: [{ id: 's', type: 'print', text: '"Starting"', newLine: true }],
+    loop: [
+      {
+        id: 'w',
+        type: 'while',
+        condition: 'count < 3',
+        body: [
+          { id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' },
+          { id: 'if', type: 'if', condition: 'button1.pressed', then: [{ id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }], else: [] },
+        ],
+      },
+      { id: 'rep', type: 'repeat', times: '2', body: [{ id: 'pin', type: 'writePin', pin: 'RB1', level: 'LOW' }] },
+      { id: 'wait', type: 'delay', milliseconds: '500' },
+      { id: 'p', type: 'print', text: 'count', newLine: false },
+    ],
+  },
+  parts: [
+    { id: 'led', kind: 'led', name: 'lamp', pins: { pin: 'RC2' } },
+    { id: 'b', kind: 'button', name: 'button1', pins: { pin: 'RB0' } },
+    { id: 'k', kind: 'potentiometer', name: 'knob1', pins: { pin: 'RA0' }, value: 300 },
+    { id: 'd', kind: 'sevenSegment', name: 'digit', pins: { a: 'RD0', b: 'RD1', c: 'RD2', d: 'RD3', e: 'RD4', f: 'RD5', g: 'RD6', dp: 'RD7' }, variant: 'anode' },
+  ],
+  code: { arduino: EXAMPLES[0].sketch, pic16f877a: '#include <enki.h>\nvoid main(void) {}\n' },
+};
+
+/** The project's JSON with `change` made to it. */
+function changed(change: (json: Record<string, any>) => void): string {
+  const json = JSON.parse(projectToJson(project));
+  change(json);
+  return JSON.stringify(json);
+}
+
+test('a saved project opens as it was', () => {
+  expect(projectFromJson(projectToJson(project))).toEqual(project);
+});
+
+test('a link opens the project, and is short enough to send', async () => {
+  const link = await projectLink(project, 'https://enki.example/');
+  expect(link).toMatch(/^https:\/\/enki\.example\/#project=[\w-]+$/);
+  expect(link.length).toBeLessThan(projectToJson(project).length);
+  expect(await projectFromHash(link.slice(link.indexOf('#')))).toEqual(project);
+});
+
+test('a page address without a project in it opens nothing', async () => {
+  expect(await projectFromHash('')).toBeNull();
+  expect(await projectFromHash('#section')).toBeNull();
+});
+
+test('a link cut short says so', async () => {
+  const link = await projectLink(project, '');
+  await expect(projectFromHash(link.slice(0, link.length / 2))).rejects.toThrow('cut short or damaged');
+});
+
+test('fields Enki doesn’t know are left out, and settings out of range are brought in', () => {
+  const opened = projectFromJson(
+    changed((json) => {
+      json.extra = 'x';
+      json.flowchart.loop[2].note = 'x';
+      json.parts[2].value = 5000;
+      json.parts[3].variant = 'rainbow';
+      json.parts[0].script = 'x';
+    }),
+  );
+  expect(opened).not.toHaveProperty('extra');
+  expect(opened.flowchart.loop[2]).toEqual(project.flowchart.loop[2]);
+  expect(opened.parts[2].value).toBe(1023);
+  expect(opened.parts[3]).not.toHaveProperty('variant');
+  expect(opened.parts[0]).toEqual(project.parts[0]);
+});
+
+test('what isn’t a project, or is damaged, says what’s wrong', () => {
+  expect(() => projectFromJson('<html>')).toThrow('This isn’t an Enki project.');
+  expect(() => projectFromJson('{"board": "uno"}')).toThrow('This isn’t an Enki project.');
+  const problems: [(json: Record<string, any>) => void, string][] = [
+    [(json) => (json.enki = 2), 'saved by a newer version of Enki'],
+    [(json) => (json.board = 'esp32'), 'Enki doesn’t know the board “esp32”'],
+    [(json) => (json.flowchart.loop[0].type = 'goto'), 'Enki doesn’t know the block “goto”'],
+    [(json) => (json.flowchart.loop[1].id = 'w'), 'two blocks have the same id'],
+    [(json) => (json.flowchart.loop[0].body[1].then = null), 'blocks are missing'],
+    [(json) => (json.flowchart.variables[0].type = 'text'), 'Enki doesn’t know the variable type “text”'],
+    [(json) => (json.parts[1].kind = 'laser'), 'Enki doesn’t know the part “laser”'],
+    [(json) => (json.parts[1].pins = {}), 'a part has no'],
+    [(json) => (json.parts[1].id = 'led'), 'two parts have the same id'],
+    [(json) => (json.code.arduino = 42), 'a program isn’t text'],
+  ];
+  for (const [change, message] of problems) expect(() => projectFromJson(changed(change)), message).toThrow(message);
+});
+
+test('blocks nested too deeply to be real aren’t read', () => {
+  let loop: unknown[] = [];
+  for (let i = 0; i < 60; i++) loop = [{ id: `b${i}`, type: 'while', condition: 'true', body: loop }];
+  expect(() => projectFromJson(changed((json) => (json.flowchart.loop = loop)))).toThrow('nested too deeply');
+});

@@ -13,6 +13,7 @@ export const BLOCK_INFO: Record<BlockType, { name: string; category: Category; h
   if: { name: 'If', category: 'control', hint: 'Do one thing or another, depending on a condition' },
   repeat: { name: 'Repeat', category: 'control', hint: 'Do the blocks inside a number of times' },
   while: { name: 'While', category: 'control', hint: 'Keep doing the blocks inside while a condition is true' },
+  print: { name: 'Print', category: 'output', hint: 'Show text or a value in the serial monitor' },
   partAction: { name: 'Part', category: 'device', hint: 'Make a part do something' },
 };
 
@@ -266,6 +267,8 @@ function summary(block: Block, parts: readonly PartConfig[]): string {
       return `Repeat ${block.times || '…'} times`;
     case 'while':
       return `While ${block.condition || 'condition'}`;
+    case 'print':
+      return `Print ${block.text || '…'}${block.newLine ? '' : ' (no new line)'}`;
   }
 }
 
@@ -339,6 +342,17 @@ function BlockFields({ block }: { block: Block }) {
         <span className="fc-fields">
           While
           <ExpressionInput label="Condition" value={block.condition} onChange={(condition) => set({ condition })} wide />
+        </span>
+      );
+    case 'print':
+      return (
+        <span className="fc-fields">
+          Print
+          <ExpressionInput label="Text or value" value={block.text} onChange={(text) => set({ text })} wide />
+          <label className="fc-setting">
+            <input type="checkbox" checked={block.newLine} onChange={(e) => set({ newLine: e.target.checked })} />
+            then a new line
+          </label>
         </span>
       );
   }

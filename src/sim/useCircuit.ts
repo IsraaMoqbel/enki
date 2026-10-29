@@ -9,6 +9,8 @@ import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue }
 
 // After the tab was hidden, catch up at most this much chip time in one frame so the page doesn't freeze.
 const MAX_FRAME_SECONDS = 0.05;
+// The serial monitor keeps this many characters of the newest output.
+const SERIAL_KEEP = 20_000;
 
 export interface Program {
   board: BoardId;
@@ -40,10 +42,13 @@ const STOPPED: Frame = { simSeconds: 0, led13: false, outputs: new Map(), levels
 /**
  * Runs `program` in real time with `parts` connected, from reset each time a new program object is passed. Null stops it.
  * Adding, removing or moving parts rewires them without restarting the program. Programs with debug info can be
- * paused, stepped block by block, and stopped at `breakpoints` (block ids).
+ * paused, stepped block by block, and stopped at `breakpoints` (block ids). What the program sends from its serial
+ * port collects in `serial`, which stays after it stops and empties when the next program starts.
  */
 export function useCircuit(program: Program | null, parts: readonly PartConfig[], breakpoints: ReadonlySet<string>) {
   const [frame, setFrame] = useState<Frame>(STOPPED);
+  const [serial, setSerial] = useState('');
+  const serialText = useRef('');
   const circuit = useRef<Circuit | null>(null);
   const debuggerRef = useRef<FlowchartDebugger | null>(null);
   const latest = useRef({ parts, breakpoints });
@@ -61,6 +66,15 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
     circuit.current = running;
     debuggerRef.current = debug;
 
+    // Arduino's println ends lines with \r\n; the monitor needs only the \n.
+    const decoder = new TextDecoder();
+    serialText.current = '';
+    setSerial('');
+    const stopSerial = running.board.onSerialOutput((byte) => {
+      const text = decoder.decode(Uint8Array.of(byte), { stream: true }).replace('\r', '');
+      serialText.current = (serialText.current + text).slice(-SERIAL_KEEP);
+    });
+
     // Arduino boards have an LED on pin 13; bare chips have no pin called 13.
     const digitalPins = running.board.pins.filter((pin) => pin.digital).map((pin) => pin.name);
     const hasLed13 = digitalPins.includes('13');
@@ -75,6 +89,7 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
       // While paused no chip time passes, so a dimmed LED would show only its level at that instant. Keep the last
       // measurement instead.
       if (running.board.timeSeconds > before) outputs = running.readOutputs();
+      setSerial(serialText.current);
       setFrame({
         simSeconds: running.board.timeSeconds,
         led13: hasLed13 && running.board.isHigh('13'),
@@ -86,6 +101,7 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
     });
     return () => {
       cancelAnimationFrame(request);
+      stopSerial();
       running.disconnect();
       circuit.current = null;
       debuggerRef.current = null;
@@ -101,6 +117,12 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
 
   return {
     ...frame,
+    serial,
+    sendSerial: (text: string) => circuit.current?.board.sendSerial(text),
+    clearSerial: () => {
+      serialText.current = '';
+      setSerial('');
+    },
     setInput: (partId: string, value: number) => circuit.current?.setInput(partId, value),
     pause: () => debuggerRef.current?.pause(),
     resume: () => debuggerRef.current?.resume(),

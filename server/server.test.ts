@@ -4,11 +4,12 @@ import { COUNTER, DISTANCE_FLOWCHART, DISTANCE_METER, picStarter, STARTER, TRAFF
 import { generateArduino } from '../src/flowchart/codegen.ts';
 import { generatePic } from '../src/flowchart/picCodegen.ts';
 import { changePins, type Flowchart } from '../src/flowchart/model.ts';
-import { validateChart } from '../src/flowchart/validate.ts';
+import { placeCompileErrors, validateChart } from '../src/flowchart/validate.ts';
 import type { LcdScreen } from '../src/parts/hd44780.ts';
 import { fitPartToBoard } from '../src/parts/partTypes.ts';
 import type { PartConfig } from '../src/parts/types.ts';
-import { BOARDS, samePin } from '../src/sim/boards.ts';
+import type { Board } from '../src/sim/board.ts';
+import { BOARDS, samePin, serialPins } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
@@ -46,8 +47,7 @@ function generateFor(board: BoardId, chart: Flowchart, parts: PartConfig[], debu
 
 /** Checks a flowchart has no problems on the board, then compiles the code made from it. */
 async function compileFlowchart(board: BoardId, chart: Flowchart, parts: PartConfig[]): Promise<string> {
-  const { pins, language } = BOARDS[board];
-  const problems = validateChart(chart, pins, parts, language === 'c' ? (board as PicBoardId) : undefined);
+  const problems = validateChart(chart, BOARDS[board], parts);
   expect([...problems.blocks.values(), ...problems.variables.values(), ...problems.parts.values()]).toEqual([]);
   return compile(board, generateFor(board, chart, parts).code);
 }
@@ -63,7 +63,7 @@ function onBoardOf(boardId: BoardId) {
   return {
     pin: (name: string) => samePin(name, uno, pins) ?? name,
     onBoard: (parts: PartConfig[]) => {
-      const taken = new Set(['0', '1', 'RC6', 'RC7']);
+      const taken = new Set(serialPins(BOARDS[boardId]));
       return parts.map((part) => fitPartToBoard(part, pins, uno, taken));
     },
     chartOnBoard: (chart: Flowchart) => changePins(chart, (name) => samePin(name, uno, pins) ?? name),
@@ -97,6 +97,41 @@ const COUNTING: Flowchart = {
     { id: 'wait', type: 'delay', milliseconds: '100' },
   ],
 };
+
+/** Collects what `board` sends from its serial port, as text. */
+function serialText(board: Board): () => string {
+  let text = '';
+  board.onSerialOutput((byte) => (text += String.fromCharCode(byte)));
+  return () => text;
+}
+
+// Answers what it's sent in capitals, after saying it's ready.
+const ARDUINO_ECHO = `
+void setup() {
+  Serial.begin(9600);
+  Serial.println("Ready");
+}
+
+void loop() {
+  if (Serial.available()) Serial.write(toupper(Serial.read()));
+}
+`;
+const PIC_ECHO = `
+#include <enki.h>
+
+void main(void) {
+  int received;
+  enki_start();
+  serial_begin(9600);
+  serial_print_text("Ready");
+  serial_new_line();
+  while (1) {
+    received = serial_read();
+    if (received >= 'a' && received <= 'z') received -= 'a' - 'A';
+    if (received >= 0) serial_write(received);
+  }
+}
+`;
 
 function lcdText(circuit: Circuit, id: string): [string, string] {
   const text = String.fromCharCode(...(circuit.readOutputs().get(id) as LcdScreen).characters);
@@ -273,6 +308,24 @@ describe.skipIf(!serverUp)('compile server', () => {
       );
     });
 
+    test('decimals print as Arduino prints them: two places, rounded', async () => {
+      // Exact halves of a hundredth are left out: Arduino's own float arithmetic prints 0.125 as 0.12, where the PIC
+      // rounds it to 0.13.
+      const values = ['0.0', '0.5', '3.14159', '-2.5', '123.456', '9999.994', '0.126', '-0.004', '42.0'];
+      const sketch = `void setup() {\n  Serial.begin(9600);\n${values.map((v) => `  Serial.println(${v});`).join('\n')}\n}\nvoid loop() {}\n`;
+      const lines = values.map((v) => `  serial_print_decimal(${v});\n  serial_new_line();`).join('\n');
+      const program = `${picStarter('pic16f877a').split('void main')[0]}#include <enki.h>\nvoid main(void) {\n  serial_begin(9600);\n${lines}\n  while (1);\n}\n`;
+      const printed = async (board: BoardId, source: string) => {
+        const running = BOARDS[board].create(await compile(board, source));
+        const text = serialText(running);
+        running.run(0.2);
+        return text();
+      };
+      const arduino = await printed('uno', sketch);
+      expect(arduino.split('\r\n')).toContain('123.46');
+      expect(await printed('pic16f877a', program)).toBe(arduino);
+    });
+
     test('the starter project in C: the knob dims the LED and the button plays 440 Hz', async () => {
       const circuit = new Circuit(await create(PIC_STARTER_PROJECT.source), PIC_STARTER_PROJECT.parts);
       const settle = () => {
@@ -322,9 +375,70 @@ describe.skipIf(!serverUp)('compile server', () => {
     });
   });
 
+  describe.each(BOARD_IDS.filter((id) => BOARDS[id].serial))('the serial monitor on the %s', (boardId) => {
+    test('shows what the program sends, and sends it text', async () => {
+      const source = BOARDS[boardId].language === 'c' ? `${picStarter(boardId as PicBoardId).split('void main')[0]}${PIC_ECHO}` : ARDUINO_ECHO;
+      const board = BOARDS[boardId].create(await compile(boardId, source));
+      const text = serialText(board);
+      board.run(0.1);
+      expect(text()).toBe('Ready\r\n');
+      board.sendSerial('Hello, PIC!\n');
+      board.run(0.1);
+      expect(text()).toBe('Ready\r\nHELLO, PIC!\n');
+    });
+  });
+
+  // Code made from a flowchart without problems compiles, so these flowcharts skip the checks.
+  describe.each(['uno', 'pic16f877a'] as const)('compiler errors on the %s', (boardId) => {
+    const errorsIn = async (chart: Flowchart) => {
+      const generated = generateFor(boardId, chart, [], true);
+      const { result } = await post({ board: boardId, source: generated.code, symbols: true });
+      expect(result.ok).toBe(false);
+      return placeCompileErrors(result.diagnostics, generated.lineOwners, chart);
+    };
+
+    test('go on the variable whose name the board’s code already uses', async () => {
+      // Each is a macro in the board's headers: an AVR register, and a pin number in Enki's library.
+      const name = boardId === 'uno' ? 'TCCR1A' : 'PIN_RB0';
+      const { problems, unplaced } = await errorsIn({ variables: [{ name, type: 'whole', initial: '0' }], setup: [], loop: [] });
+      expect(problems.variables.get(0)).toContain(`“${name}” may already mean something in the board’s code`);
+      expect(unplaced).toEqual([]);
+    });
+
+    test('go on the block whose code has them', async () => {
+      const loop: Flowchart['loop'] = [
+        { id: 'fine', type: 'delay', milliseconds: '10' },
+        { id: 'loop', type: 'while', condition: 'true', body: [{ id: 'wait', type: 'delay', milliseconds: 'later' }] },
+      ];
+      const { problems, unplaced } = await errorsIn({ variables: [], setup: [], loop });
+      expect([...problems.blocks.keys()]).toEqual(['wait']);
+      expect(problems.blocks.get('wait')).toMatch(/^The compiler says: .*later/);
+      expect(unplaced).toEqual([]);
+    });
+  });
+
   // The same flowcharts on every board, the PICs too.
   describe.each(BOARD_IDS)('flowcharts on the %s', (boardId) => {
     const { pin, onBoard, chartOnBoard, tiny, bare } = onBoardOf(boardId);
+
+    test.runIf(BOARDS[boardId].serial)('Print blocks show in the serial monitor', async () => {
+      const chart: Flowchart = {
+        variables: [{ name: 'count', type: 'whole', initial: '0' }],
+        setup: [{ id: 'hello', type: 'print', text: '"Counting"', newLine: true }],
+        loop: [
+          { id: 'label', type: 'print', text: '"count "', newLine: false },
+          { id: 'count', type: 'print', text: 'count', newLine: false },
+          { id: 'between', type: 'print', text: '", half "', newLine: false },
+          { id: 'half', type: 'print', text: 'count / 2.0', newLine: true },
+          { id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' },
+          { id: 'wait', type: 'delay', milliseconds: '100' },
+        ],
+      };
+      const board = BOARDS[boardId].create(await compileFlowchart(boardId, chart, []));
+      const text = serialText(board);
+      board.run(0.5);
+      expect(text().split('\r\n').slice(0, 4)).toEqual(['Counting', 'count 0, half 0.00', 'count 1, half 0.50', 'count 2, half 1.00']);
+    });
 
     test('the traffic light flowchart: green for 3 s, yellow for 1 s, red for 3 s, then again', async () => {
       const parts = onBoard(TRAFFIC_LIGHT.parts);

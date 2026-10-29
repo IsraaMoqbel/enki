@@ -14,6 +14,8 @@ export interface BoardModel {
   pins: readonly PinInfo[];
   /** The pins the I2C bus uses, on boards that have one. */
   i2c: { sda: PinName; scl: PinName } | null;
+  /** The serial port's pins, on boards with one the serial monitor shows (Arduino's Serial). */
+  serial: { tx: PinName; rx: PinName } | null;
   /** For a bare chip: its package and each physical pin's label, from pin 1. A label that starts with a pin's name shows that pin's level. */
   chip?: { package: string; pins: string[] };
   /** Starts a simulated board running a compiled program. */
@@ -47,15 +49,15 @@ function avrBoard(model: Omit<BoardModel, 'language' | 'pins' | 'create'>, spec:
 
 export const BOARDS: Record<BoardId, BoardModel> = {
   uno: avrBoard(
-    { id: 'uno', name: 'Arduino Uno', i2c: { sda: 'A4', scl: 'A5' } },
+    { id: 'uno', name: 'Arduino Uno', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' } },
     { chip: ATMEGA328P, clockHz: 16_000_000, pins: avrPins(ATMEGA328P_DIGITAL, 'C0 C1 C2 C3 C4 C5') },
   ),
   nano: avrBoard(
-    { id: 'nano', name: 'Arduino Nano', i2c: { sda: 'A4', scl: 'A5' } },
+    { id: 'nano', name: 'Arduino Nano', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' } },
     { chip: ATMEGA328P, clockHz: 16_000_000, pins: avrPins(ATMEGA328P_DIGITAL, 'C0 C1 C2 C3 C4 C5 - -') },
   ),
   mega: avrBoard(
-    { id: 'mega', name: 'Arduino Mega 2560', i2c: { sda: '20', scl: '21' } },
+    { id: 'mega', name: 'Arduino Mega 2560', i2c: { sda: '20', scl: '21' }, serial: { tx: '1', rx: '0' } },
     { chip: ATMEGA2560, clockHz: 16_000_000, pins: avrPins(MEGA_DIGITAL, 'F0 F1 F2 F3 F4 F5 F6 F7 K0 K1 K2 K3 K4 K5 K6 K7') },
   ),
   // On a breadboard with a 16 MHz crystal, so it runs Uno code; PB6 and PB7 hold the crystal and PC6 is reset.
@@ -64,6 +66,7 @@ export const BOARDS: Record<BoardId, BoardModel> = {
       id: 'atmega328p',
       name: 'ATmega328P (bare chip)',
       i2c: { sda: 'PC4', scl: 'PC5' },
+      serial: { tx: 'PD1', rx: 'PD0' },
       chip: {
         package: 'DIP-28',
         pins: [
@@ -88,6 +91,8 @@ export const BOARDS: Record<BoardId, BoardModel> = {
       id: 'attiny85',
       name: 'ATtiny85 (bare chip)',
       i2c: null,
+      // ATTinyCore's Serial is in software, on PB0 and PB1; the simulator doesn't read it.
+      serial: null,
       chip: { package: 'DIP-8', pins: ['PB5 RESET', 'PB3', 'PB4', 'GND', 'PB0', 'PB1', 'PB2', 'VCC'] },
     },
     {
@@ -109,6 +114,7 @@ export const BOARDS: Record<BoardId, BoardModel> = {
     language: 'c',
     pins: picPins(PIC16F877A),
     i2c: { sda: 'RC4', scl: 'RC3' },
+    serial: { tx: 'RC6', rx: 'RC7' },
     chip: {
       package: 'DIP-40',
       pins: [
@@ -130,6 +136,7 @@ export const BOARDS: Record<BoardId, BoardModel> = {
     language: 'c',
     pins: picPins(PIC16F84A),
     i2c: null,
+    serial: null,
     chip: {
       package: 'DIP-18',
       pins: [
@@ -153,4 +160,9 @@ export function samePin(name: PinName, from: readonly PinInfo[], to: readonly Pi
   if (!pin) return undefined;
   const number = pin.arduino ?? pin.code;
   return (to.find((p) => p.code === number) ?? to.find((p) => p.arduino === number))?.name;
+}
+
+/** The pins the board's serial port uses, which new parts avoid. */
+export function serialPins(board: BoardModel): PinName[] {
+  return board.serial ? [board.serial.tx, board.serial.rx] : [];
 }

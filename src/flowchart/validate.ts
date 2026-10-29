@@ -1,7 +1,8 @@
-import type { PicBoardId } from '../../shared/compileApi';
+import type { Diagnostic, PicBoardId } from '../../shared/compileApi';
 import type { PartConfig } from '../parts/types';
-import type { PinInfo } from '../sim/board';
+import { serialPins, type BoardModel } from '../sim/boards';
 import { REGISTER_NAMES } from '../sim/pic/registers';
+import { usedParts, type LineOwner } from './codegen';
 import { namesIn, parseExpression } from './expression';
 import { allBlocks, type Block, type Flowchart, type Variable } from './model';
 import { PART_CODE, isQuotedText, type PartAction } from './partCode';
@@ -28,10 +29,17 @@ const RESERVED = new Set([
   ...'alignas alignof asm auto bool break case catch char class const constexpr continue default delete do double else enum explicit extern float for friend goto if inline int long namespace new operator private protected public register return short signed sizeof static struct switch template this throw try typedef typename union unsigned using virtual void volatile while'.split(' '),
   ...'and or not true false HIGH LOW INPUT OUTPUT INPUT_PULLUP LED_BUILTIN setup loop delay delayMicroseconds pinMode digitalWrite analogWrite tone noTone micros pulseIn bitRead Serial String Servo Wire byte word boolean'.split(' '),
   ...'readDistanceCm showDigit i j k m n'.split(' '),
+  // Arduino.h's other macros: a variable named PI would become a number.
+  ...'BIN CHANGE DEC DEFAULT DEG_TO_RAD DISPLAY EULER EXTERNAL FALLING HALF_PI HEX INTERNAL INTERNAL1V1 INTERNAL2V56 LSBFIRST MSBFIRST OCT PI RAD_TO_DEG RISING SERIAL TWO_PI PA PB PC PD PE PF PG PH PJ PK PL bit bitClear bitSet bitToggle bitWrite degrees highByte interrupts lowByte noInterrupts radians round sq'.split(' '),
   ...'main config enki_at ENKI_BLOCK_LOW ENKI_BLOCK_HIGH ENKI_REPORT enki_start analog_read analog_write no_tone servo_attach servo_write read_distance_cm show_digit lcd_init lcd_clear lcd_set_cursor lcd_print_text lcd_print_number lcd_print_decimal delay_ms delay_us'.split(' '),
+  ...'serial_begin serial_write serial_print_text serial_print_number serial_print_decimal serial_new_line serial_available serial_read'.split(' '),
   ...REGISTER_NAMES,
   ...Object.keys(FUNCTIONS),
 ]);
+
+// Text to show, as typed in a Print block or an LCD's print: "quoted text", or a value.
+const QUOTED_TEXT = /^\s*"[^"]*"\s*$/;
+const QUOTED_TEXT_PROBLEM = 'Text goes between two " marks, with no " inside';
 
 const EMPTY_FIELD: Partial<Record<Block['type'], string>> = {
   delay: 'Type how many milliseconds to wait',
@@ -40,6 +48,7 @@ const EMPTY_FIELD: Partial<Record<Block['type'], string>> = {
   while: 'Type a condition, such as count < 10',
   repeat: 'Type how many times to repeat',
   partAction: 'Fill in every setting',
+  print: 'Type "text" in quotes, or a value',
 };
 
 export interface ChartProblems {
@@ -56,15 +65,12 @@ export function problemCount(problems: ChartProblems): number {
 }
 
 /**
- * Finds what would stop the flowchart from becoming working code on a board with these pins and parts. On a PIC
- * (`pic`) it also checks what only that chip can't do (picProblems).
+ * Finds what would stop the flowchart from becoming working code on `board` with these parts. On a PIC it also checks
+ * what only that chip can't do (picProblems).
  */
-export function validateChart(
-  chart: Flowchart,
-  pins: readonly PinInfo[],
-  parts: readonly PartConfig[] = [],
-  pic?: PicBoardId,
-): ChartProblems {
+export function validateChart(chart: Flowchart, board: BoardModel, parts: readonly PartConfig[] = []): ChartProblems {
+  const { pins } = board;
+  const pic = board.language === 'c' ? (board.id as PicBoardId) : undefined;
   const variableNames = new Set(chart.variables.map((variable) => variable.name));
   const pinNames = new Set(pins.map((pin) => pin.name));
   const partsByName = new Map(parts.map((part) => [part.name, part]));
@@ -119,7 +125,7 @@ export function validateChart(
       const text = block.settings[setting.id] ?? '';
       if (!text.trim() && setting.optional) continue;
       if (setting.kind === 'text' && isQuotedText(text)) {
-        if (!/^\s*"[^"]*"\s*$/.test(text)) return 'Text goes between two " marks, with no " inside';
+        if (!QUOTED_TEXT.test(text)) return QUOTED_TEXT_PROBLEM;
         continue;
       }
       const problem = checkExpression(block, text);
@@ -150,6 +156,10 @@ export function validateChart(
         return checkExpression(block, block.times);
       case 'partAction':
         return checkPartAction(block);
+      case 'print':
+        if (!board.serial) return 'This board has no serial port that the serial monitor shows';
+        if (!isQuotedText(block.text)) return checkExpression(block, block.text);
+        return QUOTED_TEXT.test(block.text) ? undefined : QUOTED_TEXT_PROBLEM;
     }
   };
 
@@ -161,7 +171,74 @@ export function validateChart(
   if (pic) {
     for (const [id, problem] of picProblems(chart, parts, pins, pic)) if (!blocks.has(id)) blocks.set(id, problem);
   }
+  const serialProblem = serialPinUser(chart, board, parts);
+  for (const { block } of allBlocks(chart)) {
+    if (block.type === 'print' && serialProblem && !blocks.has(block.id)) blocks.set(block.id, serialProblem);
+  }
   return { blocks, variables: checkVariables(chart.variables), parts: checkPartNames(parts, variableNames) };
+}
+
+/**
+ * When a flowchart prints, the serial port has its pins, as on a real board: a Set pin block or a part the flowchart
+ * uses on one of them is a problem.
+ */
+function serialPinUser(chart: Flowchart, board: BoardModel, parts: readonly PartConfig[]): string | undefined {
+  const taken = serialPins(board);
+  if (!taken.length) return undefined;
+  const used = usedParts(chart, parts);
+  const users = [
+    ...allBlocks(chart).flatMap(({ block }) => (block.type === 'writePin' ? [{ name: 'A Set pin block', pin: block.pin }] : [])),
+    ...parts.filter((part) => used.has(part.id)).flatMap((part) => Object.values(part.pins).map((pin) => ({ name: part.name, pin }))),
+  ];
+  const user = users.find(({ pin }) => taken.includes(pin));
+  if (!user) return undefined;
+  return `Print uses the serial port, on pins ${taken.join(' and ')}, but ${user.name} uses pin ${user.pin}. Move it to another pin.`;
+}
+
+/**
+ * Puts the compiler's errors on the blocks and variables whose code they're in, using the generated code's
+ * `lineOwners`. Returns them as problems, with the errors that aren't in any block's code. Code made from a flowchart
+ * without problems should compile, so these are rare: a variable named after a macro in the board's headers, such as
+ * the AVR's TCCR1A. avr-gcc reports some of those only in the header, as an error "in definition of macro" in the
+ * compiler's `output`, so a variable with that macro's name gets it.
+ */
+export function placeCompileErrors(
+  diagnostics: readonly Diagnostic[],
+  lineOwners: readonly (LineOwner | undefined)[],
+  chart: Flowchart,
+  output = '',
+): { problems: ChartProblems; unplaced: Diagnostic[] } {
+  const problems: ChartProblems = { blocks: new Map(), variables: new Map(), parts: new Map() };
+  const unplaced: Diagnostic[] = [];
+  for (const diagnostic of diagnostics.filter((d) => d.severity === 'error')) {
+    const owner = lineOwners[diagnostic.line - 1];
+    const says = `The compiler says: ${diagnostic.message}`;
+    if (owner && 'block' in owner) {
+      if (!problems.blocks.has(owner.block)) problems.blocks.set(owner.block, says);
+    } else if (owner && !problems.variables.has(owner.variable)) {
+      // Start values are checked, so it's the name.
+      const name = chart.variables[owner.variable]?.name;
+      problems.variables.set(owner.variable, `“${name}” may already mean something in the board’s code; try another name. ${says}`);
+    } else if (!owner) {
+      unplaced.push(diagnostic);
+    }
+  }
+  const macro = /error: (.*)\n(?:.*\n){0,3}?.*note: in definition of macro '(\w+)'/.exec(output);
+  const index = macro ? chart.variables.findIndex((variable) => variable.name === macro[2]) : -1;
+  if (macro && index >= 0 && !problems.variables.has(index)) {
+    problems.variables.set(index, `“${macro[2]}” already means something in the board’s code; try another name. The compiler says: ${macro[1]}`);
+  }
+  return { problems, unplaced };
+}
+
+/** Both sets of problems; where both have one for the same thing, the first's. */
+export function mergeProblems(first: ChartProblems, second: ChartProblems): ChartProblems {
+  const merge = <K,>(a: Map<K, string>, b: Map<K, string>) => new Map([...b, ...a]);
+  return {
+    blocks: merge(first.blocks, second.blocks),
+    variables: merge(first.variables, second.variables),
+    parts: merge(first.parts, second.parts),
+  };
 }
 
 /** Why `name` can't be used for a variable or part, if it can't. */

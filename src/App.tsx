@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { BOARD_IDS, type BoardId, type Diagnostic, type PicBoardId } from '../shared/compileApi';
 import { unlockSound } from './audio/sound';
 import { BoardView } from './BoardView';
+import { ProjectMenu } from './ProjectMenu';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
 import { EXAMPLES, picStarter, type Example } from './examples/examples';
@@ -9,22 +10,24 @@ import { generateArduino } from './flowchart/codegen';
 import { generatePic } from './flowchart/picCodegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
 import { EMPTY_FLOWCHART, changePins, renameVariable, type Flowchart } from './flowchart/model';
-import { problemCount, validateChart } from './flowchart/validate';
+import { mergeProblems, placeCompileErrors, problemCount, validateChart, type ChartProblems } from './flowchart/validate';
 import { PartCard } from './parts/PartCard';
 import { PART_TYPES, fitPartToBoard, newPart } from './parts/partTypes';
 import type { PartConfig, PartKind } from './parts/types';
 import type { PinName } from './sim/board';
-import { BOARDS, samePin, type BoardModel } from './sim/boards';
+import { SerialMonitor } from './SerialMonitor';
+import { BOARDS, samePin, serialPins, type BoardModel } from './sim/boards';
 import { useCircuit, type Program } from './sim/useCircuit';
+import type { Project } from './project';
 
 type Status = 'idle' | 'compiling' | 'running' | 'failed';
 
-// New parts avoid pins 0 and 1, which every Arduino uses for Serial, and the PIC's serial port pins.
-const SERIAL_PINS = ['0', '1', 'RC6', 'RC7'];
-
 export function App() {
   const [boardId, setBoardId] = useState<BoardId>('uno');
-  const [example, setExample] = useState<Example>(EXAMPLES[0]);
+  // The example last opened, while it's the project; null after opening a project of your own.
+  const [example, setExample] = useState<Example | null>(EXAMPLES[0]);
+  // What Save calls the project's file.
+  const [projectName, setProjectName] = useState(EXAMPLES[0].name);
   // Changing this reopens the editor with the example's sketch.
   const [editorKey, setEditorKey] = useState(0);
   // The Code tab's program for the Arduino boards and for each PIC chip, so switching boards keeps them all.
@@ -36,6 +39,8 @@ export function App() {
   const [program, setProgram] = useState<Program | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
+  // The compiler's errors in code made from the flowchart, shown on blocks until the flowchart changes.
+  const [compileErrors, setCompileErrors] = useState<{ chart: Flowchart; problems: ChartProblems } | null>(null);
   const [soundOn, setSoundOn] = useState(true);
   // Flowchart blocks to pause before, by block id.
   const [breakpoints, setBreakpoints] = useState<ReadonlySet<string>>(new Set());
@@ -46,7 +51,7 @@ export function App() {
   const arduino = board.language === 'arduino';
   const pic = arduino ? undefined : (boardId as PicBoardId);
   const sourceKey = pic ?? 'arduino';
-  const source = sources[sourceKey] ?? picStarter(pic!);
+  const source = sources[sourceKey] ?? (pic ? picStarter(pic) : '');
   const setSource = (text: string) => setSources((old) => ({ ...old, [sourceKey]: text }));
   // A flowchart runs in debug mode, so its running block shows and it can pause, step and stop at breakpoints.
   const debugCode = () =>
@@ -56,9 +61,11 @@ export function App() {
   const pinUsers = countPinUsers(parts, board);
   const sharedPins = new Set([...pinUsers].filter(([, users]) => users > 1).map(([pin]) => pin));
   const chartProblems = useMemo(
-    () => validateChart(flowchart, board.pins, parts, pic),
-    [flowchart, board, parts, pic],
+    () => validateChart(flowchart, board, parts),
+    [flowchart, board, parts],
   );
+  const shownProblems =
+    compileErrors?.chart === flowchart ? mergeProblems(chartProblems, compileErrors.problems) : chartProblems;
   const generated = useMemo(
     () =>
       pic
@@ -72,6 +79,7 @@ export function App() {
     unlockSound();
     setProgram(null);
     setProblem(null);
+    setCompileErrors(null);
     if (view === 'flowchart' && problemCount(chartProblems) > 0) {
       const count = problemCount(chartProblems);
       setStatus('failed');
@@ -82,16 +90,25 @@ export function App() {
     const debug = view === 'flowchart' ? debugCode() : null;
     try {
       const result = await compileSketch(debug?.code ?? source, boardId, debug !== null);
-      setDiagnostics(result.diagnostics);
+      // The Code tab's editor marks errors at their lines; in code made from a flowchart they go on blocks instead.
+      setDiagnostics(debug ? [] : result.diagnostics);
       if (result.ok) {
         const variables = flowchart.variables.map((v) => ({ name: v.name, type: v.type, location: result.symbols?.[v.name] }));
         setProgram({ board: boardId, hex: result.hex, debug: debug ? { blockIds: debug.blockIds, variables } : undefined });
         setStatus('running');
       } else {
         setStatus('failed');
-        // Errors with a line show in the editor. Anything else (like a linker error, or an error in code made from
-        // a flowchart, which the flowchart's checks should have caught) shows as raw output.
-        if (!result.diagnostics.length || view === 'flowchart') setProblem(result.output);
+        if (debug) {
+          // Errors in a block's code show on the block. Anything else (such as running out of memory) shows as the
+          // compiler's output.
+          const placed = placeCompileErrors(result.diagnostics, debug.lineOwners, flowchart, result.output);
+          setCompileErrors({ chart: flowchart, problems: placed.problems });
+          const onBlocks = problemCount(placed.problems) > 0 && !placed.unplaced.length;
+          setProblem(onBlocks ? 'The compiler found a problem in the flowchart. It’s marked in red.' : result.output);
+        } else if (!result.diagnostics.length) {
+          // Errors with a line show in the editor; anything else, such as a linker error, as the compiler's output.
+          setProblem(result.output);
+        }
       }
     } catch (error) {
       setDiagnostics([]);
@@ -112,7 +129,8 @@ export function App() {
     // Parts and Set pin blocks keep their Arduino pin number where the new board has it: 2 on an Uno is PB2 on an
     // ATtiny85. Parts with no such pin (moving to or from a PIC) spread over free pins.
     const [from, to] = [board.pins, BOARDS[id].pins];
-    const taken = new Set(SERIAL_PINS);
+    // New places for parts avoid the serial port's pins.
+    const taken = new Set(serialPins(BOARDS[id]));
     setParts(parts.map((part) => fitPartToBoard(part, to, from, taken)));
     setFlowchart((chart) => changePins(chart, (pin) => samePin(pin, from, to) ?? pin));
     if (BOARDS[id].language !== 'arduino' || !arduino) {
@@ -125,10 +143,11 @@ export function App() {
   function openExample(id: string) {
     const next = EXAMPLES.find((e) => e.id === id);
     if (!next) return;
-    const edited = sources.arduino !== example.sketch || flowchart !== (example.flowchart ?? EMPTY_FLOWCHART);
+    const edited = !example || sources.arduino !== example.sketch || flowchart !== (example.flowchart ?? EMPTY_FLOWCHART);
     if (edited && !confirm('Replace your sketch, flowchart and parts with this example?')) return;
     stop();
     setExample(next);
+    setProjectName(next.name);
     setSources((old) => ({ ...old, arduino: next.sketch }));
     // Examples are written for the Uno; on another board their pins move to the same Arduino numbers.
     const uno = BOARDS.uno.pins;
@@ -140,9 +159,25 @@ export function App() {
     setEditorKey((key) => key + 1);
   }
 
+  /** Replaces everything with a project from a file or a shared link. */
+  function openProject(next: Project, name: string) {
+    stop();
+    setBoardId(next.board);
+    setView(next.view);
+    setFlowchart(next.flowchart);
+    setParts(next.parts);
+    setSources(next.code);
+    setBreakpoints(new Set());
+    setDiagnostics([]);
+    setCompileErrors(null);
+    setExample(null);
+    setProjectName(name);
+    setEditorKey((key) => key + 1);
+  }
+
   function addPart(kind: PartKind) {
     const names = new Set(parts.map((part) => part.name));
-    setParts([...parts, newPart(kind, board.pins, new Set([...SERIAL_PINS, ...pinUsers.keys()]), names)]);
+    setParts([...parts, newPart(kind, board.pins, new Set([...serialPins(board), ...pinUsers.keys()]), names)]);
   }
 
   const errors = diagnostics.filter((d) => d.severity === 'error');
@@ -172,11 +207,16 @@ export function App() {
         <label>
           Example{' '}
           <select
-            value={example.id}
+            value={example?.id ?? ''}
             onChange={(event) => openExample(event.target.value)}
             disabled={!arduino}
             title={arduino ? undefined : 'The examples are Arduino sketches. PIC examples come later.'}
           >
+            {!example && (
+              <option value="" disabled>
+                Choose…
+              </option>
+            )}
             {EXAMPLES.map((e) => (
               <option key={e.id} value={e.id}>
                 {e.name}
@@ -184,6 +224,11 @@ export function App() {
             ))}
           </select>
         </label>
+        <ProjectMenu
+          project={() => ({ board: boardId, view, flowchart, parts, code: sources })}
+          name={projectName}
+          onOpen={openProject}
+        />
         {status === 'running' ? (
           <button className="primary" onClick={stop}>
             Stop
@@ -229,7 +274,7 @@ export function App() {
               onChange={setFlowchart}
               pins={board.pins}
               parts={parts}
-              problems={chartProblems}
+              problems={shownProblems}
               code={generated.code}
               codeLanguage={arduino ? 'Arduino' : 'C'}
               running={
@@ -306,6 +351,15 @@ export function App() {
               );
             })}
           </div>
+
+          {board.serial && (
+            <SerialMonitor
+              text={circuit.serial}
+              running={status === 'running'}
+              onSend={circuit.sendSerial}
+              onClear={circuit.clearSerial}
+            />
+          )}
         </section>
       </div>
     </main>

@@ -159,16 +159,11 @@ export class PicBoard implements Board {
     };
   }
 
-  /**
-   * Calls `listener` with each byte the program sends from its serial port (USART). Returns a function that stops it.
-   * Week 16's serial monitor moves this into Board.
-   */
   onSerialOutput(listener: (byte: number) => void): () => void {
     return this.usart?.onTransmit(listener) ?? (() => {});
   }
 
-  /** Sends `text` to the program's serial port, as a serial monitor would, one byte per character. */
   sendSerial(text: string): void {
-    for (const character of text) this.usart?.receive(character.charCodeAt(0) & 0xff);
+    for (const byte of new TextEncoder().encode(text)) this.usart?.receive(byte);
   }
 }

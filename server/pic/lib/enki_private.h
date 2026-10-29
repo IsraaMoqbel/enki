@@ -34,6 +34,10 @@ extern volatile unsigned char enki_servo_step;
 /* Timer1's count, read so a carry from TMR1L to TMR1H in between doesn't spoil it. */
 unsigned int enki_timer1(void);
 
+/* hundredths.c: a number from 0 to about 42 million × 100, rounded to a whole number (a half up, where Arduino's
+ * float arithmetic can round it down), for printing it with two decimals. */
+unsigned long enki_hundredths(float number);
+
 /* lcd.c */
 void enki_lcd_send(unsigned char address, unsigned char value, unsigned char mode);
 #define LCD_DATA 0x01
