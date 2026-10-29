@@ -112,8 +112,8 @@ static void wait_passes(void) {
  * What SDCC's code around the loops takes, in microseconds: a call under 256 µs (SHORT_FIXED), a longer call
  * (LONG_FIXED), and each 1024 µs chunk of a longer call (CHUNK_FIXED).
  */
-#define SHORT_FIXED (59 / CYCLES_PER_US)
-#define LONG_FIXED (80 / CYCLES_PER_US)
+#define SHORT_FIXED (60 / CYCLES_PER_US)
+#define LONG_FIXED (82 / CYCLES_PER_US)
 #define CHUNK_FIXED (28 / CYCLES_PER_US)
 
 void delay_us(unsigned int us) {

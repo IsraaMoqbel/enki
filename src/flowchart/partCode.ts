@@ -1,5 +1,6 @@
 import type { PinInfo } from '../sim/board';
 import type { PartConfig, PartKind } from '../parts/types';
+import type { VariableType } from './model';
 
 // What each kind of part can do in a flowchart, and the Arduino code that does it.
 
@@ -36,6 +37,8 @@ export interface PartAction {
 export interface PartReading {
   id: string;
   description: string;
+  /** What kind of value it is, as a variable's type. */
+  type: VariableType;
   code(part: CodePart): string;
   /** How tightly the code's top operator binds (see codegen.ts), if it has one; a function call needs no parentheses. */
   precedence?: number;
@@ -116,12 +119,12 @@ export const PART_CODE: Record<PartKind, PartCode> = {
     setup: (part) => [`pinMode(${pin(part)}, INPUT_PULLUP);`],
     actions: [],
     readings: [
-      { id: 'pressed', description: 'true while pressed', code: (part) => `digitalRead(${pin(part)}) == LOW`, precedence: 3 },
+      { id: 'pressed', description: 'true while pressed', type: 'boolean', code: (part) => `digitalRead(${pin(part)}) == LOW`, precedence: 3 },
     ],
   },
   potentiometer: {
     actions: [],
-    readings: [{ id: 'position', description: '0 to 1023', code: (part) => `analogRead(${part.analogPins.pin})` }],
+    readings: [{ id: 'position', description: '0 to 1023', type: 'whole', code: (part) => `analogRead(${part.analogPins.pin})` }],
   },
   buzzer: {
     // Flowcharts often start a tone on every pass through Loop. Calling tone() again restarts the note, which makes
@@ -174,7 +177,7 @@ export const PART_CODE: Record<PartKind, PartCode> = {
     helpers: { readDistanceCm: READ_DISTANCE },
     actions: [],
     readings: [
-      { id: 'distance', description: 'in cm', code: (part) => `readDistanceCm(${part.pins.trig}, ${part.pins.echo})` },
+      { id: 'distance', description: 'in cm', type: 'whole', code: (part) => `readDistanceCm(${part.pins.trig}, ${part.pins.echo})` },
     ],
   },
   sevenSegment: {

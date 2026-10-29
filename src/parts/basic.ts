@@ -30,8 +30,9 @@ export const button: PartType = {
   kind: 'button',
   name: 'Push button',
   baseName: 'button',
-  wiring: 'Pin → button → GND, so it reads LOW while pressed. Use pinMode(pin, INPUT_PULLUP).',
-  pins: SINGLE_PIN,
+  wiring: 'Pin → button → GND, so it reads LOW while pressed. Use pinMode(pin, INPUT_PULLUP); on a PIC, a PORTB pin with nRBPU = 0.',
+  // It needs the pin's pull-up to read HIGH while released.
+  pins: [{ id: 'pin', label: 'Pin', fits: (pin) => pin.digital && pin.pullUp !== false }],
   connect(board, part) {
     const { pin } = part.pins;
     return {

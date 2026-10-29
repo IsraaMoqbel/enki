@@ -102,9 +102,10 @@ USER node
 WORKDIR /app
 COPY shared shared
 COPY server server
-# Compile a PIC program once, so a broken toolchain stops the build rather than the first user.
+# Compile a PIC program with Enki's library once, so a broken toolchain or library stops the build, not a user.
 RUN node -e "import('./server/compile.ts').then(async ({ compileSketch }) => { \
-      const result = await compileSketch('void main(void) {}', 'pic16f877a'); \
+      const source = '#include <enki.h>\\nvoid main(void) { enki_start(); delay(1); }\\n'; \
+      const result = await compileSketch(source, 'pic16f877a'); \
       if (!result.ok) { console.error(result.output); process.exit(1); } })"
 EXPOSE 3001
 CMD ["node", "server/index.ts"]

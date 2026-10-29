@@ -6,6 +6,7 @@ import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
 import { EXAMPLES, PIC_STARTER, type Example } from './examples/examples';
 import { generateArduino } from './flowchart/codegen';
+import { generatePic } from './flowchart/picCodegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
 import { EMPTY_FLOWCHART, changePins, renameVariable, type Flowchart } from './flowchart/model';
 import { problemCount, validateChart } from './flowchart/validate';
@@ -46,12 +47,19 @@ export function App() {
   const board = BOARDS[boardId];
   const source = sources[board.language];
   const setSource = (text: string) => setSources((old) => ({ ...old, [board.language]: text }));
-  // Flowcharts and examples are Arduino-only until weeks 14 and 17.
+  // The examples are Arduino sketches; PIC examples come in week 17. Flowcharts on a PIC run without the debugger
+  // until week 15.
   const arduino = board.language === 'arduino';
   const pinUsers = countPinUsers(parts, board);
   const sharedPins = new Set([...pinUsers].filter(([, users]) => users > 1).map(([pin]) => pin));
-  const chartProblems = useMemo(() => validateChart(flowchart, board.pins, parts), [flowchart, board, parts]);
-  const generated = useMemo(() => generateArduino(flowchart, parts, { pins: board.pins }), [flowchart, parts, board]);
+  const chartProblems = useMemo(
+    () => validateChart(flowchart, board.pins, parts, board.language),
+    [flowchart, board, parts],
+  );
+  const generated = useMemo(
+    () => (arduino ? generateArduino : generatePic)(flowchart, parts, { pins: board.pins }),
+    [arduino, flowchart, parts, board],
+  );
 
   /** Compiles and runs what's in the open tab: the sketch, or the code made from the flowchart. */
   async function run() {
@@ -65,10 +73,13 @@ export function App() {
       return;
     }
     setStatus('compiling');
-    // A flowchart runs in debug mode, so its running block shows and it can pause, step and stop at breakpoints.
-    const debugCode = view === 'flowchart' ? generateArduino(flowchart, parts, { debug: true, pins: board.pins }) : null;
+    // A flowchart runs in debug mode, so its running block shows and it can pause, step and stop at breakpoints. On a
+    // PIC it runs as it is, for now.
+    const debugCode =
+      view === 'flowchart' && arduino ? generateArduino(flowchart, parts, { debug: true, pins: board.pins }) : null;
+    const flowchartCode = view === 'flowchart' && !arduino ? generated.code : null;
     try {
-      const result = await compileSketch(debugCode?.code ?? source, boardId, debugCode !== null);
+      const result = await compileSketch(debugCode?.code ?? flowchartCode ?? source, boardId, debugCode !== null);
       setDiagnostics(result.diagnostics);
       if (result.ok) {
         const variables = flowchart.variables.map((v) => ({ name: v.name, type: v.type, location: result.symbols?.[v.name] }));
@@ -106,7 +117,6 @@ export function App() {
       // The editor shows the other language's program.
       setEditorKey((key) => key + 1);
       setDiagnostics([]);
-      if (BOARDS[id].language !== 'arduino') setView('code');
     }
   }
 
@@ -142,7 +152,7 @@ export function App() {
         <p>
           {arduino
             ? 'Build a flowchart or write an Arduino sketch, connect parts, then click Run.'
-            : 'Write a C program for the chip, connect parts, then click Run.'}
+            : 'Build a flowchart or write a C program for the chip, connect parts, then click Run.'}
         </p>
       </header>
 
@@ -203,14 +213,7 @@ export function App() {
         <section className="code">
           <div className="tabs" role="tablist" aria-label="Program">
             {(['code', 'flowchart'] as const).map((tab) => (
-              <button
-                key={tab}
-                role="tab"
-                aria-selected={view === tab}
-                onClick={() => setView(tab)}
-                disabled={tab === 'flowchart' && !arduino}
-                title={tab === 'flowchart' && !arduino ? 'Flowcharts for PIC chips are on their way. Write C on the Code tab for now.' : undefined}
-              >
+              <button key={tab} role="tab" aria-selected={view === tab} onClick={() => setView(tab)}>
                 {tab === 'code' ? 'Code' : 'Flowchart'}
               </button>
             ))}

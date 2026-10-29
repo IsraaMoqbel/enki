@@ -1,0 +1,105 @@
+import type { PartConfig, PartKind } from '../parts/types';
+import type { VariableType } from './model';
+import type { CodePart } from './partCode';
+
+// What each part's actions and readings (partCode.ts) are in C for the PIC, with Enki's library (server/pic/include
+// /enki.h). A part's pins are named as the chip names them (RB0); analogPins hold A/D channel numbers.
+
+export interface PicPartCode {
+  /** Statements for each action, given its settings already written as C ('' when left empty). */
+  actions: Record<string, (part: CodePart, values: Record<string, string>, context: PicContext) => string[]>;
+  readings: Record<string, (part: CodePart) => { code: string; precedence?: number }>;
+  /** Global declarations, such as the pin a servo is on. */
+  globals?(part: CodePart): string[];
+  /** Lines for setup(), before the flowchart's own Setup blocks. The same line from two parts is written once. */
+  setup?(part: CodePart): string[];
+}
+
+export interface PicContext {
+  /** The kind of value each of the action's settings holds, or 'text' for quoted text. */
+  types: Record<string, VariableType | 'text'>;
+  /** Whether the flowchart sets this part's brightness, which takes its pin over with PWM. */
+  dimmed: boolean;
+}
+
+/** A pin as a number for Enki's library: PIN_RB0. */
+export const pinNumber = (pin: string) => `PIN_${pin}`;
+/** A pin's TRIS bit: TRISB0 for RB0. */
+export const trisBit = (pin: string) => `TRIS${pin.slice(1)}`;
+
+const pin = (part: PartConfig) => part.pins.pin;
+const segmentPins = (part: PartConfig) => `${part.name}Pins`;
+/** The LCD's print for each kind of value; whole numbers and true/false print as numbers, as in Arduino. */
+const PRINT: Partial<Record<VariableType | 'text', string>> = { text: 'lcd_print_text', decimal: 'lcd_print_decimal' };
+const commonAnode = (part: PartConfig) => String(part.variant === 'anode');
+
+export const PIC_PART_CODE: Record<PartKind, PicPartCode> = {
+  led: {
+    setup: (part) => [`${trisBit(pin(part))} = 0;  // ${part.name}'s pin is an output`],
+    // Once its brightness is set, PWM drives the pin, so on and off are full and no brightness.
+    actions: {
+      on: (part, _, { dimmed }) => [dimmed ? `analog_write(${pinNumber(pin(part))}, 255);` : `${pin(part)} = HIGH;`],
+      off: (part, _, { dimmed }) => [dimmed ? `analog_write(${pinNumber(pin(part))}, 0);` : `${pin(part)} = LOW;`],
+      brightness: (part, v) => [`analog_write(${pinNumber(pin(part))}, ${v.level});`],
+    },
+    readings: {},
+  },
+  button: {
+    setup: () => ['nRBPU = 0;  // PORTB\'s pull-ups, for buttons'],
+    actions: {},
+    readings: { pressed: (part) => ({ code: `${pin(part)} == LOW`, precedence: 3 }) },
+  },
+  potentiometer: {
+    actions: {},
+    readings: { position: (part) => ({ code: `analog_read(${part.analogPins.pin})` }) },
+  },
+  buzzer: {
+    actions: {
+      tone: (part, v) => [`tone(${pinNumber(pin(part))}, ${v.frequency});`],
+      note: (part, v) => [
+        `tone(${pinNumber(pin(part))}, ${v.frequency});`,
+        `delay(${v.milliseconds});`,
+        `no_tone(${pinNumber(pin(part))});`,
+      ],
+      stop: (part) => [`no_tone(${pinNumber(pin(part))});`],
+    },
+    readings: {},
+  },
+  servo: {
+    globals: (part) => [`const unsigned char ${part.name} = ${pinNumber(part.pins.signal)};  // ${part.name}'s signal pin`],
+    setup: (part) => [`servo_attach(${part.name});`],
+    actions: { turn: (part, v) => [`servo_write(${part.name}, ${v.angle});`] },
+    readings: {},
+  },
+  ultrasonic: {
+    actions: {},
+    readings: {
+      distance: (part) => ({ code: `read_distance_cm(${pinNumber(part.pins.trig)}, ${pinNumber(part.pins.echo)})` }),
+    },
+  },
+  sevenSegment: {
+    globals: (part) => {
+      const pins = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'dp'].map((id) => pinNumber(part.pins[id]));
+      return [`__code const unsigned char ${segmentPins(part)}[8] = {${pins.join(', ')}};  // A to G, decimal point`];
+    },
+    setup: (part) => [`show_digit(${segmentPins(part)}, -1, ${commonAnode(part)});`],
+    actions: {
+      show: (part, v) => [`show_digit(${segmentPins(part)}, ${v.digit}, ${commonAnode(part)});`],
+      clear: (part) => [`show_digit(${segmentPins(part)}, -1, ${commonAnode(part)});`],
+    },
+    readings: {},
+  },
+  lcd: {
+    globals: (part) => [`const unsigned char ${part.name} = ${part.variant ?? '0x27'};  // ${part.name}'s I2C address`],
+    setup: (part) => [`lcd_init(${part.name});`],
+    actions: {
+      // C has no print that takes any type, so the value's type picks the function.
+      print: (part, v, { types }) => [
+        ...(v.column && v.row ? [`lcd_set_cursor(${part.name}, ${v.column}, ${v.row});`] : []),
+        `${PRINT[types.text] ?? 'lcd_print_number'}(${part.name}, ${v.text});`,
+      ],
+      clear: (part) => [`lcd_clear(${part.name});`],
+    },
+    readings: {},
+  },
+};

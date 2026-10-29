@@ -1,0 +1,107 @@
+/*
+ * Enki's library for PIC programs: what Arduino's core and libraries do for the parts, written for the PIC16F877A on
+ * a 4 MHz crystal. Code made from flowcharts uses it; your own programs can too. The compile server links it into
+ * programs that include this header.
+ *
+ * enki_start() must run first. It starts Timer1 counting microseconds and turns interrupts on; the library's
+ * interrupt routine is the program's, so a program that includes enki.h can't have one of its own. Timers in use:
+ * Timer1 (micros, millis, delay, distances), CCP2 (servo pulses, timed on Timer1), Timer0 (tones) and Timer2
+ * (brightness, by PWM on CCP1 and CCP2).
+ */
+#ifndef ENKI_H
+#define ENKI_H
+
+#include <stdbool.h>
+#include <pic16f877a.h>
+
+#define HIGH 1
+#define LOW 0
+
+/* Pins as numbers, for the functions below: port × 8 + bit. */
+#define PIN_RA0 0x00
+#define PIN_RA1 0x01
+#define PIN_RA2 0x02
+#define PIN_RA3 0x03
+#define PIN_RA4 0x04
+#define PIN_RA5 0x05
+#define PIN_RB0 0x08
+#define PIN_RB1 0x09
+#define PIN_RB2 0x0A
+#define PIN_RB3 0x0B
+#define PIN_RB4 0x0C
+#define PIN_RB5 0x0D
+#define PIN_RB6 0x0E
+#define PIN_RB7 0x0F
+#define PIN_RC0 0x10
+#define PIN_RC1 0x11
+#define PIN_RC2 0x12
+#define PIN_RC3 0x13
+#define PIN_RC4 0x14
+#define PIN_RC5 0x15
+#define PIN_RC6 0x16
+#define PIN_RC7 0x17
+#define PIN_RD0 0x18
+#define PIN_RD1 0x19
+#define PIN_RD2 0x1A
+#define PIN_RD3 0x1B
+#define PIN_RD4 0x1C
+#define PIN_RD5 0x1D
+#define PIN_RD6 0x1E
+#define PIN_RD7 0x1F
+#define PIN_RE0 0x20
+#define PIN_RE1 0x21
+#define PIN_RE2 0x22
+
+/* Starts Timer1 and interrupts. */
+void enki_start(void);
+
+/* Microseconds and milliseconds since enki_start(). Both start again from 0 after about 71 minutes. */
+unsigned long micros(void);
+unsigned long millis(void);
+/* Waits `ms` milliseconds, by Timer1, so interrupts don't make it longer. */
+void delay(unsigned long ms);
+
+/*
+ * As in Arduino, where most of these are macros too: an argument can be worked out twice, so random() and readings
+ * are best stored in a variable first. (SDCC can't pass map's five longs to a function on this chip.)
+ */
+#define map(value, from_low, from_high, to_low, to_high) \
+  (((long)(value) - (from_low)) * ((long)(to_high) - (to_low)) / ((long)(from_high) - (from_low)) + (to_low))
+#define constrain(value, low, high) ((value) < (low) ? (low) : (value) > (high) ? (high) : (value))
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define abs(value) ((value) < 0 ? -(value) : (value))
+/* From low up to high − 1. */
+long random(long low, long high);
+
+/* Reads A/D channel 0 to 7 (AN0–AN7): 0 to 1023. ADCON1 must make the channel analog, right justified. */
+unsigned int analog_read(unsigned char channel);
+/* PWM at 1 kHz on PIN_RC2 (CCP1) or PIN_RC1 (CCP2): 0 is off, 255 always on. */
+void analog_write(unsigned char pin, unsigned char value);
+
+/* Plays a square wave of `frequency` Hz on any pin until no_tone; one tone at a time. Calling it again with the same
+ * frequency carries on without restarting the note. */
+void tone(unsigned char pin, unsigned int frequency);
+void no_tone(unsigned char pin);
+
+/* Up to 4 servos, on any pins. servo_write turns one to 0–180°: pulses of 544–2400 µs every 20 ms. */
+void servo_attach(unsigned char pin);
+void servo_write(unsigned char pin, int angle);
+
+/* An HC-SR04 ultrasonic sensor's distance in cm, or 0 when no echo comes back within 30 ms. */
+long read_distance_cm(unsigned char trig, unsigned char echo);
+
+/* Shows 0 to 9 on a seven-segment display; any other number blanks it. pins are segments A to G and the decimal
+ * point. */
+void show_digit(const unsigned char *pins, int digit, bool common_anode);
+
+/* A 16×2 LCD on an I2C backpack (PCF8574) at `address`, through the MSSP module on RC3 (SCL) and RC4 (SDA). */
+void lcd_init(unsigned char address);
+void lcd_clear(unsigned char address);
+void lcd_set_cursor(unsigned char address, unsigned char column, unsigned char row);
+void lcd_print_text(unsigned char address, const char *text);
+void lcd_print_number(unsigned char address, long number);
+/* Prints with two decimals, as Arduino does. */
+void lcd_print_decimal(unsigned char address, float number);
+
+#endif

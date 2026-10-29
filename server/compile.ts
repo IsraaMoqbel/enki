@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,12 +32,14 @@ const AVR_NM = process.env.AVR_NM ?? 'avr-nm';
 const SDCC = process.env.SDCC ?? 'sdcc';
 const GPASM = process.env.GPASM ?? 'gpasm';
 const GPLINK = process.env.GPLINK ?? 'gplink';
+const GPLIB = process.env.GPLIB ?? 'gplib';
 /** SDCC's own PIC14 library (libsdcc.lib), for arithmetic the chip has no instructions for. */
 const SDCC_PIC14_LIB = process.env.SDCC_PIC14_LIB ?? '/opt/sdcc/share/sdcc/lib/pic14';
-/** Enki's PIC files: the register header and delays programs include, their runtime, equates and linker scripts. */
+/**
+ * Enki's PIC files: the headers programs include, the register definitions libsdcc needs, the library (lib/), and the
+ * equates and linker script gputils needs.
+ */
 const PIC_DIR = fileURLToPath(new URL('pic/', import.meta.url));
-/** Runtime files compiled and linked with every PIC program. */
-const PIC_RUNTIME = ['delay.c', 'registers.c'].map((file) => join(PIC_DIR, file));
 const TIMEOUT_MS = 60_000;
 // AVR programs put data memory at this address in the compiled file, to tell it apart from program memory.
 const AVR_DATA_OFFSET = 0x800000;
@@ -95,36 +97,71 @@ export function parseSymbols(output: string): Record<string, VariableLocation> {
  */
 async function compilePic(source: string, board: PicBoardId): Promise<CompileResponse> {
   const processor = PIC_PROCESSOR[board];
+  const library = await picLibrary(board);
   const workDir = await mkdtemp(join(tmpdir(), 'enki-'));
   try {
     await writeFile(join(workDir, 'sketch.c'), source);
-    // delay.c times its loops by _XTAL_FREQ, the board's crystal.
-    const sdcc = ['-mpic14', `-p${processor}`, '--no-warn-non-free', '-I', join(PIC_DIR, 'include')];
-    sdcc.push(`-D_XTAL_FREQ=${PIC_CLOCK_HZ[board]}`);
-    const compiled = await run(SDCC, [...sdcc, '-S', 'sketch.c'], workDir);
+    const compiled = await run(SDCC, [...sdccOptions(board), '-S', 'sketch.c'], workDir);
     const diagnostics = parseSdccDiagnostics(compiled.output);
     if (compiled.failed) return { ok: false, diagnostics, output: compiled.output };
-    const objects = ['sketch'];
-    for (const file of PIC_RUNTIME) {
-      const name = basename(file, '.c');
-      const runtime = await run(SDCC, [...sdcc, '-S', '-o', `${name}.asm`, file], workDir);
-      if (runtime.failed) throw new Error(`Enki's PIC runtime didn't compile:\n${runtime.output}`);
-      objects.push(name);
-    }
     // Assembly errors can come from the program's own inline assembly, and link errors from running out of memory.
-    for (const name of objects) {
-      const assembled = await run(GPASM, ['-c', '-I', PIC_DIR, '-o', `${name}.o`, `${name}.asm`], workDir);
-      if (assembled.failed) return { ok: false, diagnostics, output: assembled.output };
-    }
+    const assembled = await run(GPASM, ['-c', '-I', PIC_DIR, '-o', 'sketch.o', 'sketch.asm'], workDir);
+    if (assembled.failed) return { ok: false, diagnostics, output: assembled.output };
     const lkr = join(PIC_DIR, `${processor}.lkr`);
-    const objectFiles = objects.map((name) => `${name}.o`);
-    const link = ['-w', '-s', lkr, '-I', SDCC_PIC14_LIB, '-o', 'sketch.hex', ...objectFiles, 'libsdcc.lib'];
-    const linked = await run(GPLINK, link, workDir);
+    const objects = ['sketch.o', join(library, 'registers.o'), join(library, 'enki.lib'), 'libsdcc.lib'];
+    const linked = await run(GPLINK, ['-w', '-s', lkr, '-I', SDCC_PIC14_LIB, '-o', 'sketch.hex', ...objects], workDir);
     if (linked.failed) return { ok: false, diagnostics, output: linked.output };
     return { ok: true, hex: await readFile(join(workDir, 'sketch.hex'), 'utf8'), diagnostics };
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * SDCC's options for a board. delay_ms.c times its loops by _XTAL_FREQ, the board's crystal. --no-pcode-opt turns off
+ * the PIC14 port's pCode optimizer, which SDCC itself calls "slightly faulty": in 4.5.0 it drops loads of W that are
+ * still needed, which turned `256 - period` into `256 - count` in tone.c.
+ */
+function sdccOptions(board: PicBoardId): string[] {
+  const include = join(PIC_DIR, 'include');
+  const clock = `-D_XTAL_FREQ=${PIC_CLOCK_HZ[board]}`;
+  return ['-mpic14', `-p${PIC_PROCESSOR[board]}`, '--no-warn-non-free', '--no-pcode-opt', '-I', include, clock];
+}
+
+const picLibraries = new Map<PicBoardId, Promise<string>>();
+
+/**
+ * Builds Enki's PIC library for a board once per server: each file in server/pic/lib becomes an object in enki.lib,
+ * so gplink takes only the ones a program uses (SDCC gives every function RAM of its own, and the chip has little),
+ * and registers.c becomes registers.o, which every program links. Returns the folder they're in.
+ */
+function picLibrary(board: PicBoardId): Promise<string> {
+  let library = picLibraries.get(board);
+  if (!library) {
+    library = buildPicLibrary(board);
+    picLibraries.set(board, library);
+    // A failed build is tried again next time.
+    library.catch(() => picLibraries.delete(board));
+  }
+  return library;
+}
+
+async function buildPicLibrary(board: PicBoardId): Promise<string> {
+  const folder = await mkdtemp(join(tmpdir(), `enki-${board}-`));
+  const sources = (await readdir(join(PIC_DIR, 'lib'))).filter((file) => file.endsWith('.c'));
+  const build = async (source: string) => {
+    const name = basename(source, '.c');
+    const compiled = await run(SDCC, [...sdccOptions(board), '-S', '-o', `${name}.asm`, source], folder);
+    const assemble = ['-c', '-I', PIC_DIR, '-o', `${name}.o`, `${name}.asm`];
+    const assembled = compiled.failed ? compiled : await run(GPASM, assemble, folder);
+    if (assembled.failed) throw new Error(`Enki's PIC library didn't build:\n${assembled.output}`);
+    return `${name}.o`;
+  };
+  const objects = await Promise.all(sources.map((file) => build(join(PIC_DIR, 'lib', file))));
+  await build(join(PIC_DIR, 'registers.c'));
+  const archived = await run(GPLIB, ['-c', 'enki.lib', ...objects], folder);
+  if (archived.failed) throw new Error(`Enki's PIC library didn't build:\n${archived.output}`);
+  return folder;
 }
 
 /**

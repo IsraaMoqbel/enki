@@ -125,8 +125,13 @@ export const BOARDS: Record<BoardId, BoardModel> = {
   },
 };
 
-/** The pin on `to` that Arduino code numbers the same as `name` on `from`, so parts and blocks keep their place. */
+/**
+ * The pin on `to` that Arduino code numbers the same as `name` on `from`, so parts and blocks keep their place. A PIC
+ * pin counts as the Arduino pin it stands in for (PinInfo.arduino).
+ */
 export function samePin(name: PinName, from: readonly PinInfo[], to: readonly PinInfo[]): PinName | undefined {
-  const code = from.find((pin) => pin.name === name)?.code;
-  return code === undefined ? undefined : to.find((pin) => pin.code === code)?.name;
+  const pin = from.find((p) => p.name === name);
+  if (!pin) return undefined;
+  const number = pin.arduino ?? pin.code;
+  return (to.find((p) => p.code === number) ?? to.find((p) => p.arduino === number))?.name;
 }

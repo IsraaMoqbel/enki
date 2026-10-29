@@ -11,7 +11,19 @@ import { Timer1 } from './timer1';
 import { Timer2 } from './timer2';
 import { Usart } from './usart';
 
-/** The chip's port pins, named by port (RB0). Analog pins also give their channel (AN0); CCP pins do PWM. */
+/**
+ * The Arduino Uno pins the PIC16F877A's pins stand in for when a project moves between boards: the serial pins, the
+ * PWM pins 5 and 6 on CCP1 and CCP2, pin 2 (an interrupt pin) on RB0/INT, and A0–A5 on AN0–AN5.
+ */
+const ARDUINO_PINS: Record<PinName, string> = {
+  RC7: '0', RC6: '1', RB0: '2', RB1: '3', RB2: '4', RC2: '5', RC1: '6', RB3: '7', RB4: '8', RB5: '9', RB6: '10',
+  RB7: '11', RD0: '12', RD1: '13', RA0: 'A0', RA1: 'A1', RA2: 'A2', RA3: 'A3', RA5: 'A4', RE0: 'A5',
+};
+
+/**
+ * The chip's port pins, named by port (RB0). Analog pins also give their channel (AN0); CCP pins do PWM; only PORTB
+ * has pull-ups.
+ */
 export function picPins(chip: PicChip): PinInfo[] {
   const channels = chip.analogInputs?.channels ?? [];
   return chip.ports.flatMap((bits, port) =>
@@ -27,6 +39,8 @@ export function picPins(chip: PicChip): PinInfo[] {
           pwm: chip.ccp.some((module) => module.pin === name),
           code: name,
           ...(channel >= 0 && { analogCode: `AN${channel}` }),
+          ...(ARDUINO_PINS[name] && { arduino: ARDUINO_PINS[name] }),
+          pullUp: name.startsWith('RB'),
         };
       }),
   );

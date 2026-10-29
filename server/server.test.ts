@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { BOARD_IDS, type BoardId, type CompileResponse } from '../shared/compileApi.ts';
 import { COUNTER, DISTANCE_FLOWCHART, DISTANCE_METER, PIC_STARTER, STARTER, TRAFFIC_LIGHT } from '../src/examples/examples.ts';
 import { generateArduino } from '../src/flowchart/codegen.ts';
+import { generatePic } from '../src/flowchart/picCodegen.ts';
 import { changePins, type Flowchart } from '../src/flowchart/model.ts';
 import { validateChart } from '../src/flowchart/validate.ts';
 import type { LcdScreen } from '../src/parts/hd44780.ts';
@@ -35,11 +36,30 @@ async function compile(board: BoardId, source: string): Promise<string> {
   return result.hex;
 }
 
-/** Checks a flowchart has no problems on the board, then compiles the code made from it. */
+/** Checks a flowchart has no problems on the board, then compiles the code made from it: Arduino C++, or C on a PIC. */
 async function compileFlowchart(board: BoardId, chart: Flowchart, parts: PartConfig[]): Promise<string> {
-  const problems = validateChart(chart, BOARDS[board].pins, parts);
+  const { pins, language } = BOARDS[board];
+  const problems = validateChart(chart, pins, parts, language);
   expect([...problems.blocks.values(), ...problems.variables.values(), ...problems.parts.values()]).toEqual([]);
-  return compile(board, generateArduino(chart, parts, { pins: BOARDS[board].pins }).code);
+  return compile(board, (language === 'c' ? generatePic : generateArduino)(chart, parts, { pins }).code);
+}
+
+/**
+ * Examples and tests are written for the Uno. On other boards their pins move to the same Arduino numbers, as the app
+ * moves them, and parts with no such pin to free pins. The ATtiny85 has five pins, so tests that need more skip it.
+ */
+function onBoardOf(boardId: BoardId) {
+  const uno = BOARDS.uno.pins;
+  const pins = BOARDS[boardId].pins;
+  return {
+    pin: (name: string) => samePin(name, uno, pins) ?? name,
+    onBoard: (parts: PartConfig[]) => {
+      const taken = new Set(['0', '1', 'RC6', 'RC7']);
+      return parts.map((part) => fitPartToBoard(part, pins, uno, taken));
+    },
+    chartOnBoard: (chart: Flowchart) => changePins(chart, (name) => samePin(name, uno, pins) ?? name),
+    tiny: boardId === 'attiny85',
+  };
 }
 
 /** Compiles a flowchart in debug mode, as the app does, and starts a debugger on it. */
@@ -288,15 +308,70 @@ describe.skipIf(!serverUp)('compile server', () => {
     });
   });
 
+  // The same flowcharts on every board, the PIC too.
+  describe.each(BOARD_IDS)('flowcharts on the %s', (boardId) => {
+    const { pin, onBoard, chartOnBoard, tiny } = onBoardOf(boardId);
+
+    test('the traffic light flowchart: green for 3 s, yellow for 1 s, red for 3 s, then again', async () => {
+      const parts = onBoard(TRAFFIC_LIGHT.parts);
+      const board = BOARDS[boardId].create(await compileFlowchart(boardId, chartOnBoard(TRAFFIC_LIGHT.flowchart!), parts));
+      const lights = ['2', '3', '4'].map(pin);
+      const litAt = (seconds: number) => {
+        board.run(seconds - board.timeSeconds);
+        return lights.filter((light) => board.isHigh(light));
+      };
+      expect(litAt(1.5)).toEqual([lights[0]]);
+      expect(litAt(3.5)).toEqual([lights[1]]);
+      expect(litAt(5.5)).toEqual([lights[2]]);
+      expect(litAt(8.5)).toEqual([lights[0]]);
+    }, 30_000);
+
+    test.skipIf(tiny)('the distance meter flowchart shows the distance and turns the servo', async () => {
+      const parts = onBoard(DISTANCE_FLOWCHART.parts);
+      const board = BOARDS[boardId].create(await compileFlowchart(boardId, DISTANCE_FLOWCHART.flowchart!, parts));
+      const circuit = new Circuit(board, parts);
+      board.run(1.2);
+
+      for (const [cm, angle] of [[120, 72], [30, 153]]) {
+        circuit.setInput('sensor', cm);
+        board.run(0.5);
+        const [top, bottom] = lcdText(circuit, 'lcd');
+        expect(top.trim()).toBe('Distance:');
+        const shown = Number(/^(\d+) cm/.exec(bottom)?.[1]);
+        expect(Math.abs(shown - cm), `LCD shows "${bottom}" for ${cm} cm`).toBeLessThanOrEqual(2);
+        const servoAngle = circuit.readOutputs().get('servo') as number;
+        expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
+      }
+    });
+
+    test.skipIf(tiny)('every kind of part block and reading works', async () => {
+      const parts = onBoard(ALL_PART_BLOCKS.parts);
+      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, ALL_PART_BLOCKS.chart, parts)), parts);
+      const settle = () => {
+        circuit.board.run(0.05);
+        circuit.readOutputs();
+        circuit.board.run(0.05);
+        return circuit.readOutputs();
+      };
+
+      circuit.setInput('knob', 512);
+      let outputs = settle();
+      expect(outputs.get('led')).toBeCloseTo(0.5, 1);
+      // 512 / 103 is 4: segments B, C, F and G.
+      const lit = (outputs.get('display') as number[]).map((share) => share > 0.5);
+      expect(lit).toEqual([false, true, true, false, false, true, true, false]);
+      expect(outputs.get('buzzer')).toBe(0);
+
+      circuit.setInput('button', 1);
+      outputs = settle();
+      expect(outputs.get('buzzer')).toBeCloseTo(440, 0);
+      circuit.setInput('button', 0);
+      expect(settle().get('buzzer')).toBe(0);
+    });
+  });
+
   describe.each(BOARD_IDS.filter((id) => BOARDS[id].language === 'arduino'))('on the %s', (boardId) => {
-    // Examples and tests are written for the Uno. On other boards their pins move to the same Arduino numbers, as
-    // the app moves them. The ATtiny85 has five pins, so tests that need more are skipped there.
-    const uno = BOARDS.uno.pins;
-    const pins = BOARDS[boardId].pins;
-    const pin = (name: string) => samePin(name, uno, pins) ?? name;
-    const onBoard = (parts: PartConfig[]) => parts.map((part) => fitPartToBoard(part, pins, uno));
-    const chartOnBoard = (chart: Flowchart) => changePins(chart, (name) => samePin(name, uno, pins) ?? name);
-    const tiny = boardId === 'attiny85';
+    const { pin, onBoard, chartOnBoard, tiny } = onBoardOf(boardId);
     const ledBuiltin = tiny ? 'PB1' : pin('13');
 
     test.skipIf(tiny)('the starter project: the knob dims the LED and the button plays 440 Hz', async () => {
@@ -397,63 +472,6 @@ describe.skipIf(!serverUp)('compile server', () => {
         const expected = [...Array(7).keys()].map((segment) => ((pattern >> segment) & 1) === 1);
         expect(lit, `segments A–G and DP for ${digit}`).toEqual([...expected, false]);
       }
-    });
-
-    test('the traffic light flowchart: green for 3 s, yellow for 1 s, red for 3 s, then again', async () => {
-      const parts = onBoard(TRAFFIC_LIGHT.parts);
-      const board = BOARDS[boardId].create(await compileFlowchart(boardId, chartOnBoard(TRAFFIC_LIGHT.flowchart!), parts));
-      const lights = ['2', '3', '4'].map(pin);
-      const litAt = (seconds: number) => {
-        board.run(seconds - board.timeSeconds);
-        return lights.filter((light) => board.isHigh(light));
-      };
-      expect(litAt(1.5)).toEqual([lights[0]]);
-      expect(litAt(3.5)).toEqual([lights[1]]);
-      expect(litAt(5.5)).toEqual([lights[2]]);
-      expect(litAt(8.5)).toEqual([lights[0]]);
-    }, 30_000);
-
-    test.skipIf(tiny)('the distance meter flowchart shows the distance and turns the servo', async () => {
-      const parts = onBoard(DISTANCE_FLOWCHART.parts);
-      const board = BOARDS[boardId].create(await compileFlowchart(boardId, DISTANCE_FLOWCHART.flowchart!, parts));
-      const circuit = new Circuit(board, parts);
-      board.run(1.2);
-
-      for (const [cm, angle] of [[120, 72], [30, 153]]) {
-        circuit.setInput('sensor', cm);
-        board.run(0.5);
-        const [top, bottom] = lcdText(circuit, 'lcd');
-        expect(top.trim()).toBe('Distance:');
-        const shown = Number(/^(\d+) cm/.exec(bottom)?.[1]);
-        expect(Math.abs(shown - cm), `LCD shows "${bottom}" for ${cm} cm`).toBeLessThanOrEqual(2);
-        const servoAngle = circuit.readOutputs().get('servo') as number;
-        expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
-      }
-    });
-
-    test.skipIf(tiny)('every kind of part block and reading works', async () => {
-      const parts = onBoard(ALL_PART_BLOCKS.parts);
-      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, ALL_PART_BLOCKS.chart, parts)), parts);
-      const settle = () => {
-        circuit.board.run(0.05);
-        circuit.readOutputs();
-        circuit.board.run(0.05);
-        return circuit.readOutputs();
-      };
-
-      circuit.setInput('knob', 512);
-      let outputs = settle();
-      expect(outputs.get('led')).toBeCloseTo(0.5, 1);
-      // 512 / 103 is 4: segments B, C, F and G.
-      const lit = (outputs.get('display') as number[]).map((share) => share > 0.5);
-      expect(lit).toEqual([false, true, true, false, false, true, true, false]);
-      expect(outputs.get('buzzer')).toBe(0);
-
-      circuit.setInput('button', 1);
-      outputs = settle();
-      expect(outputs.get('buzzer')).toBeCloseTo(440, 0);
-      circuit.setInput('button', 0);
-      expect(settle().get('buzzer')).toBe(0);
     });
 
     test.runIf(tiny)('a knob, LED, button and buzzer flowchart fits in five pins', async () => {

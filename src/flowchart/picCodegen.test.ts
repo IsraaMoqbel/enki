@@ -1,0 +1,119 @@
+import { expect, test } from 'vitest';
+import type { PartConfig } from '../parts/types';
+import { BOARDS } from '../sim/boards';
+import type { Block, Flowchart } from './model';
+import { PART_CODE } from './partCode';
+import { generatePic } from './picCodegen';
+import { PIC_PART_CODE } from './picPartCode';
+
+const pins = BOARDS.pic16f877a.pins;
+const chart = (loop: Block[], extra: Partial<Flowchart> = {}): Flowchart => ({ variables: [], setup: [], loop, ...extra });
+
+/** The body of loop(), without its braces or indentation. */
+function loopBody(code: string): string[] {
+  const lines = code.split('\n');
+  const start = lines.indexOf('void loop(void) {');
+  return lines.slice(start + 1, lines.indexOf('}', start)).map((line) => line.replace(/^ {2}/, ''));
+}
+
+test('a traffic light: pins as the chip’s bits, setup() and loop() run from main()', () => {
+  const { code } = generatePic(
+    chart([
+      { id: 'a', type: 'writePin', pin: 'RB0', level: 'HIGH' },
+      { id: 'b', type: 'delay', milliseconds: '3000' },
+      { id: 'c', type: 'writePin', pin: 'RB0', level: 'LOW' },
+    ]),
+    [],
+    { pins },
+  );
+  expect(code).toBe(`// Made from a flowchart in Enki. Edits here don’t change the flowchart.
+
+#include <pic16f877a.h>
+#include <enki.h>
+
+// XT oscillator for the 4 MHz crystal; the watchdog timer, brown-out reset and low-voltage programming off.
+__code unsigned int __at(_CONFIG) config = _XT_OSC & _WDT_OFF & _PWRTE_ON & _BOREN_OFF & _LVP_OFF;
+
+void setup(void) {
+  ADCON1 = 0x06;  // PORTA and PORTE digital
+  TRISB0 = 0;  // RB0 is an output
+}
+
+void loop(void) {
+  RB0 = HIGH;
+  delay(3000);
+  RB0 = LOW;
+}
+
+void main(void) {
+  enki_start();
+  setup();
+  while (1) loop();
+}
+`);
+});
+
+test('every part action and reading has its C for the PIC', () => {
+  for (const [kind, code] of Object.entries(PART_CODE)) {
+    const pic = PIC_PART_CODE[kind as keyof typeof PART_CODE];
+    expect(Object.keys(pic.actions), kind).toEqual(code.actions.map((action) => action.id));
+    expect(Object.keys(pic.readings), kind).toEqual(code.readings.map((reading) => reading.id));
+  }
+});
+
+test('parts: their library calls, globals and setup, and the A/D set up for the knob alone', () => {
+  const parts: PartConfig[] = [
+    { id: 'led', kind: 'led', name: 'lamp', pins: { pin: 'RC2' } },
+    { id: 'b1', kind: 'button', name: 'button1', pins: { pin: 'RB0' } },
+    { id: 'b2', kind: 'button', name: 'button2', pins: { pin: 'RB1' } },
+    { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'RA0' } },
+    { id: 'arm', kind: 'servo', name: 'arm', pins: { signal: 'RB3' } },
+    { id: 'screen', kind: 'lcd', name: 'screen', pins: {}, variant: '0x3F' },
+  ];
+  const { code } = generatePic(
+    chart(
+      [
+        { id: 'dim', type: 'partAction', partId: 'led', action: 'brightness', settings: { level: 'knob1.position / 4' } },
+        { id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} },
+        { id: 'turn', type: 'partAction', partId: 'arm', action: 'turn', settings: { angle: 'map(knob1.position, 0, 1023, 0, 180)' } },
+        { id: 't', type: 'partAction', partId: 'screen', action: 'print', settings: { text: '"Hi"', column: '0', row: '1' } },
+        { id: 'n', type: 'partAction', partId: 'screen', action: 'print', settings: { text: 'count', column: '', row: '' } },
+        { id: 'd', type: 'partAction', partId: 'screen', action: 'print', settings: { text: 'count / 2.0', column: '', row: '' } },
+        { id: 'p', type: 'partAction', partId: 'screen', action: 'print', settings: { text: 'button1.pressed or button2.pressed', column: '', row: '' } },
+      ],
+      { variables: [{ name: 'count', type: 'whole', initial: '0' }] },
+    ),
+    parts,
+    { pins },
+  );
+  expect(code).toContain('const unsigned char arm = PIN_RB3;  // arm\'s signal pin\nconst unsigned char screen = 0x3F;  // screen\'s I2C address\n');
+  // The buttons share one line for PORTB's pull-ups.
+  expect(code).toContain(`void setup(void) {
+  ADCON1 = 0x8E;  // AN0 analog, right justified; the rest digital
+  TRISC2 = 0;  // lamp's pin is an output
+  nRBPU = 0;  // PORTB's pull-ups, for buttons
+  servo_attach(arm);
+  lcd_init(screen);
+}`);
+  expect(loopBody(code)).toEqual([
+    'analog_write(PIN_RC2, analog_read(0) / 4);',
+    // Its brightness was set, so PWM has the pin: on is full brightness.
+    'analog_write(PIN_RC2, 255);',
+    'servo_write(arm, map(analog_read(0), 0, 1023, 0, 180));',
+    'lcd_set_cursor(screen, 0, 1);',
+    'lcd_print_text(screen, "Hi");',
+    'lcd_print_number(screen, count);',
+    'lcd_print_decimal(screen, count / 2.0);',
+    'lcd_print_number(screen, RB0 == LOW || RB1 == LOW);',
+  ]);
+});
+
+test('expressions: digitalRead reads the pin’s bit, analogRead its A/D channel, and random(n) is random(0, n)', () => {
+  const { code } = generatePic(
+    chart([{ id: 'w', type: 'while', condition: 'digitalRead(RB2) == HIGH and analogRead(RE0) > random(6)', body: [] }]),
+    [],
+    { pins },
+  );
+  expect(loopBody(code)).toEqual(['while (RB2 == HIGH && analog_read(5) > random(0, 6)) {', '}']);
+  expect(code).toContain('ADCON1 = 0x89;  // AN0, AN1, AN2, AN3, AN4 and AN5 analog, right justified; the rest digital');
+});

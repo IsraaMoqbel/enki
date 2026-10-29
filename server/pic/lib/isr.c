@@ -1,0 +1,99 @@
+/*
+ * Enki's library: enki_start() and the interrupt routine, for the PIC16F877A on a 4 MHz crystal, where an instruction
+ * cycle is a microsecond. Each library file is its own object in an archive, so a program links only what it uses:
+ * SDCC gives every function RAM of its own, and the chip has little.
+ */
+#include "enki_private.h"
+
+#if _XTAL_FREQ != 4000000
+#error "Enki's library counts microseconds by instruction cycles, so it needs a 4 MHz crystal."
+#endif
+
+#define SERVO_FRAME 20000
+/* A pause between one servo's pulse and the next one's. */
+#define SERVO_GAP 50
+
+volatile unsigned int enki_timer1_overflows;
+volatile unsigned char enki_tone_port, enki_tone_mask, enki_tone_overflows, enki_tone_left;
+volatile unsigned char enki_tone_reload, enki_tone_last_reload;
+static volatile unsigned char tone_add;
+volatile unsigned char enki_servo_ports[SERVOS], enki_servo_masks[SERVOS];
+volatile unsigned char enki_servo_widths_high[SERVOS], enki_servo_widths_low[SERVOS];
+volatile unsigned char enki_servo_count;
+/*
+ * Each CCP2 interrupt makes one edge, worked out by the interrupt before so it's the first thing done: every edge then
+ * comes the same time after its compare, and pulses come out exactly as long as asked. The steps go: servo 0's pulse
+ * starts, it ends, servo 1's starts, …, and a step with no edge waits out the 20 ms frame.
+ */
+static volatile unsigned char edge_port, edge_mask, edge_high;
+volatile unsigned char enki_servo_step;
+static volatile unsigned int servo_used;
+
+void enki_isr(void) __interrupt {
+  unsigned int wait;
+  unsigned char servo;
+  // Servos first, so other interrupts delay their edges as little as they can.
+  if (CCP2IF && CCP2IE) {
+    CCP2IF = 0;
+    if (edge_port) {
+      if (edge_high) PORT(edge_port) |= edge_mask;
+      else PORT(edge_port) &= ~edge_mask;
+    }
+    servo = enki_servo_step >> 1;
+    if (enki_servo_step == enki_servo_count << 1) {
+      // The frame's end: servo 0's pulse starts after a gap.
+      enki_servo_step = 0;
+      servo_used = 0;
+      wait = SERVO_GAP;
+    } else if (!(enki_servo_step & 1)) {
+      // This servo's pulse has started: it ends after its width.
+      enki_servo_step++;
+      wait = (enki_servo_widths_high[servo] << 8) | enki_servo_widths_low[servo];
+    } else {
+      // This servo's pulse has ended: the next one starts after a gap, or the frame waits out its 20 ms.
+      enki_servo_step++;
+      wait = servo + 1 < enki_servo_count ? SERVO_GAP : SERVO_FRAME - servo_used;
+    }
+    servo_used += wait;
+    // The edge at the next interrupt.
+    servo = enki_servo_step >> 1;
+    if (enki_servo_step == enki_servo_count << 1) {
+      edge_port = 0;
+    } else {
+      edge_port = enki_servo_ports[servo];
+      edge_mask = enki_servo_masks[servo];
+      edge_high = !(enki_servo_step & 1);
+    }
+    // The next interrupt is `wait` µs after this one was due. The high byte goes first, so the compare never sees a
+    // value between the two that Timer1 is about to reach.
+    wait += (CCPR2H << 8) | CCPR2L;
+    CCPR2H = wait >> 8;
+    CCPR2L = wait;
+  }
+  if (TMR1IF) {
+    TMR1IF = 0;
+    enki_timer1_overflows++;
+  }
+  if (TMR0IF && TMR0IE) {
+    TMR0IF = 0;
+    if (--enki_tone_left == 0) {
+      enki_tone_left = enki_tone_overflows;
+      PORT(enki_tone_port) ^= enki_tone_mask;
+    }
+    tone_add = enki_tone_left == 1 ? enki_tone_last_reload : enki_tone_reload;
+    // ADDWF TMR0 keeps the counts since the overflow, so the period doesn't depend on how long this took to start.
+    __asm
+      BANKSEL _tone_add
+      MOVF    _tone_add, W
+      BANKSEL TMR0
+      ADDWF   TMR0, F
+    __endasm;
+  }
+}
+
+void enki_start(void) {
+  T1CON = 0x01;  // Timer1 on: instruction cycles, 1:1
+  TMR1IE = 1;
+  PEIE = 1;
+  GIE = 1;
+}

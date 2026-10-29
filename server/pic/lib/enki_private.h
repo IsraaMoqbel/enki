@@ -1,0 +1,41 @@
+/* What Enki's library files (server/pic/lib) share with each other. Not for programs. */
+#ifndef ENKI_PRIVATE_H
+#define ENKI_PRIVATE_H
+
+#include <enki.h>
+
+/* A pin's port register's address, reached through FSR. */
+#define PORT_ADDRESS(pin) (0x05 + ((pin) >> 3))
+#define PORT(address) (*(volatile __data unsigned char *)(address))
+
+/* pins.c */
+unsigned char enki_mask(unsigned char pin);
+void enki_pin_output(unsigned char pin);
+void enki_pin_input(unsigned char pin);
+void enki_pin_write(unsigned char pin, bool high);
+bool enki_pin_read(unsigned char pin);
+
+/* isr.c: what the interrupt routine works with. Timer1 counts microseconds and its overflows count the rest; Timer0
+ * overflows every so many µs for a tone, and every tone_overflows of them the pin flips; CCP2 interrupts at the start
+ * and end of each servo pulse, in turn. The servo tables are bytes only: the interrupt routine indexes them, and indexing
+ * anything wider calls a multiply routine, which the program might be in the middle of. */
+#define SERVOS 4
+extern volatile unsigned int enki_timer1_overflows;
+extern volatile unsigned char enki_tone_port, enki_tone_mask, enki_tone_overflows, enki_tone_left;
+/* What to add to TMR0 for most overflows of a half period, and for its last one, which takes the remainder. */
+extern volatile unsigned char enki_tone_reload, enki_tone_last_reload;
+extern volatile unsigned char enki_servo_ports[SERVOS], enki_servo_masks[SERVOS];
+extern volatile unsigned char enki_servo_widths_high[SERVOS], enki_servo_widths_low[SERVOS];
+extern volatile unsigned char enki_servo_count;
+/* Where the interrupt routine is in a frame: 2 × servo for a pulse's start, + 1 for its end, 2 × count for the frame's
+ * end. */
+extern volatile unsigned char enki_servo_step;
+
+/* Timer1's count, read so a carry from TMR1L to TMR1H in between doesn't spoil it. */
+unsigned int enki_timer1(void);
+
+/* lcd.c */
+void enki_lcd_send(unsigned char address, unsigned char value, unsigned char mode);
+#define LCD_DATA 0x01
+
+#endif

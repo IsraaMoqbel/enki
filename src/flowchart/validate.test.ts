@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import type { PartConfig } from '../parts/types';
 import { BOARDS } from '../sim/boards';
 import type { Block, Flowchart } from './model';
@@ -121,7 +121,7 @@ test('checks part names', () => {
   expect([...validateChart(chart, pins, parts).parts]).toEqual([
     ['b', 'Another part is already called “led1”'],
     ['c', 'A variable is already called “count”'],
-    ['d', '“Servo” already means something in Arduino code; pick another name'],
+    ['d', '“Servo” already means something in Arduino or PIC code; pick another name'],
   ]);
 });
 
@@ -142,9 +142,49 @@ test('checks variable names and start values', () => {
   ).toEqual([
     'Give it a name',
     'Names use letters, digits and _, and can’t start with a digit',
-    '“delay” already means something in Arduino code; pick another name',
+    '“delay” already means something in Arduino or PIC code; pick another name',
     'Another variable is already called “speed”',
     'Start value must be true or false',
     'Start value must be a whole number, such as 0',
   ]);
+});
+
+test('variables can’t take the names of PIC registers and their bits', () => {
+  const names = ['PORTB', 'GIE', 'TRISB0', 'RB0', 'ADCON0bits', 'lcd_init'];
+  const variables = names.map((name) => ({ name, type: 'whole' as const, initial: '0' }));
+  const { variables: problems } = validateChart({ variables, setup: [], loop: [] }, BOARDS.pic16f877a.pins, [], 'c');
+  expect(problems.size).toBe(variables.length);
+});
+
+describe('on the PIC', () => {
+  const pins = BOARDS.pic16f877a.pins;
+  const knob: PartConfig = { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'RA3' } };
+
+  test('a pin the A/D makes analog along with a knob can’t be written', () => {
+    // Reading AN3 makes AN0, AN1 and AN3 analog together (PCFG 0100).
+    const loop: Block[] = [
+      { id: 'read', type: 'delay', milliseconds: 'knob1.position' },
+      { id: 'ra1', type: 'writePin', pin: 'RA1', level: 'HIGH' },
+      { id: 'ra2', type: 'writePin', pin: 'RA2', level: 'HIGH' },
+    ];
+    const { blocks } = validateChart({ variables: [], setup: [], loop }, pins, [knob], 'c');
+    expect([...blocks.keys()]).toEqual(['ra1']);
+    expect(blocks.get('ra1')).toContain('RA1 is analog on the PIC while AN3 is read');
+    // On an Arduino board the same chart has no problem of the kind.
+    expect(validateChart({ variables: [], setup: [], loop }, pins, [knob]).blocks.size).toBe(0);
+  });
+
+  test('brightness on RC1 can’t share CCP2 with a servo', () => {
+    const parts: PartConfig[] = [
+      { id: 'led', kind: 'led', name: 'lamp', pins: { pin: 'RC1' } },
+      { id: 'servo', kind: 'servo', name: 'arm', pins: { signal: 'RB3' } },
+    ];
+    const loop: Block[] = [
+      { id: 'dim', type: 'partAction', partId: 'led', action: 'brightness', settings: { level: '100' } },
+      { id: 'turn', type: 'partAction', partId: 'servo', action: 'turn', settings: { angle: '90' } },
+    ];
+    const { blocks } = validateChart({ variables: [], setup: [], loop }, pins, parts, 'c');
+    expect(blocks.get('dim')).toContain('need CCP2');
+    expect(blocks.has('turn')).toBe(false);
+  });
 });

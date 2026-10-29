@@ -19,6 +19,13 @@ export interface PinInfo {
   code: string;
   /** How Arduino code refers to the pin in analogRead, on analog pins (PB3 is A3 on the ATtiny85). */
   analogCode?: string;
+  /**
+   * On a chip without Arduino numbering (PIC), the Arduino Uno pin it stands in for, so switching boards keeps parts
+   * and Set pin blocks in place: RB0 stands in for 2.
+   */
+  arduino?: string;
+  /** Whether it has a pull-up for a button to GND (Arduino's INPUT_PULLUP). Left out, it has. */
+  pullUp?: boolean;
 }
 
 /** A device on a board's I2C bus, such as an LCD backpack. Transfers complete instantly. */

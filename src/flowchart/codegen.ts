@@ -1,5 +1,5 @@
 import type { PartConfig } from '../parts/types';
-import type { PinInfo } from '../sim/board';
+import type { PinInfo, PinName } from '../sim/board';
 import { namesIn, parseExpression, type BinaryOperator, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart, type Variable } from './model';
 import { PART_CODE, isQuotedText, type CodePart } from './partCode';
@@ -12,13 +12,48 @@ export interface GeneratedCode {
   blockIds: string[];
 }
 
+/**
+ * How one language writes a flowchart: what the generator below asks of Arduino C++ (here) and of C for SDCC on PIC
+ * chips (picCodegen.ts). Pins come as the board names them (PB3, RB0).
+ */
+export interface Dialect {
+  /** The part with its pins named as this language refers to them. */
+  codePart(part: PartConfig): CodePart;
+  /** Groups of lines before the variables, such as includes and the parts' globals; empty groups are left out. */
+  declarations(used: CodePart[], debug: boolean): string[][];
+  types: Record<Variable['type'], string>;
+  /** Functions the parts need, each a group of lines. */
+  helpers(used: CodePart[]): string[][];
+  setupHeader: string;
+  loopHeader: string;
+  /** Lines at the start of setup(): the parts' setup, and outputs for Set pin blocks. */
+  setup(used: CodePart[], outputPins: PinName[], chart: Flowchart): string[];
+  /** Groups of lines after loop(). */
+  footer: string[][];
+  /** A name in an expression: a pin, variable or constant. */
+  name(name: string): string;
+  /** A call in an expression, or undefined to write it as typed. `print` writes an argument. */
+  call(name: string, args: Expression[], print: (argument: Expression) => string): string | undefined;
+  /** A part's reading, with how tightly its code's top operator binds (none for a call). */
+  reading(part: CodePart, id: string): { code: string; precedence?: number } | undefined;
+  writePin(pin: PinName, level: 'HIGH' | 'LOW'): string;
+  delay(milliseconds: string): string;
+  /** A part action's statements, given its settings already written as code ('' when left empty). */
+  partAction(
+    part: CodePart,
+    action: string,
+    values: Record<string, string>,
+    typed: Record<string, string>,
+  ): string[] | undefined;
+  /** In debug mode, the statement that reports block number `index` (Arduino only). */
+  report?(index: number): string;
+}
+
 // In debug mode the program reports each block before it runs, so the simulator can highlight it and pause there.
 // The number goes in the general-purpose I/O registers, which the Arduino core doesn't use (see avrBoard.ts).
 // Variables are volatile so that every change is in memory, where the debugger reads them.
 const DEBUG_REPORT = `// Enki's debugger: reports which block runs next. Not part of your program.
 #define enkiAt(block) (GPIOR1 = (block) & 0xFF, GPIOR2 = (block) >> 8, GPIOR0 = 1)`;
-
-const C_TYPES: Record<Variable['type'], string> = { whole: 'long', decimal: 'float', boolean: 'bool' };
 
 // As in C: higher binds tighter. Matches the parser's table.
 const PRECEDENCE: Record<BinaryOperator, number> = {
@@ -52,34 +87,16 @@ export function generateArduino(
   parts: readonly PartConfig[],
   { debug = false, pins = [] as readonly PinInfo[] } = {},
 ): GeneratedCode {
-  // Pins are named as Arduino code refers to them on this board: PB3 is 3 on the ATtiny85, and A3 in analogRead.
-  const pinsByName = new Map(pins.map((pin) => [pin.name, pin]));
-  const pinCode = (name: string) => pinsByName.get(name)?.code ?? name;
-  const analogCode = (name: string) => pinsByName.get(name)?.analogCode ?? pinCode(name);
-  const toCodePart = (part: PartConfig): CodePart => ({
-    ...part,
-    pins: mapValues(part.pins, pinCode),
-    analogPins: mapValues(part.pins, analogCode),
-  });
+  return generate(chart, parts, arduinoDialect(pins), debug);
+}
 
-  const partsById = new Map(parts.map((part) => [part.id, toCodePart(part)]));
+/** Turns a flowchart into code in `dialect`; see generateArduino. */
+export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect: Dialect, debug = false): GeneratedCode {
+  const partsById = new Map(parts.map((part) => [part.id, dialect.codePart(part)]));
   const partsByName = new Map([...partsById.values()].map((part) => [part.name, part]));
   const variableNames = new Set(chart.variables.map((variable) => variable.name));
   const counters = COUNTER_NAMES.filter((name) => !variableNames.has(name));
-
-  // Parts the flowchart uses, in project order: only their libraries, objects and setup go in the sketch.
-  const usedIds = new Set<string>();
-  for (const { block } of allBlocks(chart)) {
-    if (block.type === 'partAction') usedIds.add(block.partId);
-    for (const text of expressionsOf(block)) {
-      const parsed = parseExpression(text);
-      if (!parsed.ok) continue;
-      for (const name of namesIn(parsed.expression).names) {
-        const part = partsByName.get(name.split('.')[0]);
-        if (name.includes('.') && part) usedIds.add(part.id);
-      }
-    }
-  }
+  const usedIds = usedParts(chart, parts);
   const used = [...partsById.values()].filter((part) => usedIds.has(part.id));
 
   const expression = (text: string): string => {
@@ -93,21 +110,16 @@ export function generateArduino(
       case 'boolean':
         return String(e.value);
       case 'name': {
-        if (!e.name.includes('.')) return pinCode(e.name);
+        if (!e.name.includes('.')) return dialect.name(e.name);
         const [partName, readingId] = e.name.split('.');
         const part = partsByName.get(partName);
-        const reading = part && PART_CODE[part.kind].readings.find((r) => r.id === readingId);
-        if (!part || !reading) return e.name;
-        const code = reading.code(part);
-        return reading.precedence !== undefined && reading.precedence < outer ? `(${code})` : code;
+        const reading = part && dialect.reading(part, readingId);
+        if (!reading) return e.name;
+        return reading.precedence !== undefined && reading.precedence < outer ? `(${reading.code})` : reading.code;
       }
       case 'call': {
-        // A pin in analogRead takes its analog name.
-        const [first] = e.args;
-        if (e.name === 'analogRead' && e.args.length === 1 && first.kind === 'name' && pinsByName.has(first.name)) {
-          return `analogRead(${analogCode(first.name)})`;
-        }
-        return `${e.name}(${e.args.map((arg) => print(arg, 0)).join(', ')})`;
+        const argument = (arg: Expression) => print(arg, 0);
+        return dialect.call(e.name, e.args, argument) ?? `${e.name}(${e.args.map(argument).join(', ')})`;
       }
       case 'unary': {
         const operand = print(e.operand, UNARY_PRECEDENCE);
@@ -127,15 +139,21 @@ export function generateArduino(
   const lines = new Map<string, number>();
   const blockIds: string[] = [];
   const write = (depth: number, line: string) => out.push(line ? '  '.repeat(depth) + line : '');
+  const section = (group: string[]) => {
+    if (!group.length) return;
+    write(0, '');
+    for (const line of group) write(0, line);
+  };
+  const report = debug ? dialect.report : undefined;
 
   const writeBlocks = (blocks: Block[], depth: number, repeatDepth: number) => {
     for (const block of blocks) {
       // Loops report inside their condition, so the debugger sees every check, not just the first.
-      const report = debug ? `enkiAt(${blockIds.push(block.id) - 1})` : '';
+      const reported = report ? report(blockIds.push(block.id) - 1) : '';
       const isLoop = block.type === 'repeat' || block.type === 'while';
-      if (report && !isLoop) write(depth, `${report};`);
+      if (reported && !isLoop) write(depth, `${reported};`);
       lines.set(block.id, out.length + 1);
-      writeBlock(block, depth, repeatDepth, report ? `${report}, ` : '');
+      writeBlock(block, depth, repeatDepth, reported ? `${reported}, ` : '');
     }
   };
   const writeBody = (header: string, blocks: Block[], depth: number, repeatDepth: number) => {
@@ -146,9 +164,9 @@ export function generateArduino(
   const writeBlock = (block: Block, depth: number, repeatDepth: number, loopReport: string) => {
     switch (block.type) {
       case 'writePin':
-        return write(depth, `digitalWrite(${pinCode(block.pin)}, ${block.level});`);
+        return write(depth, dialect.writePin(block.pin, block.level));
       case 'delay':
-        return write(depth, `delay(${expression(block.milliseconds)});`);
+        return write(depth, dialect.delay(expression(block.milliseconds)));
       case 'setVariable':
         return write(depth, `${block.variable} = ${expression(block.value)};`);
       case 'if':
@@ -177,59 +195,53 @@ export function generateArduino(
             return [setting.id, setting.kind === 'text' && isQuotedText(text) ? text.trim() : expression(text)];
           }),
         );
-        for (const line of action.code(part, values)) write(depth, line);
+        for (const line of dialect.partAction(part, action.id, values, block.settings) ?? []) write(depth, line);
         return;
       }
     }
   };
 
   write(0, '// Made from a flowchart in Enki. Edits here don’t change the flowchart.');
-  const includes = [...new Set(used.flatMap((part) => PART_CODE[part.kind].includes ?? []))];
-  if (includes.length) {
-    write(0, '');
-    for (const include of includes) write(0, `#include ${include}`);
-  }
-  if (debug) {
-    write(0, '');
-    for (const line of DEBUG_REPORT.split('\n')) write(0, line);
-  }
-
-  const globals = used.flatMap((part) => PART_CODE[part.kind].globals?.(part) ?? []);
-  if (globals.length) {
-    write(0, '');
-    for (const line of globals) write(0, line);
-  }
-  if (chart.variables.length) {
-    write(0, '');
-    for (const variable of chart.variables) {
-      write(0, `${debug ? 'volatile ' : ''}${C_TYPES[variable.type]} ${variable.name} = ${variable.initial.trim()};`);
-    }
-  }
-
-  const helpers = new Map(used.flatMap((part) => Object.entries(PART_CODE[part.kind].helpers ?? {})));
-  for (const helper of helpers.values()) {
-    write(0, '');
-    for (const line of helper.split('\n')) write(0, line);
-  }
+  for (const group of dialect.declarations(used, debug)) section(group);
+  section(chart.variables.map((v) => `${debug ? 'volatile ' : ''}${dialect.types[v.type]} ${v.name} = ${v.initial.trim()};`));
+  for (const helper of dialect.helpers(used)) section(helper);
 
   // Pins that Set pin blocks drive need to be outputs.
   const outputPins = [...new Set(allBlocks(chart).flatMap(({ block }) => (block.type === 'writePin' ? [block.pin] : [])))];
   write(0, '');
-  write(0, 'void setup() {');
-  for (const part of used) for (const line of PART_CODE[part.kind].setup?.(part) ?? []) write(1, line);
-  for (const pin of outputPins) write(1, `pinMode(${pinCode(pin)}, OUTPUT);`);
+  write(0, `${dialect.setupHeader} {`);
+  for (const line of dialect.setup(used, outputPins, chart)) write(1, line);
   writeBlocks(chart.setup, 1, 0);
   write(0, '}');
   write(0, '');
-  write(0, 'void loop() {');
+  write(0, `${dialect.loopHeader} {`);
   writeBlocks(chart.loop, 1, 0);
   write(0, '}');
+  for (const group of dialect.footer) section(group);
 
   return { code: out.join('\n') + '\n', lines, blockIds };
 }
 
+/** The ids of the parts the flowchart uses, in a part block or a reading. Only their code goes in the program. */
+export function usedParts(chart: Flowchart, parts: readonly PartConfig[]): Set<string> {
+  const byName = new Map(parts.map((part) => [part.name, part]));
+  const used = new Set<string>();
+  for (const { block } of allBlocks(chart)) {
+    if (block.type === 'partAction') used.add(block.partId);
+    for (const text of expressionsOf(block)) {
+      const parsed = parseExpression(text);
+      if (!parsed.ok) continue;
+      for (const name of namesIn(parsed.expression).names) {
+        const part = byName.get(name.split('.')[0]);
+        if (name.includes('.') && part) used.add(part.id);
+      }
+    }
+  }
+  return used;
+}
+
 /** The expressions a block holds, as typed. */
-function expressionsOf(block: Block): string[] {
+export function expressionsOf(block: Block): string[] {
   switch (block.type) {
     case 'delay':
       return [block.milliseconds];
@@ -247,6 +259,50 @@ function expressionsOf(block: Block): string[] {
   }
 }
 
-function mapValues(record: Record<string, string>, change: (value: string) => string): Record<string, string> {
+export function mapValues(record: Record<string, string>, change: (value: string) => string): Record<string, string> {
   return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, change(value)]));
+}
+
+/** Arduino C++, with pins named as Arduino code refers to them on the board: PB3 is 3 on the ATtiny85, A3 in analogRead. */
+function arduinoDialect(pins: readonly PinInfo[]): Dialect {
+  const pinsByName = new Map(pins.map((pin) => [pin.name, pin]));
+  const pinCode = (name: string) => pinsByName.get(name)?.code ?? name;
+  const analogCode = (name: string) => pinsByName.get(name)?.analogCode ?? pinCode(name);
+  return {
+    codePart: (part) => ({ ...part, pins: mapValues(part.pins, pinCode), analogPins: mapValues(part.pins, analogCode) }),
+    declarations: (used, debug) => [
+      [...new Set(used.flatMap((part) => PART_CODE[part.kind].includes ?? []))].map((include) => `#include ${include}`),
+      debug ? DEBUG_REPORT.split('\n') : [],
+      used.flatMap((part) => PART_CODE[part.kind].globals?.(part) ?? []),
+    ],
+    types: { whole: 'long', decimal: 'float', boolean: 'bool' },
+    helpers: (used) => {
+      const helpers = new Map(used.flatMap((part) => Object.entries(PART_CODE[part.kind].helpers ?? {})));
+      return [...helpers.values()].map((helper) => helper.split('\n'));
+    },
+    setupHeader: 'void setup()',
+    loopHeader: 'void loop()',
+    setup: (used, outputPins) => [
+      ...used.flatMap((part) => PART_CODE[part.kind].setup?.(part) ?? []),
+      ...outputPins.map((pin) => `pinMode(${pinCode(pin)}, OUTPUT);`),
+    ],
+    footer: [],
+    name: pinCode,
+    call: (name, args) => {
+      // A pin in analogRead takes its analog name.
+      const [first] = args;
+      if (name === 'analogRead' && args.length === 1 && first.kind === 'name' && pinsByName.has(first.name)) {
+        return `analogRead(${analogCode(first.name)})`;
+      }
+      return undefined;
+    },
+    reading: (part, id) => {
+      const reading = PART_CODE[part.kind].readings.find((r) => r.id === id);
+      return reading && { code: reading.code(part), precedence: reading.precedence };
+    },
+    writePin: (pin, level) => `digitalWrite(${pinCode(pin)}, ${level});`,
+    delay: (milliseconds) => `delay(${milliseconds});`,
+    partAction: (part, id, values) => PART_CODE[part.kind].actions.find((a) => a.id === id)?.code(part, values),
+    report: (index) => `enkiAt(${index})`,
+  };
 }
