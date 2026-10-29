@@ -1,0 +1,406 @@
+import type { PicChip } from './chips';
+import type { PicProgram } from './picHex';
+
+// Every section, table and figure named below is from the PIC16F87XA datasheet (DS39582B).
+
+// Core registers, at the same address in every bank (Table 2-1).
+export const INDF = 0x00;
+export const PCL = 0x02;
+export const STATUS = 0x03;
+export const FSR = 0x04;
+export const PCLATH = 0x0a;
+export const INTCON = 0x0b;
+
+// STATUS bits (Register 2-1).
+const C = 0x01;
+const DC = 0x02;
+const Z = 0x04;
+const PD = 0x08;
+const TO = 0x10;
+const RP0 = 0x20;
+const RP1 = 0x40;
+const IRP = 0x80;
+
+// INTCON bits (Register 2-3).
+const PEIE = 0x40;
+const GIE = 0x80;
+
+/** The program counter is 13 bits (section 2.1). */
+const PC_MASK = 0x1fff;
+const RESET_VECTOR = 0x0000;
+const INTERRUPT_VECTOR = 0x0004;
+const STACK_LEVELS = 8;
+/** One instruction cycle is four oscillator periods (section 15.0). */
+const CLOCKS_PER_CYCLE = 4;
+/** What `home` holds for an address with no register. */
+const NOTHING = -1;
+
+function checkAddress(address: number): number {
+  if (!Number.isInteger(address) || address < 0 || address > 0x1ff) {
+    throw new RangeError(`Data address ${address} is outside 0x000–0x1FF`);
+  }
+  return address;
+}
+
+/** Returns what the program reads from a register, instead of the value in data memory. */
+export type PicReadHook = (address: number) => number;
+/**
+ * Called when the program writes a register, with the value it writes and the value stored before. Return true if
+ * the hook has dealt with the value, so it is not stored in data memory.
+ */
+export type PicWriteHook = (value: number, oldValue: number, address: number) => boolean | void;
+
+/**
+ * The CPU of a mid-range PIC (PIC16F877A): the 35 instructions, banked and indirect data memory, the 8-level stack and
+ * interrupts. Peripherals (weeks 11–12) attach through readHooks and writeHooks, and request an interrupt by setting
+ * their flag bit in data memory: the CPU vectors to 0x0004 when that flag's enable bits allow it (Figure 14-10).
+ *
+ * Not simulated yet: SLEEP doesn't stop the clock, there is no watchdog timer, and the config word isn't applied.
+ */
+export class PicCpu {
+  readonly chip: PicChip;
+  /** Program memory: 14-bit words. */
+  readonly program: Uint16Array;
+  /** The configuration word (address 0x2007). Read from the HEX file but not applied yet. */
+  readonly config: number;
+  /**
+   * Data memory by 9-bit address (bank × 0x80 + register). A register that several addresses reach is stored once, at
+   * the address listed in the chip's mirrors: STATUS at 0x03, the common RAM at 0x70–0x7F. PCL lives in `pc`.
+   */
+  readonly data = new Uint8Array(0x200);
+  /** Hooks on peripheral registers, by the address their value is stored at in `data`. */
+  readonly readHooks: Record<number, PicReadHook> = {};
+  readonly writeHooks: Record<number, PicWriteHook> = {};
+  /** The working register. */
+  w = 0;
+  /** Address of the next instruction. Its low byte is PCL. */
+  pc = RESET_VECTOR;
+  /** Oscillator cycles since reset; one instruction cycle is four of them. */
+  cycles = 0;
+  /** Where each data address is stored in `data`, or NOTHING. */
+  private readonly home = new Int16Array(0x200);
+  /** The stack is a circular buffer: a ninth push overwrites the first (section 2.3.2). */
+  private readonly stack = new Uint16Array(STACK_LEVELS);
+  private stackPointer = 0;
+  /** Set when the running instruction writes PCL, which takes it a second cycle. */
+  private pcWritten = false;
+
+  constructor(chip: PicChip, program: PicProgram) {
+    if (program.words.length !== chip.programWords) {
+      throw new RangeError(`Program has ${program.words.length} words; the chip has ${chip.programWords}`);
+    }
+    this.chip = chip;
+    this.program = program.words;
+    this.config = program.config;
+    this.home.forEach((_, address) => (this.home[address] = address));
+    for (const [first, last, target] of chip.mirrors) {
+      for (let address = first; address <= last; address++) this.home[address] = target + address - first;
+    }
+    for (const [first, last] of chip.unimplemented) this.home.fill(NOTHING, first, last + 1);
+    // Power-on values (Table 2-1); bits it calls unknown start at 0.
+    this.data[STATUS] = TO | PD;
+  }
+
+  /** Reads data address `address` (0x000–0x1FF) as an instruction would: through mirrors, INDF and read hooks. */
+  read(address: number): number {
+    return this.load(this.resolve(checkAddress(address)));
+  }
+
+  /** Writes data address `address` (0x000–0x1FF) as MOVWF would: through mirrors, INDF and write hooks. */
+  write(address: number, value: number): void {
+    this.store(this.resolve(checkAddress(address)), value & 0xff);
+  }
+
+  /** Runs one instruction, or answers an interrupt request by calling 0x0004. */
+  step(): void {
+    if (this.interruptRequested()) {
+      // Section 14.11 and Figure 14-12: GIE is cleared, the next instruction's address is pushed, and two instruction
+      // cycles pass before the one at 0004h.
+      this.data[INTCON] &= ~GIE;
+      this.push(this.pc);
+      this.pc = INTERRUPT_VECTOR;
+      this.cycles += 2 * CLOCKS_PER_CYCLE;
+      return;
+    }
+    const opcode = this.program[this.pc & (this.program.length - 1)];
+    // The PC already points past the instruction while it runs, so PCL reads as the next address (as a computed goto
+    // with ADDWF PCL expects) and CALL pushes PC + 1.
+    this.pc = (this.pc + 1) & PC_MASK;
+    this.pcWritten = false;
+    const cycles = this.execute(opcode);
+    // A write to PCL changes the PC, which takes a second cycle (Table 15-2, note 3).
+    this.cycles += (this.pcWritten ? 2 : cycles) * CLOCKS_PER_CYCLE;
+  }
+
+  /** Runs one instruction word and returns how many instruction cycles it took. Encodings are from Table 15-2. */
+  private execute(opcode: number): number {
+    switch (opcode >> 12) {
+      case 0b00:
+        return this.byteOperation(opcode);
+      case 0b01:
+        return this.bitOperation(opcode);
+      case 0b10: {
+        // CALL and GOTO take PC<10:0> from the instruction and PC<12:11> from PCLATH<4:3> (section 2.4).
+        if (!(opcode & 0x800)) this.push(this.pc);
+        this.pc = ((this.data[PCLATH] & 0x18) << 8) | (opcode & 0x7ff);
+        return 2;
+      }
+      default:
+        return this.literalOperation(opcode);
+    }
+  }
+
+  /** Byte-oriented instructions: 00 oooo dfff ffff, where d = 1 puts the result in f and d = 0 in W. */
+  private byteOperation(opcode: number): number {
+    const operation = (opcode >> 8) & 0x0f;
+    const toFile = (opcode & 0x80) !== 0;
+    if (operation === 0x0 && !toFile) return this.control(opcode);
+    if (operation === 0x1 && !toFile) {
+      this.put(null, 0, Z, Z); // CLRW
+      return 1;
+    }
+
+    // Every instruction that names a register reads it first, even one that only writes it (section 15.1).
+    const address = this.resolve(this.fileAddress(opcode));
+    const value = this.load(address);
+    const destination = toFile ? address : null;
+    switch (operation) {
+      case 0x0: // MOVWF
+        this.store(address, this.w);
+        return 1;
+      case 0x1: // CLRF
+        this.put(address, 0, Z, Z);
+        return 1;
+      case 0x2: // SUBWF: f − W
+        this.add(destination, value, ~this.w & 0xff, 1);
+        return 1;
+      case 0x3: // DECF
+        this.putWithZ(destination, (value - 1) & 0xff);
+        return 1;
+      case 0x4: // IORWF
+        this.putWithZ(destination, value | this.w);
+        return 1;
+      case 0x5: // ANDWF
+        this.putWithZ(destination, value & this.w);
+        return 1;
+      case 0x6: // XORWF
+        this.putWithZ(destination, value ^ this.w);
+        return 1;
+      case 0x7: // ADDWF
+        this.add(destination, value, this.w, 0);
+        return 1;
+      case 0x8: // MOVF
+        this.putWithZ(destination, value);
+        return 1;
+      case 0x9: // COMF
+        this.putWithZ(destination, ~value & 0xff);
+        return 1;
+      case 0xa: // INCF
+        this.putWithZ(destination, (value + 1) & 0xff);
+        return 1;
+      case 0xb: {
+        // DECFSZ
+        const result = (value - 1) & 0xff;
+        this.put(destination, result);
+        return result === 0 ? this.skip() : 1;
+      }
+      case 0xc: // RRF: through the carry
+        this.put(destination, (value >> 1) | ((this.data[STATUS] & C) << 7), C, value & 1 ? C : 0);
+        return 1;
+      case 0xd: // RLF: through the carry
+        this.put(destination, ((value << 1) & 0xff) | (this.data[STATUS] & C), C, value & 0x80 ? C : 0);
+        return 1;
+      case 0xe: // SWAPF
+        this.put(destination, ((value << 4) & 0xf0) | (value >> 4));
+        return 1;
+      default: {
+        // INCFSZ
+        const result = (value + 1) & 0xff;
+        this.put(destination, result);
+        return result === 0 ? this.skip() : 1;
+      }
+    }
+  }
+
+  /** Instructions without operands: 00 0000 0xxx xxxx. */
+  private control(opcode: number): number {
+    switch (opcode) {
+      case 0x0008: // RETURN
+        this.pc = this.pop();
+        return 2;
+      case 0x0009: // RETFIE
+        this.pc = this.pop();
+        this.data[INTCON] |= GIE;
+        return 2;
+      case 0x0063: // SLEEP: sets TO and clears PD. The clock doesn't stop yet.
+        this.data[STATUS] = (this.data[STATUS] | TO) & ~PD;
+        return 1;
+      case 0x0064: // CLRWDT: sets TO and PD. There is no watchdog timer yet.
+        this.data[STATUS] |= TO | PD;
+        return 1;
+      default:
+        // NOP is 00 0000 0xx0 0000. Table 15-2 lists nothing else here (OPTION and TRIS are not to be used), so the
+        // rest run as NOP too.
+        return 1;
+    }
+  }
+
+  /** Bit-oriented instructions: 01 oobb bfff ffff. */
+  private bitOperation(opcode: number): number {
+    const bit = 1 << ((opcode >> 7) & 7);
+    const address = this.resolve(this.fileAddress(opcode));
+    const value = this.load(address);
+    switch ((opcode >> 10) & 3) {
+      case 0: // BCF
+        this.store(address, value & ~bit);
+        return 1;
+      case 1: // BSF
+        this.store(address, value | bit);
+        return 1;
+      case 2: // BTFSC
+        return value & bit ? 1 : this.skip();
+      default: // BTFSS
+        return value & bit ? this.skip() : 1;
+    }
+  }
+
+  /** Literal instructions: 11 oooo kkkk kkkk. */
+  private literalOperation(opcode: number): number {
+    const literal = opcode & 0xff;
+    switch ((opcode >> 8) & 0x0f) {
+      case 0x0:
+      case 0x1:
+      case 0x2:
+      case 0x3: // MOVLW: 11 00xx
+        this.w = literal;
+        return 1;
+      case 0x4:
+      case 0x5:
+      case 0x6:
+      case 0x7: // RETLW: 11 01xx
+        this.w = literal;
+        this.pc = this.pop();
+        return 2;
+      case 0x8: // IORLW
+        this.putWithZ(null, this.w | literal);
+        return 1;
+      case 0x9: // ANDLW
+        this.putWithZ(null, this.w & literal);
+        return 1;
+      case 0xa: // XORLW
+        this.putWithZ(null, this.w ^ literal);
+        return 1;
+      case 0xb: // Not in Table 15-2: runs as NOP.
+        return 1;
+      case 0xc:
+      case 0xd: // SUBLW: 11 110x, k − W
+        this.add(null, literal, ~this.w & 0xff, 1);
+        return 1;
+      default: // ADDLW: 11 111x
+        this.add(null, this.w, literal, 0);
+        return 1;
+    }
+  }
+
+  /**
+   * Adds as the ALU does and sets C, DC and Z. Subtraction adds the two's complement of the second operand (Register
+   * 2-1), here its complement plus a carry in, so C and DC end up meaning "no borrow".
+   */
+  private add(destination: number | null, a: number, b: number, carryIn: number): void {
+    const sum = a + b + carryIn;
+    const flags =
+      (sum > 0xff ? C : 0) | ((a & 0x0f) + (b & 0x0f) + carryIn > 0x0f ? DC : 0) | ((sum & 0xff) === 0 ? Z : 0);
+    this.put(destination, sum & 0xff, C | DC | Z, flags);
+  }
+
+  private putWithZ(destination: number | null, value: number): void {
+    this.put(destination, value, Z, value === 0 ? Z : 0);
+  }
+
+  /**
+   * Stores an instruction's result in the register `destination` was resolved to, or in W if it is null, then sets
+   * the STATUS bits in `affected` to those in `flags`.
+   */
+  private put(destination: number | null, value: number, affected = 0, flags = 0): void {
+    if (destination === null) this.w = value;
+    else this.store(destination, value, affected !== 0);
+    this.data[STATUS] = (this.data[STATUS] & ~affected) | (flags & affected);
+  }
+
+  /** Skips the next instruction, which runs as a NOP, so the skip takes two cycles. */
+  private skip(): number {
+    this.pc = (this.pc + 1) & PC_MASK;
+    return 2;
+  }
+
+  /** The data address an instruction's 7-bit register field picks in the bank RP1:RP0 selects (section 2.2). */
+  private fileAddress(opcode: number): number {
+    return ((this.data[STATUS] & (RP1 | RP0)) << 2) | (opcode & 0x7f);
+  }
+
+  /**
+   * Where data address `address` is stored, or NOTHING. INDF stands for the register at IRP:FSR (section 2.5);
+   * INDF reached that way reads 0 and ignores writes.
+   */
+  private resolve(address: number): number {
+    const home = this.home[address];
+    if (home !== INDF) return home;
+    const indirect = this.home[((this.data[STATUS] & IRP) << 1) | this.data[FSR]];
+    return indirect === INDF ? NOTHING : indirect;
+  }
+
+  private load(address: number): number {
+    if (address === NOTHING) return 0;
+    if (address === PCL) return this.pc & 0xff;
+    const hook = this.readHooks[address];
+    return hook ? hook(address) & 0xff : this.data[address];
+  }
+
+  /** Stores `value` at a resolved address. `keepFlags` is for instructions that set Z, DC or C themselves. */
+  private store(address: number, value: number, keepFlags = false): void {
+    switch (address) {
+      case NOTHING:
+        return;
+      case PCL:
+        // A write to PCL takes PC<12:8> from PCLATH<4:0> (Figure 2-5): this is how a computed goto jumps.
+        this.pc = ((this.data[PCLATH] & 0x1f) << 8) | value;
+        this.pcWritten = true;
+        return;
+      case STATUS: {
+        // TO and PD can't be written, and an instruction that sets Z, DC or C can't write those three either
+        // (section 2.2.2.1): CLRF STATUS leaves 000u u1uu.
+        const kept = TO | PD | (keepFlags ? Z | DC | C : 0);
+        value = (value & ~kept) | (this.data[STATUS] & kept);
+        break;
+      }
+      case PCLATH:
+        value &= 0x1f; // Its upper 3 bits are unimplemented and read as 0.
+        break;
+    }
+    if (this.writeHooks[address]?.(value, this.data[address], address)) return;
+    this.data[address] = value;
+  }
+
+  private push(address: number): void {
+    this.stack[this.stackPointer] = address;
+    this.stackPointer = (this.stackPointer + 1) % STACK_LEVELS;
+  }
+
+  private pop(): number {
+    this.stackPointer = (this.stackPointer + STACK_LEVELS - 1) % STACK_LEVELS;
+    return this.stack[this.stackPointer];
+  }
+
+  /** Whether an interrupt flag is set with its enable bits (Figure 14-10). */
+  private interruptRequested(): boolean {
+    const intcon = this.data[INTCON];
+    if (!(intcon & GIE)) return false;
+    // TMR0IE, INTE and RBIE sit three bits above their flags TMR0IF, INTF and RBIF.
+    if (intcon & (intcon >> 3) & 0x07) return true;
+    if (!(intcon & PEIE)) return false;
+    for (const { flags, enables } of this.chip.peripheralInterrupts) {
+      if (this.data[flags] & this.data[enables]) return true;
+    }
+    return false;
+  }
+}

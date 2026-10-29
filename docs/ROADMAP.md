@@ -42,7 +42,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 
 | Week | Build | Done when |
 |---|---|---|
-| 9 | PIC16F877A core: 35 instructions, memory banks, stack | Hand-written test programs pass |
+| 9 | PIC16F877A core: 35 instructions, memory banks, stack | Hand-written test programs pass ✅ |
 | 10 | Automatic comparison with MPLAB X's simulator | 100 test programs match |
 | 11 | Pins, timers, interrupts, clock/config settings | An LED blinks on time from a timer interrupt |
 | 12 | ADC, PWM, serial port, I2C | A potentiometer reading shows over serial |
