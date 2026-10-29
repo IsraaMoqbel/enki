@@ -1,0 +1,65 @@
+# Enki roadmap
+
+Enki is a browser-based simulator for Arduino boards and microcontrollers: build a program as a flowchart, then run it on a simulated chip with simulated parts (LEDs, sensors, displays).
+
+Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
+
+## Decisions
+
+1. **Programs are stored as a tree and drawn as a flowchart.** Free-form arrow graphs can't be turned into clean code; a tree turns into C++ and C easily.
+2. **Real firmware runs on simulated chips.** User programs are compiled on a server (arduino-cli for AVR, XC8 for PIC) and the resulting HEX runs in the browser.
+3. **AVR simulation uses avr8js. PIC simulation is written here in TypeScript.** gpsim is GPL, so it is not used. The PIC simulator is checked against the free simulator in Microchip's MPLAB X by running the same programs in both.
+4. **One flowchart, two code generators:** Arduino C++ for AVR, XC8 C for PIC, with a thin layer so the blocks look the same on both.
+5. **No wire drawing in v1.** Parts get their pins from a dropdown.
+6. **Each part is written once** against a shared pin interface, so it works on every chip.
+
+## Phase 1: AVR boards (weeks 1–4)
+
+| Week | Build | Done when |
+|---|---|---|
+| 1 | Vite + TypeScript app with avr8js | A simulated LED blinks on the Uno ✅ |
+| 2 | Compile server (arduino-cli in Docker), code editor | Type C++, click Run, and it runs |
+| 3 | Shared pin interface; LED, button, potentiometer, buzzer; Nano and Mega | One sketch runs on all 3 boards |
+| 4 | Servo, ultrasonic sensor, 7-segment display, 16×2 LCD | A distance reading shows on the LCD |
+
+## Phase 2: Flowchart + bare AVR chips (weeks 5–8)
+
+| Week | Build | Done when |
+|---|---|---|
+| 5 | Flowchart editor: sequence, if, loop, delay, variables | You can drag together a traffic light |
+| 6 | Flowchart → Arduino C++ | Arduino version done |
+| 7 | Debugging: highlight the running block, pause, step, breakpoints, variable watch | You can step through a flowchart |
+| 8 | Bare chips: ATmega328P, ATtiny85 | A flowchart runs on a bare ATtiny85 |
+
+## Phase 3: PIC simulator (weeks 9–13)
+
+| Week | Build | Done when |
+|---|---|---|
+| 9 | PIC16F877A core: 35 instructions, memory banks, stack | Hand-written test programs pass |
+| 10 | Automatic comparison with MPLAB X's simulator | 100 test programs match |
+| 11 | Pins, timers, interrupts, clock/config settings | An LED blinks on time from a timer interrupt |
+| 12 | ADC, PWM, serial port, I2C | A potentiometer reading shows over serial |
+| 13 | XC8 compile server, connected to the shared pin interface | The Phase 1 parts work on the PIC |
+
+## Phase 4: PIC flowchart + polish (weeks 14–18)
+
+| Week | Build | Done when |
+|---|---|---|
+| 14 | Flowchart → XC8 C | Same flowchart runs on the Uno and the PIC16F877A |
+| 15 | Debugging on PIC; PIC16F84A | You can step through a flowchart on PIC |
+| 16 | Serial monitor, errors shown on blocks, save/load, share link | A shared link opens your project |
+| 17 | Example projects for each chip | 3 examples per family |
+| 18 | Testing with 3 students or teachers | A newcomer builds blink without help |
+
+Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
+
+## Later
+
+- PIC18F4550 (about +4 weeks)
+- Arduino Leonardo (ATmega32u4, USB)
+- Wire drawing
+- MicroPython on the Raspberry Pi Pico (rp2040js)
+
+## Open risks
+
+- XC8 is free, but its license may not allow hosting it on a server for other people. Check before week 13.
