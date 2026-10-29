@@ -250,9 +250,28 @@ select {
   justify-content: space-between;
 }
 
+.part-title {
+  gap: 8px;
+}
+
 .part-title h3 {
+  flex: 1;
   margin: 0;
-  font-size: 15px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: normal;
+}
+
+.part-name {
+  width: 8em;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-weight: 600;
 }
 
 .part .remove {

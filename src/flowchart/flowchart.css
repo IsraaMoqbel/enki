@@ -9,6 +9,8 @@
   --fc-control: #1a7f37;
   --fc-control-bg: #e6f6ea;
   --fc-on-control: #ffffff;
+  --fc-part: #0e7c86;
+  --fc-part-bg: #e0f5f6;
   --fc-problem: #cf222e;
   display: grid;
   gap: 16px;
@@ -26,8 +28,52 @@
     --fc-control: #3fb950;
     --fc-control-bg: #142d1c;
     --fc-on-control: #0d1117;
+    --fc-part: #39c5cf;
+    --fc-part-bg: #10302f;
     --fc-problem: #ff7b72;
   }
+}
+
+.flowchart .device {
+  --c: var(--fc-part);
+  --c-bg: var(--fc-part-bg);
+}
+
+.fc-palette-label {
+  align-self: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.fc-tip code,
+.fc-code pre {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+}
+
+.fc-setting {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fc-code {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.fc-code summary {
+  padding: 10px 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.fc-code pre {
+  max-height: 420px;
+  margin: 0;
+  padding: 0 12px 12px;
+  overflow: auto;
+  font-size: 13px;
 }
 
 .flowchart .output {

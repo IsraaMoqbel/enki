@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import type { BlockType, ListKey } from './model';
 
 /** What's being dragged: a new block from the palette, or a block already in the flowchart. */
-export type DragPayload = { kind: 'new'; type: BlockType } | { kind: 'move'; id: string };
+export type DragPayload = { kind: 'new'; type: BlockType; partId?: string } | { kind: 'move'; id: string };
 
 export interface DragState {
   payload: DragPayload;

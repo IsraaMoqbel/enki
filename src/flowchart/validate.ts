@@ -1,6 +1,8 @@
+import type { PartConfig } from '../parts/types';
 import type { PinInfo } from '../sim/board';
 import { namesIn, parseExpression } from './expression';
 import { allBlocks, type Block, type Flowchart, type Variable } from './model';
+import { PART_CODE, isQuotedText, type PartAction } from './partCode';
 
 /** Arduino functions that flowchart expressions can call, with how many values each takes. */
 export const FUNCTIONS: Record<string, { min: number; max: number }> = {
@@ -8,23 +10,30 @@ export const FUNCTIONS: Record<string, { min: number; max: number }> = {
   analogRead: { min: 1, max: 1 },
   millis: { min: 0, max: 0 },
   random: { min: 1, max: 2 },
+  map: { min: 5, max: 5 },
+  constrain: { min: 3, max: 3 },
+  min: { min: 2, max: 2 },
+  max: { min: 2, max: 2 },
+  abs: { min: 1, max: 1 },
 };
 
 const CONSTANTS = new Set(['HIGH', 'LOW']);
 
-// Names a variable can't have: C++ keywords, and names that Arduino or the generated code already use.
+// Names a variable or part can't have: C++ keywords, and names that Arduino or the generated code already use.
 const RESERVED = new Set([
   ...'alignas alignof asm auto bool break case catch char class const constexpr continue default delete do double else enum explicit extern float for friend goto if inline int long namespace new operator private protected public register return short signed sizeof static struct switch template this throw try typedef typename union unsigned using virtual void volatile while'.split(' '),
-  ...'and or not true false HIGH LOW INPUT OUTPUT INPUT_PULLUP LED_BUILTIN setup loop delay delayMicroseconds pinMode digitalWrite analogWrite tone noTone micros Serial String byte word boolean'.split(' '),
+  ...'and or not true false HIGH LOW INPUT OUTPUT INPUT_PULLUP LED_BUILTIN setup loop delay delayMicroseconds pinMode digitalWrite analogWrite tone noTone micros pulseIn bitRead Serial String Servo Wire byte word boolean'.split(' '),
+  ...'readDistanceCm showDigit i j k m n'.split(' '),
   ...Object.keys(FUNCTIONS),
 ]);
 
-const EMPTY_FIELD: Record<string, string> = {
+const EMPTY_FIELD: Partial<Record<Block['type'], string>> = {
   delay: 'Type how many milliseconds to wait',
   setVariable: 'Type a value',
   if: 'Type a condition, such as count < 10',
   while: 'Type a condition, such as count < 10',
   repeat: 'Type how many times to repeat',
+  partAction: 'Fill in every setting',
 };
 
 export interface ChartProblems {
@@ -32,20 +41,48 @@ export interface ChartProblems {
   blocks: Map<string, string>;
   /** What's wrong with each variable that has a problem, by its index. */
   variables: Map<number, string>;
+  /** What's wrong with each part's name, by part id. */
+  parts: Map<string, string>;
 }
 
-/** Finds what would stop the flowchart from becoming working code on a board with these pins. */
-export function validateChart(chart: Flowchart, pins: readonly PinInfo[]): ChartProblems {
+export function problemCount(problems: ChartProblems): number {
+  return problems.blocks.size + problems.variables.size + problems.parts.size;
+}
+
+/** Finds what would stop the flowchart from becoming working code on a board with these pins and parts. */
+export function validateChart(chart: Flowchart, pins: readonly PinInfo[], parts: readonly PartConfig[] = []): ChartProblems {
   const variableNames = new Set(chart.variables.map((variable) => variable.name));
   const pinNames = new Set(pins.map((pin) => pin.name));
+  const partsByName = new Map(parts.map((part) => [part.name, part]));
+
+  const checkName = (name: string): string | undefined => {
+    if (!name.includes('.')) {
+      if (variableNames.has(name) || CONSTANTS.has(name) || pinNames.has(name)) return undefined;
+      if (partsByName.has(name)) return `Use one of ${name}’s readings, such as ${name}.${readingsOf(name)[0] ?? '…'}`;
+      return `There’s no variable called “${name}”`;
+    }
+    const [partName, reading] = name.split('.');
+    const part = partsByName.get(partName);
+    if (!part) return `There’s no part called “${partName}”`;
+    const readings = readingsOf(partName);
+    if (!readings.includes(reading)) {
+      return readings.length
+        ? `${partName} has no reading called “${reading}”; it has ${readings.join(', ')}`
+        : `${partName} has no readings`;
+    }
+    return undefined;
+  };
+  const readingsOf = (partName: string) => PART_CODE[partsByName.get(partName)!.kind].readings.map((r) => r.id);
 
   const checkExpression = (block: Block, text: string): string | undefined => {
     if (!text.trim()) return EMPTY_FIELD[block.type];
     const result = parseExpression(text);
     if (!result.ok) return result.error;
     const { names, calls } = namesIn(result.expression);
-    const unknown = names.find((name) => !variableNames.has(name) && !CONSTANTS.has(name) && !pinNames.has(name));
-    if (unknown) return `There’s no variable called “${unknown}”`;
+    for (const name of names) {
+      const problem = checkName(name);
+      if (problem) return problem;
+    }
     for (const call of calls) {
       const takes = FUNCTIONS[call.name];
       if (!takes) return `Enki doesn’t know a function called “${call.name}”`;
@@ -53,6 +90,31 @@ export function validateChart(chart: Flowchart, pins: readonly PinInfo[]): Chart
         const count = takes.min === takes.max ? `${takes.min}` : `${takes.min} or ${takes.max}`;
         return `${call.name}(…) takes ${count} value${takes.max === 1 ? '' : 's'}`;
       }
+    }
+    return undefined;
+  };
+
+  const checkPartAction = (block: Extract<Block, { type: 'partAction' }>): string | undefined => {
+    const part = parts.find((p) => p.id === block.partId);
+    if (!part) return 'This part isn’t in the project any more';
+    const action: PartAction | undefined = PART_CODE[part.kind].actions.find((a) => a.id === block.action);
+    if (!action) return `${part.name} can’t do that`;
+    const problem = action.problem?.(part, pins);
+    if (problem) return problem;
+    for (const setting of action.settings) {
+      const text = block.settings[setting.id] ?? '';
+      if (!text.trim() && setting.optional) continue;
+      if (setting.kind === 'text' && isQuotedText(text)) {
+        if (!/^\s*"[^"]*"\s*$/.test(text)) return 'Text goes between two " marks, with no " inside';
+        continue;
+      }
+      const problem = checkExpression(block, text);
+      if (problem) return `${setting.label}: ${problem}`;
+    }
+    const optional = action.settings.filter((setting) => setting.optional);
+    const filled = optional.filter((setting) => (block.settings[setting.id] ?? '').trim());
+    if (filled.length > 0 && filled.length < optional.length) {
+      return `Fill in ${optional.map((s) => s.label.replace(/^at /, '')).join(' and ')}, or leave all empty`;
     }
     return undefined;
   };
@@ -72,6 +134,8 @@ export function validateChart(chart: Flowchart, pins: readonly PinInfo[]): Chart
         return checkExpression(block, block.condition);
       case 'repeat':
         return checkExpression(block, block.times);
+      case 'partAction':
+        return checkPartAction(block);
     }
   };
 
@@ -80,7 +144,15 @@ export function validateChart(chart: Flowchart, pins: readonly PinInfo[]): Chart
     const problem = checkBlock(block);
     if (problem) blocks.set(block.id, problem);
   }
-  return { blocks, variables: checkVariables(chart.variables) };
+  return { blocks, variables: checkVariables(chart.variables), parts: checkPartNames(parts, variableNames) };
+}
+
+/** Why `name` can't be used for a variable or part, if it can't. */
+function nameProblem(name: string): string | undefined {
+  if (!name) return 'Give it a name';
+  if (!/^[A-Za-z_]\w*$/.test(name)) return 'Names use letters, digits and _, and can’t start with a digit';
+  if (RESERVED.has(name) || /^A\d+$/.test(name)) return `“${name}” already means something in Arduino code; pick another name`;
+  return undefined;
 }
 
 const INITIAL_VALUE: Record<Variable['type'], { pattern: RegExp; problem: string }> = {
@@ -93,13 +165,21 @@ function checkVariables(variables: Variable[]): Map<number, string> {
   const problems = new Map<number, string>();
   variables.forEach((variable, index) => {
     const { name } = variable;
-    let problem: string | undefined;
-    if (!name) problem = 'Give the variable a name';
-    else if (!/^[A-Za-z_]\w*$/.test(name)) problem = 'Names use letters, digits and _, and can’t start with a digit';
-    else if (RESERVED.has(name) || /^A\d+$/.test(name)) problem = `“${name}” already means something in Arduino code; pick another name`;
-    else if (variables.findIndex((other) => other.name === name) < index) problem = `Another variable is already called “${name}”`;
-    else if (!INITIAL_VALUE[variable.type].pattern.test(variable.initial.trim())) problem = INITIAL_VALUE[variable.type].problem;
+    let problem = nameProblem(name);
+    if (!problem && variables.findIndex((other) => other.name === name) < index) problem = `Another variable is already called “${name}”`;
+    if (!problem && !INITIAL_VALUE[variable.type].pattern.test(variable.initial.trim())) problem = INITIAL_VALUE[variable.type].problem;
     if (problem) problems.set(index, problem);
+  });
+  return problems;
+}
+
+function checkPartNames(parts: readonly PartConfig[], variableNames: ReadonlySet<string>): Map<string, string> {
+  const problems = new Map<string, string>();
+  parts.forEach((part, index) => {
+    let problem = nameProblem(part.name);
+    if (!problem && parts.findIndex((other) => other.name === part.name) < index) problem = `Another part is already called “${part.name}”`;
+    if (!problem && variableNames.has(part.name)) problem = `A variable is already called “${part.name}”`;
+    if (problem) problems.set(part.id, problem);
   });
   return problems;
 }

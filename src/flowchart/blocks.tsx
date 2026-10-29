@@ -1,17 +1,28 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import type { PartConfig } from '../parts/types';
 import { useEditor } from './editorContext';
-import { childLists, type Block, type BlockType, type ListKey } from './model';
+import { childLists, type Block, type BlockType, type ListKey, type PartActionBlock } from './model';
+import { PART_CODE } from './partCode';
 
-export const BLOCK_INFO: Record<BlockType, { name: string; category: 'output' | 'time' | 'data' | 'control'; hint: string }> = {
+type Category = 'output' | 'time' | 'data' | 'control' | 'device';
+
+export const BLOCK_INFO: Record<BlockType, { name: string; category: Category; hint: string }> = {
   writePin: { name: 'Set pin', category: 'output', hint: 'Turn a pin HIGH or LOW' },
   delay: { name: 'Wait', category: 'time', hint: 'Pause for some milliseconds' },
   setVariable: { name: 'Set variable', category: 'data', hint: 'Store a value in a variable' },
   if: { name: 'If', category: 'control', hint: 'Do one thing or another, depending on a condition' },
   repeat: { name: 'Repeat', category: 'control', hint: 'Do the blocks inside a number of times' },
   while: { name: 'While', category: 'control', hint: 'Keep doing the blocks inside while a condition is true' },
+  partAction: { name: 'Part', category: 'device', hint: 'Make a part do something' },
 };
 
-export const BLOCK_TYPES = Object.keys(BLOCK_INFO) as BlockType[];
+/** The general blocks. Part blocks are offered per part, by the part's name. */
+export const BLOCK_TYPES = (Object.keys(BLOCK_INFO) as BlockType[]).filter((type) => type !== 'partAction');
+
+/** The project's parts that have actions, so blocks can use them. */
+export function partsWithActions(parts: readonly PartConfig[]): readonly PartConfig[] {
+  return parts.filter((part) => PART_CODE[part.kind].actions.length > 0);
+}
 
 /** A list of blocks joined top to bottom, with a drop slot before, between and after them. */
 export function Sequence({ list, blocks }: { list: ListKey; blocks: Block[] }) {
@@ -30,7 +41,7 @@ export function Sequence({ list, blocks }: { list: ListKey; blocks: Block[] }) {
 
 /** A place a block can go: a drop target while dragging, and a + button that offers the blocks to add. */
 function Slot({ list, index, empty = false }: { list: ListKey; index: number; empty?: boolean }) {
-  const { drag, insert } = useEditor();
+  const { drag, insert, parts } = useEditor();
   // Where the menu opens, in viewport coordinates. It's fixed-position so a scrolling lane can't clip it.
   const [menuAt, setMenuAt] = useState<{ x: number; y: number; above: boolean } | null>(null);
   const key = `${list}#${index}`;
@@ -44,7 +55,8 @@ function Slot({ list, index, empty = false }: { list: ListKey; index: number; em
         aria-expanded={menuAt !== null}
         onClick={(event) => {
           const button = event.currentTarget.getBoundingClientRect();
-          const above = button.bottom + MENU_HEIGHT > window.innerHeight;
+          const menuHeight = MENU_ITEM_HEIGHT * (BLOCK_TYPES.length + partsWithActions(parts).length) + 16;
+          const above = button.bottom + menuHeight > window.innerHeight;
           setMenuAt(menuAt ? null : { x: button.left + button.width / 2, y: above ? button.top - 4 : button.bottom + 4, above });
         }}
       >
@@ -54,8 +66,8 @@ function Slot({ list, index, empty = false }: { list: ListKey; index: number; em
       {menuAt && (
         <BlockMenu
           at={menuAt}
-          onPick={(type) => {
-            insert(list, index, type);
+          onPick={(type, partId) => {
+            insert(list, index, type, partId);
             close();
           }}
           onClose={close}
@@ -65,10 +77,15 @@ function Slot({ list, index, empty = false }: { list: ListKey; index: number; em
   );
 }
 
-const MENU_HEIGHT = 230;
+const MENU_ITEM_HEIGHT = 34;
 
-function BlockMenu(props: { at: { x: number; y: number; above: boolean }; onPick: (type: BlockType) => void; onClose: () => void }) {
+function BlockMenu(props: {
+  at: { x: number; y: number; above: boolean };
+  onPick: (type: BlockType, partId?: string) => void;
+  onClose: () => void;
+}) {
   const { at, onPick, onClose } = props;
+  const { parts } = useEditor();
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
     menu.current?.querySelector('button')?.focus();
@@ -92,20 +109,32 @@ function BlockMenu(props: { at: { x: number; y: number; above: boolean }; onPick
       onKeyDown={(event) => event.key === 'Escape' && onClose()}
     >
       {BLOCK_TYPES.map((type) => (
-        <button
-          key={type}
-          role="menuitem"
-          className={`fc-menu-item ${BLOCK_INFO[type].category}`}
-          onClick={(event) => {
-            // Otherwise the click reaches the flowchart background, which clears the new block's selection.
-            event.stopPropagation();
-            onPick(type);
-          }}
-        >
+        <MenuItem key={type} category={BLOCK_INFO[type].category} onPick={() => onPick(type)}>
           {BLOCK_INFO[type].name}
-        </button>
+        </MenuItem>
+      ))}
+      {partsWithActions(parts).map((part) => (
+        <MenuItem key={part.id} category="device" onPick={() => onPick('partAction', part.id)}>
+          {part.name}
+        </MenuItem>
       ))}
     </div>
+  );
+}
+
+function MenuItem(props: { category: Category; onPick: () => void; children: string }) {
+  return (
+    <button
+      role="menuitem"
+      className={`fc-menu-item ${props.category}`}
+      onClick={(event) => {
+        // Otherwise the click reaches the flowchart background, which clears the new block's selection.
+        event.stopPropagation();
+        props.onPick();
+      }}
+    >
+      {props.children}
+    </button>
   );
 }
 
@@ -147,7 +176,7 @@ function BlockView({ block, place }: { block: Block; place: string }) {
 
 /** A block's own shape: what it says, its settings while selected, and its problem if it has one. */
 function BlockShell({ block, shape, place }: { block: Block; shape: 'box' | 'decision'; place?: string }) {
-  const { problems, selected, select, remove, startDrag, drag } = useEditor();
+  const { problems, selected, select, remove, startDrag, drag, parts } = useEditor();
   const info = BLOCK_INFO[block.type];
   const isSelected = selected === block.id;
   const problem = problems.blocks.get(block.id);
@@ -173,7 +202,7 @@ function BlockShell({ block, shape, place }: { block: Block; shape: 'box' | 'dec
           if (event.key === 'Enter') select(block.id);
         }}
       >
-        {isSelected ? <BlockFields block={block} /> : <span className="fc-summary">{summary(block)}</span>}
+        {isSelected ? <BlockFields block={block} /> : <span className="fc-summary">{summary(block, parts)}</span>}
         {isSelected && (
           <button className="fc-delete" aria-label={`Delete ${info.name} block`} onClick={() => remove(block.id)}>
             ×
@@ -185,8 +214,15 @@ function BlockShell({ block, shape, place }: { block: Block; shape: 'box' | 'dec
   );
 }
 
-function summary(block: Block): ReactNode {
+function summary(block: Block, parts: readonly PartConfig[]): string {
   switch (block.type) {
+    case 'partAction': {
+      const part = parts.find((p) => p.id === block.partId);
+      const action = part && PART_CODE[part.kind].actions.find((a) => a.id === block.action);
+      if (!part || !action) return '(removed part)';
+      const typed = action.summary?.(block.settings) ?? [action.label, ...Object.values(block.settings)].join(' ');
+      return `${part.name}: ${typed}`;
+    }
     case 'writePin':
       return `Set pin ${block.pin} ${block.level}`;
     case 'delay':
@@ -207,6 +243,8 @@ function BlockFields({ block }: { block: Block }) {
   const set = (change: Partial<Block>) => update(block.id, (old) => ({ ...old, ...change }) as Block);
 
   switch (block.type) {
+    case 'partAction':
+      return <PartActionFields block={block} />;
     case 'writePin':
       return (
         <span className="fc-fields">
@@ -273,6 +311,56 @@ function BlockFields({ block }: { block: Block }) {
         </span>
       );
   }
+}
+
+function PartActionFields({ block }: { block: PartActionBlock }) {
+  const { parts, update } = useEditor();
+  const choices = partsWithActions(parts);
+  const part = parts.find((p) => p.id === block.partId);
+  const actions = part ? PART_CODE[part.kind].actions : [];
+  const action = actions.find((a) => a.id === block.action);
+
+  /** Switches to another part or action, keeping settings that both have. */
+  const choose = (partId: string, actionId?: string) => {
+    const nextPart = parts.find((p) => p.id === partId)!;
+    const nextActions = PART_CODE[nextPart.kind].actions;
+    const nextAction = nextActions.find((a) => a.id === actionId) ?? nextActions.find((a) => a.id === block.action) ?? nextActions[0];
+    const settings = Object.fromEntries(nextAction.settings.map((s) => [s.id, block.settings[s.id] ?? s.initial]));
+    update(block.id, () => ({ ...block, partId, action: nextAction.id, settings }));
+  };
+
+  return (
+    <span className="fc-fields">
+      <select aria-label="Part" value={block.partId} onChange={(e) => choose(e.target.value)}>
+        {!part && <option value={block.partId}>(removed part)</option>}
+        {choices.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+          </option>
+        ))}
+      </select>
+      {part && (
+        <select aria-label="Action" value={block.action} onChange={(e) => choose(part.id, e.target.value)}>
+          {actions.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.label}
+            </option>
+          ))}
+        </select>
+      )}
+      {action?.settings.map((setting) => (
+        <label key={setting.id} className="fc-setting">
+          {setting.label}
+          <ExpressionInput
+            label={setting.label}
+            value={block.settings[setting.id] ?? ''}
+            wide={setting.kind === 'text'}
+            onChange={(text) => update(block.id, () => ({ ...block, settings: { ...block.settings, [setting.id]: text } }))}
+          />
+        </label>
+      ))}
+    </span>
+  );
 }
 
 function ExpressionInput(props: { label: string; value: string; onChange: (value: string) => void; wide?: boolean }) {

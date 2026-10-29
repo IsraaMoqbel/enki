@@ -14,9 +14,13 @@ interface Props {
   output: PartOutput | undefined;
   /** Board pins that more than one part uses. */
   sharedPins: ReadonlySet<PinName>;
+  /** What's wrong with the part's name, if anything. */
+  nameProblem: string | undefined;
   soundOn: boolean;
-  /** The part's saved settings changed: pins, variant or value. */
+  /** The part's saved settings changed: name, pins, variant or value. */
   onChange: (part: PartConfig) => void;
+  /** The part's name changed from one valid name to another, once the user finished typing it. */
+  onRename: (from: string, to: string) => void;
   /** The user pressed, released or adjusted the part (see ConnectedPart.setInput). */
   onInput: (value: number) => void;
   onRemove: () => void;
@@ -25,8 +29,11 @@ interface Props {
 // Parts whose picture is too wide to sit beside the settings.
 const WIDE = new Set(['servo', 'ultrasonic', 'lcd']);
 
-export function PartCard({ part, board, output, sharedPins, soundOn, onChange, onInput, onRemove }: Props) {
+export function PartCard(props: Props) {
+  const { part, board, output, sharedPins, nameProblem, soundOn, onChange, onRename, onInput, onRemove } = props;
   const type = PART_TYPES[part.kind];
+  // The name when its field got focus: the flowchart follows a rename once the field loses focus.
+  const renamingFrom = useRef<string | null>(null);
   const number = typeof output === 'number' ? output : 0;
   const ownPins = part.kind === 'lcd' ? [board.i2c.sda, board.i2c.scl] : Object.values(part.pins);
   const shared = ownPins.filter((pin) => sharedPins.has(pin));
@@ -38,7 +45,7 @@ export function PartCard({ part, board, output, sharedPins, soundOn, onChange, o
   return (
     <article className={WIDE.has(part.kind) ? 'part wide' : 'part'}>
       <div className="part-visual">
-        {part.kind === 'led' && <wokwi-led color="red" value={number > 0.004} brightness={number} />}
+        {part.kind === 'led' && <wokwi-led color={part.variant ?? 'red'} value={number > 0.004} brightness={number} />}
         {part.kind === 'button' && <ButtonVisual onInput={onInput} />}
         {part.kind === 'potentiometer' && <KnobVisual value={part.value ?? 0} onTurn={setValue} />}
         {part.kind === 'buzzer' && <BuzzerVisual frequency={number} soundOn={soundOn} />}
@@ -52,11 +59,26 @@ export function PartCard({ part, board, output, sharedPins, soundOn, onChange, o
 
       <div className="part-details">
         <div className="part-title">
+          <input
+            className="part-name"
+            aria-label={`${type.name} name`}
+            value={part.name}
+            spellCheck={false}
+            autoCapitalize="off"
+            onFocus={() => (renamingFrom.current = part.name)}
+            onBlur={() => {
+              const from = renamingFrom.current;
+              renamingFrom.current = null;
+              if (from && from !== part.name && !nameProblem) onRename(from, part.name);
+            }}
+            onChange={(event) => onChange({ ...part, name: event.target.value.trim() })}
+          />
           <h3>{type.name}</h3>
-          <button className="remove" aria-label={`Remove ${type.name}`} onClick={onRemove}>
+          <button className="remove" aria-label={`Remove ${part.name}`} onClick={onRemove}>
             ×
           </button>
         </div>
+        {nameProblem && <p className="notice">{nameProblem}</p>}
 
         {type.pins.length > 0 && (
           <div className="part-pins">

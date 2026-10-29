@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'vitest';
 import { BOARD_IDS, type BoardId, type CompileResponse } from '../shared/compileApi.ts';
-import { COUNTER, DISTANCE_METER, STARTER } from '../src/examples/examples.ts';
+import { COUNTER, DISTANCE_FLOWCHART, DISTANCE_METER, STARTER, TRAFFIC_LIGHT } from '../src/examples/examples.ts';
+import { generateArduino } from '../src/flowchart/codegen.ts';
+import type { Flowchart } from '../src/flowchart/model.ts';
+import { validateChart } from '../src/flowchart/validate.ts';
 import type { LcdScreen } from '../src/parts/hd44780.ts';
+import type { PartConfig } from '../src/parts/types.ts';
 import { BOARDS } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
@@ -22,10 +26,55 @@ async function post(body: unknown): Promise<{ status: number; result: CompileRes
 }
 
 async function compile(board: BoardId, source: string): Promise<string> {
-  const { result } = await post({ board, source });
-  if (!result.ok) throw new Error(result.output);
+  const { status, result } = await post({ board, source });
+  // A refusal such as "busy" has no compiler output, so show the whole reply.
+  if (!result.ok) throw new Error(result.output ?? `${status} ${JSON.stringify(result)}`);
   return result.hex;
 }
+
+/** Checks a flowchart has no problems on the board, then compiles the code made from it. */
+async function compileFlowchart(board: BoardId, chart: Flowchart, parts: PartConfig[]): Promise<string> {
+  const problems = validateChart(chart, BOARDS[board].pins, parts);
+  expect([...problems.blocks.values(), ...problems.variables.values(), ...problems.parts.values()]).toEqual([]);
+  return compile(board, generateArduino(chart, parts).code);
+}
+
+function lcdText(circuit: Circuit, id: string): [string, string] {
+  const text = String.fromCharCode(...(circuit.readOutputs().get(id) as LcdScreen).characters);
+  return [text.slice(0, 16), text.slice(16)];
+}
+
+// Every kind of part block and reading in one flowchart. A common-anode display, so its segments light on LOW.
+const ALL_PART_BLOCKS: { chart: Flowchart; parts: PartConfig[] } = {
+  parts: [
+    { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '5' } },
+    { id: 'button', kind: 'button', name: 'button1', pins: { pin: '2' } },
+    { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A0' }, value: 0 },
+    { id: 'buzzer', kind: 'buzzer', name: 'beeper', pins: { pin: '8' } },
+    {
+      id: 'display',
+      kind: 'sevenSegment',
+      name: 'digit',
+      pins: { a: '3', b: '4', c: '6', d: '7', e: '9', f: '10', g: '11', dp: '12' },
+      variant: 'anode',
+    },
+  ],
+  chart: {
+    variables: [],
+    setup: [],
+    loop: [
+      { id: 'dim', type: 'partAction', partId: 'led', action: 'brightness', settings: { level: 'knob1.position / 4' } },
+      { id: 'show', type: 'partAction', partId: 'display', action: 'show', settings: { digit: 'knob1.position / 103' } },
+      {
+        id: 'beep',
+        type: 'if',
+        condition: 'button1.pressed',
+        then: [{ id: 'tone', type: 'partAction', partId: 'buzzer', action: 'tone', settings: { frequency: '440' } }],
+        else: [{ id: 'quiet', type: 'partAction', partId: 'buzzer', action: 'stop', settings: {} }],
+      },
+    ],
+  },
+};
 
 const BLINK = `
 void setup() {
@@ -186,7 +235,7 @@ describe.skipIf(!serverUp)('compile server', () => {
       }
 
       // Adding a part while running leaves the LCD connected, so it keeps its text.
-      circuit.connect([...DISTANCE_METER.parts, { id: 'extra', kind: 'led', pins: { pin: '13' } }]);
+      circuit.connect([...DISTANCE_METER.parts, { id: 'extra', kind: 'led', name: 'extra', pins: { pin: '13' } }]);
       expect(lcdRows()[0].trim()).toBe('Distance:');
 
       // At another address the LCD stops getting updates but keeps its text; back at 0x27 it updates again.
@@ -215,6 +264,61 @@ describe.skipIf(!serverUp)('compile server', () => {
         const expected = [...Array(7).keys()].map((segment) => ((pattern >> segment) & 1) === 1);
         expect(lit, `segments A–G and DP for ${digit}`).toEqual([...expected, false]);
       }
+    });
+
+    test('the traffic light flowchart: green for 3 s, yellow for 1 s, red for 3 s, then again', async () => {
+      const board = BOARDS[boardId].create(await compileFlowchart(boardId, TRAFFIC_LIGHT.flowchart!, TRAFFIC_LIGHT.parts));
+      const litAt = (seconds: number) => {
+        board.run(seconds - board.timeSeconds);
+        return ['2', '3', '4'].filter((pin) => board.isHigh(pin));
+      };
+      expect(litAt(1.5)).toEqual(['2']);
+      expect(litAt(3.5)).toEqual(['3']);
+      expect(litAt(5.5)).toEqual(['4']);
+      expect(litAt(8.5)).toEqual(['2']);
+    }, 30_000);
+
+    test('the distance meter flowchart shows the distance and turns the servo', async () => {
+      const { flowchart, parts } = DISTANCE_FLOWCHART;
+      const board = BOARDS[boardId].create(await compileFlowchart(boardId, flowchart!, parts));
+      const circuit = new Circuit(board, parts);
+      board.run(1.2);
+
+      for (const [cm, angle] of [[120, 72], [30, 153]]) {
+        circuit.setInput('sensor', cm);
+        board.run(0.5);
+        const [top, bottom] = lcdText(circuit, 'lcd');
+        expect(top.trim()).toBe('Distance:');
+        const shown = Number(/^(\d+) cm/.exec(bottom)?.[1]);
+        expect(Math.abs(shown - cm), `LCD shows "${bottom}" for ${cm} cm`).toBeLessThanOrEqual(2);
+        const servoAngle = circuit.readOutputs().get('servo') as number;
+        expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
+      }
+    });
+
+    test('every kind of part block and reading works', async () => {
+      const { chart, parts } = ALL_PART_BLOCKS;
+      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, chart, parts)), parts);
+      const settle = () => {
+        circuit.board.run(0.05);
+        circuit.readOutputs();
+        circuit.board.run(0.05);
+        return circuit.readOutputs();
+      };
+
+      circuit.setInput('knob', 512);
+      let outputs = settle();
+      expect(outputs.get('led')).toBeCloseTo(0.5, 1);
+      // 512 / 103 is 4: segments B, C, F and G.
+      const lit = (outputs.get('display') as number[]).map((share) => share > 0.5);
+      expect(lit).toEqual([false, true, true, false, false, true, true, false]);
+      expect(outputs.get('buzzer')).toBe(0);
+
+      circuit.setInput('button', 1);
+      outputs = settle();
+      expect(outputs.get('buzzer')).toBeCloseTo(440, 0);
+      circuit.setInput('button', 0);
+      expect(settle().get('buzzer')).toBe(0);
     });
 
     test('attachInterrupt on pin 2 sees button presses', async () => {

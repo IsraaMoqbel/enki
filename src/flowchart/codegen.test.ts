@@ -1,0 +1,171 @@
+import { describe, expect, test } from 'vitest';
+import type { PartConfig } from '../parts/types';
+import { generateArduino } from './codegen';
+import type { Block, Flowchart } from './model';
+
+const chart = (loop: Block[], extra: Partial<Flowchart> = {}): Flowchart => ({ variables: [], setup: [], loop, ...extra });
+
+/** The body of loop(), without its braces or indentation. */
+function loopBody(code: string): string[] {
+  const lines = code.split('\n');
+  const start = lines.indexOf('void loop() {');
+  return lines.slice(start + 1, lines.lastIndexOf('}')).map((line) => line.replace(/^ {2}/, ''));
+}
+
+test('a traffic light made of Set pin and Wait blocks', () => {
+  const { code } = generateArduino(
+    chart([
+      { id: 'a', type: 'writePin', pin: '2', level: 'HIGH' },
+      { id: 'b', type: 'delay', milliseconds: '3000' },
+      { id: 'c', type: 'writePin', pin: '2', level: 'LOW' },
+      { id: 'd', type: 'writePin', pin: 'A0', level: 'HIGH' },
+    ]),
+    [],
+  );
+  expect(code).toBe(`// Made from a flowchart in Enki. Edits here don’t change the flowchart.
+
+void setup() {
+  pinMode(2, OUTPUT);
+  pinMode(A0, OUTPUT);
+}
+
+void loop() {
+  digitalWrite(2, HIGH);
+  delay(3000);
+  digitalWrite(2, LOW);
+  digitalWrite(A0, HIGH);
+}
+`);
+});
+
+test('variables, If with Else, Repeat and While', () => {
+  const { code, lines } = generateArduino(
+    chart(
+      [
+        {
+          id: 'if',
+          type: 'if',
+          condition: 'count >= 10 or not ready',
+          then: [{ id: 'reset', type: 'setVariable', variable: 'count', value: '0' }],
+          else: [{ id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' }],
+        },
+        {
+          id: 'outer',
+          type: 'repeat',
+          times: '3',
+          body: [{ id: 'inner', type: 'repeat', times: 'count', body: [{ id: 'w', type: 'delay', milliseconds: '10' }] }],
+        },
+        { id: 'while', type: 'while', condition: 'speed < 1.5', body: [] },
+      ],
+      {
+        variables: [
+          { name: 'count', type: 'whole', initial: '0' },
+          { name: 'ready', type: 'boolean', initial: 'false' },
+          { name: 'speed', type: 'decimal', initial: '0.5' },
+          { name: 'i', type: 'whole', initial: '7' },
+        ],
+      },
+    ),
+    [],
+  );
+
+  expect(code).toContain('long count = 0;\nbool ready = false;\nfloat speed = 0.5;\nlong i = 7;\n');
+  expect(loopBody(code)).toEqual([
+    'if (count >= 10 || !ready) {',
+    '  count = 0;',
+    '} else {',
+    '  count = count + 1;',
+    '}',
+    // "i" is taken by a variable, so the counters are j and k.
+    'for (long j = 0; j < 3; j++) {',
+    '  for (long k = 0; k < count; k++) {',
+    '    delay(10);',
+    '  }',
+    '}',
+    'while (speed < 1.5) {',
+    '}',
+  ]);
+  const codeLines = code.split('\n');
+  expect(codeLines[lines.get('add')! - 1].trim()).toBe('count = count + 1;');
+  expect(codeLines[lines.get('w')! - 1].trim()).toBe('delay(10);');
+});
+
+describe('expressions', () => {
+  const printed = (value: string) => loopBody(generateArduino(chart([{ id: 'x', type: 'delay', milliseconds: value }]), []).code)[0];
+
+  test('keep only the parentheses that matter', () => {
+    expect(printed('(1 + 2) * 3')).toBe('delay((1 + 2) * 3);');
+    expect(printed('1 + (2 * 3)')).toBe('delay(1 + 2 * 3);');
+    expect(printed('10 - (4 - 3)')).toBe('delay(10 - (4 - 3));');
+    expect(printed('(10 - 4) - 3')).toBe('delay(10 - 4 - 3);');
+    expect(printed('-(1 + 2)')).toBe('delay(-(1 + 2));');
+    expect(printed('- -5')).toBe('delay(- -5);');
+    expect(printed('map(random(1, 7), 1, 6, 100, 600)')).toBe('delay(map(random(1, 7), 1, 6, 100, 600));');
+  });
+});
+
+test('part blocks and readings bring in only the parts they use', () => {
+  const parts: PartConfig[] = [
+    { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '9' } },
+    { id: 'button', kind: 'button', name: 'button1', pins: { pin: '2' } },
+    { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A0' } },
+    { id: 'servo', kind: 'servo', name: 'arm', pins: { signal: '6' } },
+    { id: 'lcd', kind: 'lcd', name: 'screen', pins: {}, variant: '0x3F' },
+    { id: 'unused', kind: 'buzzer', name: 'buzzer1', pins: { pin: '8' } },
+  ];
+  const { code } = generateArduino(
+    chart([
+      {
+        id: 'if',
+        type: 'if',
+        condition: 'button1.pressed',
+        then: [{ id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }],
+        else: [{ id: 'dim', type: 'partAction', partId: 'led', action: 'brightness', settings: { level: 'knob1.position / 4' } }],
+      },
+      { id: 'arm', type: 'partAction', partId: 'servo', action: 'turn', settings: { angle: '90' } },
+      { id: 'title', type: 'partAction', partId: 'lcd', action: 'print', settings: { text: '"Knob:"', column: '0', row: '0' } },
+      { id: 'value', type: 'partAction', partId: 'lcd', action: 'print', settings: { text: 'knob1.position', column: '', row: '' } },
+    ]),
+    parts,
+  );
+
+  expect(code).toContain('#include <Servo.h>\n#include <LiquidCrystal_I2C.h>\n');
+  expect(code).toContain('Servo arm;\nLiquidCrystal_I2C screen(0x3F, 16, 2);\n');
+  expect(code).toContain(
+    'void setup() {\n  pinMode(9, OUTPUT);\n  pinMode(2, INPUT_PULLUP);\n  arm.attach(6);\n  screen.init();\n  screen.backlight();\n}',
+  );
+  expect(code).not.toContain('buzzer');
+  expect(code).not.toContain('pinMode(8');
+  expect(loopBody(code)).toEqual([
+    'if (digitalRead(2) == LOW) {',
+    '  digitalWrite(9, HIGH);',
+    '} else {',
+    '  analogWrite(9, analogRead(A0) / 4);',
+    '}',
+    'arm.write(90);',
+    'screen.setCursor(0, 0);',
+    'screen.print("Knob:");',
+    'screen.print(analogRead(A0));',
+  ]);
+});
+
+test('a reading keeps its meaning inside a bigger expression', () => {
+  const parts: PartConfig[] = [{ id: 'b', kind: 'button', name: 'button1', pins: { pin: '2' } }];
+  const condition = (text: string) =>
+    loopBody(generateArduino(chart([{ id: 'x', type: 'while', condition: text, body: [] }]), parts).code)[0];
+  expect(condition('not button1.pressed')).toBe('while (!(digitalRead(2) == LOW)) {');
+  expect(condition('button1.pressed and millis() > 10')).toBe('while (digitalRead(2) == LOW && millis() > 10) {');
+});
+
+test('helpers are written once however many parts need them', () => {
+  const parts: PartConfig[] = [
+    { id: 'a', kind: 'ultrasonic', name: 'front', pins: { trig: '2', echo: '3' } },
+    { id: 'b', kind: 'ultrasonic', name: 'back', pins: { trig: '4', echo: '5' } },
+  ];
+  const { code } = generateArduino(
+    chart([{ id: 'x', type: 'if', condition: 'front.distance < back.distance', then: [], else: [] }]),
+    parts,
+  );
+  expect(code.match(/long readDistanceCm\(/g)).toHaveLength(1);
+  expect(loopBody(code)[0]).toBe('if (readDistanceCm(2, 3) < readDistanceCm(4, 5)) {');
+});

@@ -8,6 +8,7 @@ export const SEGMENTS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'dp'];
 export const sevenSegment: PartType = {
   kind: 'sevenSegment',
   name: 'Seven-segment display',
+  baseName: 'display',
   wiring: 'Each segment pin → 220 Ω resistor → board pin. Common cathode: HIGH lights a segment. Common anode: LOW does.',
   pins: SEGMENTS.map((id) => ({ id, label: id.toUpperCase(), fits: digitalPin })),
   variants: [

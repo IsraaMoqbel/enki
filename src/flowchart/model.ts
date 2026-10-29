@@ -1,4 +1,6 @@
+import type { PartConfig } from '../parts/types';
 import type { PinName } from '../sim/board';
+import { PART_CODE } from './partCode';
 
 // A flowchart is stored as a tree: Setup and Loop each hold a list of blocks, and If, Repeat and While blocks hold
 // lists of their own. Expressions (conditions, times, values) are kept as the text the user typed; see expression.ts.
@@ -45,7 +47,17 @@ export interface WhileBlock {
   body: Block[];
 }
 
-export type Block = WritePinBlock | DelayBlock | SetVariableBlock | IfBlock | RepeatBlock | WhileBlock;
+/** Makes a part do something, such as turn an LED on. See partCode.ts for each part's actions. */
+export interface PartActionBlock {
+  id: string;
+  type: 'partAction';
+  partId: string;
+  action: string;
+  /** What the user typed for each of the action's settings, by setting id. */
+  settings: Record<string, string>;
+}
+
+export type Block = WritePinBlock | DelayBlock | SetVariableBlock | IfBlock | RepeatBlock | WhileBlock | PartActionBlock;
 export type BlockType = Block['type'];
 
 export type VariableType = 'whole' | 'decimal' | 'boolean';
@@ -71,9 +83,16 @@ export type ListKey = string;
 
 export const EMPTY_FLOWCHART: Flowchart = { variables: [], setup: [], loop: [] };
 
-export function newBlock(type: BlockType, defaults: { pin: PinName; variable: string }): Block {
+/** A new block with starting values. A part action block needs `defaults.part`, and starts with its first action. */
+export function newBlock(type: BlockType, defaults: { pin: PinName; variable: string; part?: PartConfig }): Block {
   const id = crypto.randomUUID();
   switch (type) {
+    case 'partAction': {
+      const part = defaults.part!;
+      const action = PART_CODE[part.kind].actions[0];
+      const settings = Object.fromEntries(action.settings.map((setting) => [setting.id, setting.initial]));
+      return { id, type, partId: part.id, action: action.id, settings };
+    }
     case 'writePin':
       return { id, type, pin: defaults.pin, level: 'HIGH' };
     case 'delay':
@@ -159,7 +178,10 @@ export function isInside(chart: Flowchart, id: string, list: ListKey): boolean {
   return inner.some(([key]) => key === list);
 }
 
-/** Changes variable name `from` to `to` in Set variable blocks and in every expression. */
+/**
+ * Changes name `from` to `to` in Set variable blocks and in every expression. Renaming a part uses this too, for
+ * its readings (knob1.position).
+ */
 export function renameVariable(chart: Flowchart, from: string, to: string): Flowchart {
   const isName = /^[A-Za-z_]\w*$/;
   if (!isName.test(from) || !isName.test(to)) return chart;
@@ -177,6 +199,8 @@ export function renameVariable(chart: Flowchart, from: string, to: string): Flow
           return { ...block, condition: rename(block.condition) };
         case 'repeat':
           return { ...block, times: rename(block.times) };
+        case 'partAction':
+          return { ...block, settings: Object.fromEntries(Object.entries(block.settings).map(([id, text]) => [id, rename(text)])) };
         default:
           return block;
       }

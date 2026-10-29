@@ -10,6 +10,7 @@ const MIN_TRIGGER_SECONDS = 10e-6;
 export const ultrasonic: PartType = {
   kind: 'ultrasonic',
   name: 'Ultrasonic sensor (HC-SR04)',
+  baseName: 'sensor',
   wiring: 'TRIG and ECHO → pins. A 10 µs HIGH pulse on TRIG starts a reading; ECHO then stays HIGH for 58 µs per cm.',
   pins: [
     { id: 'trig', label: 'TRIG', fits: digitalPin },

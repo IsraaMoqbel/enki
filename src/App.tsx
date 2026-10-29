@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { BOARD_IDS, type BoardId, type Diagnostic } from '../shared/compileApi';
 import { unlockSound } from './audio/sound';
 import { BoardView } from './BoardView';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
-import { EXAMPLES, STARTER, type Example } from './examples/examples';
+import { EXAMPLES, type Example } from './examples/examples';
+import { generateArduino } from './flowchart/codegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
-import { EMPTY_FLOWCHART, type Flowchart } from './flowchart/model';
+import { EMPTY_FLOWCHART, renameVariable, type Flowchart } from './flowchart/model';
+import { problemCount, validateChart } from './flowchart/validate';
 import { PartCard } from './parts/PartCard';
 import { PART_TYPES, fitPartToBoard, newPart } from './parts/partTypes';
 import type { PartConfig, PartKind } from './parts/types';
@@ -21,13 +23,13 @@ const SERIAL_PINS = ['0', '1'];
 
 export function App() {
   const [boardId, setBoardId] = useState<BoardId>('uno');
-  const [example, setExample] = useState<Example>(STARTER);
+  const [example, setExample] = useState<Example>(EXAMPLES[0]);
   // Changing this reopens the editor with the example's sketch.
   const [editorKey, setEditorKey] = useState(0);
-  const [source, setSource] = useState(STARTER.sketch);
-  const [view, setView] = useState<'code' | 'flowchart'>('code');
-  const [flowchart, setFlowchart] = useState<Flowchart>(EMPTY_FLOWCHART);
-  const [parts, setParts] = useState<PartConfig[]>(STARTER.parts);
+  const [source, setSource] = useState(EXAMPLES[0].sketch);
+  const [view, setView] = useState<'code' | 'flowchart'>(EXAMPLES[0].flowchart ? 'flowchart' : 'code');
+  const [flowchart, setFlowchart] = useState<Flowchart>(EXAMPLES[0].flowchart ?? EMPTY_FLOWCHART);
+  const [parts, setParts] = useState<PartConfig[]>(EXAMPLES[0].parts);
   const [status, setStatus] = useState<Status>('idle');
   const [program, setProgram] = useState<Program | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
@@ -37,22 +39,32 @@ export function App() {
   const board = BOARDS[boardId];
   const pinUsers = countPinUsers(parts, board);
   const sharedPins = new Set([...pinUsers].filter(([, users]) => users > 1).map(([pin]) => pin));
+  const chartProblems = useMemo(() => validateChart(flowchart, board.pins, parts), [flowchart, board, parts]);
+  const generated = useMemo(() => generateArduino(flowchart, parts), [flowchart, parts]);
 
+  /** Compiles and runs what's in the open tab: the sketch, or the code made from the flowchart. */
   async function run() {
     unlockSound();
     setProgram(null);
-    setStatus('compiling');
     setProblem(null);
+    if (view === 'flowchart' && problemCount(chartProblems) > 0) {
+      const count = problemCount(chartProblems);
+      setStatus('failed');
+      setProblem(`Fix the ${count === 1 ? 'problem' : `${count} problems`} marked in red first.`);
+      return;
+    }
+    setStatus('compiling');
     try {
-      const result = await compileSketch(source, boardId);
+      const result = await compileSketch(view === 'flowchart' ? generated.code : source, boardId);
       setDiagnostics(result.diagnostics);
       if (result.ok) {
         setProgram({ board: boardId, hex: result.hex });
         setStatus('running');
       } else {
         setStatus('failed');
-        // Errors with a line show in the editor; anything else (like a linker error) shows as raw output.
-        if (!result.diagnostics.length) setProblem(result.output);
+        // Errors with a line show in the editor. Anything else (like a linker error, or an error in code made from
+        // a flowchart, which the flowchart's checks should have caught) shows as raw output.
+        if (!result.diagnostics.length || view === 'flowchart') setProblem(result.output);
       }
     } catch (error) {
       setDiagnostics([]);
@@ -76,18 +88,21 @@ export function App() {
   function openExample(id: string) {
     const next = EXAMPLES.find((e) => e.id === id);
     if (!next) return;
-    const edited = source !== example.sketch;
-    if (edited && !confirm('Replace your sketch and parts with this example?')) return;
+    const edited = source !== example.sketch || flowchart !== (example.flowchart ?? EMPTY_FLOWCHART);
+    if (edited && !confirm('Replace your sketch, flowchart and parts with this example?')) return;
     stop();
     setExample(next);
     setSource(next.sketch);
+    setFlowchart(next.flowchart ?? EMPTY_FLOWCHART);
+    setView(next.flowchart ? 'flowchart' : 'code');
     setParts(next.parts.map((part) => fitPartToBoard(part, board.pins)));
     setDiagnostics([]);
     setEditorKey((key) => key + 1);
   }
 
   function addPart(kind: PartKind) {
-    setParts([...parts, newPart(kind, board.pins, new Set([...SERIAL_PINS, ...pinUsers.keys()]))]);
+    const names = new Set(parts.map((part) => part.name));
+    setParts([...parts, newPart(kind, board.pins, new Set([...SERIAL_PINS, ...pinUsers.keys()]), names)]);
   }
 
   const errors = diagnostics.filter((d) => d.severity === 'error');
@@ -96,7 +111,7 @@ export function App() {
     <main>
       <header>
         <h1>Enki</h1>
-        <p>Write an Arduino sketch, connect parts, then click Run.</p>
+        <p>Build a flowchart or write an Arduino sketch, connect parts, then click Run.</p>
       </header>
 
       <div className="toolbar">
@@ -146,18 +161,23 @@ export function App() {
               </button>
             ))}
           </div>
+          <p className="tab-note">Run runs the {view === 'code' ? 'sketch below' : 'flowchart below'}.</p>
           {view === 'flowchart' ? (
-            <>
-              <p className="tab-note">Flowcharts can’t run yet: Run uses the sketch in the Code tab.</p>
-              <FlowchartEditor chart={flowchart} onChange={setFlowchart} pins={board.pins} />
-            </>
+            <FlowchartEditor
+              chart={flowchart}
+              onChange={setFlowchart}
+              pins={board.pins}
+              parts={parts}
+              problems={chartProblems}
+              code={generated.code}
+            />
           ) : (
             // Reopens with the current sketch after the Flowchart tab; editorKey changes when an example loads.
             <CodeEditor key={editorKey} initialValue={source} onChange={setSource} diagnostics={diagnostics} />
           )}
           {status === 'failed' && (
             <div className="problems" role="alert">
-              {errors.map((d) => (
+              {view === 'code' && errors.map((d) => (
                 <p key={`${d.line}:${d.column}:${d.message}`}>
                   <strong>Line {d.line}:</strong> {d.message}
                 </p>
@@ -180,8 +200,10 @@ export function App() {
                 board={board}
                 output={circuit.outputs.get(part.id)}
                 sharedPins={sharedPins}
+                nameProblem={chartProblems.parts.get(part.id)}
                 soundOn={soundOn}
                 onChange={(changed) => setParts(parts.map((p) => (p.id === part.id ? changed : p)))}
+                onRename={(from, to) => setFlowchart((chart) => renameVariable(chart, from, to))}
                 onInput={(value) => circuit.setInput(part.id, value)}
                 onRemove={() => setParts(parts.filter((p) => p.id !== part.id))}
               />
@@ -205,7 +227,7 @@ export function App() {
 const STATUS_TEXT: Record<Exclude<Status, 'running'>, string> = {
   idle: 'Stopped',
   compiling: 'Compiling on the server…',
-  failed: 'Did not compile',
+  failed: 'Couldn’t run',
 };
 
 /** How many parts use each board pin. An I2C part uses the board's SDA and SCL pins. */

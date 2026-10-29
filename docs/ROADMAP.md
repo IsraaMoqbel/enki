@@ -15,6 +15,8 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 7. **The code editor is CodeMirror 6, not Monaco.** It is a fraction of the size and bundles without a CDN, which matters on school laptops.
 8. **Expressions in blocks are typed, in C syntax** (`count < 10`), with `and`, `or` and `not` also accepted. They read the same in the generated code, and mistakes get plain-language messages on the block. Blocks for the parts' readings come in week 6.
 9. **Drag and drop is our own, on pointer events,** so it works with a mouse, a trackpad or a touchscreen. Every drop spot also has a + button, for adding blocks without dragging.
+10. **Parts have names, and flowcharts use them:** a block per part action ("led1: Turn on") and readings in expressions (`knob1.position`, `button1.pressed`, `sensor1.distance`). Each part's actions, readings and generated code live in one table (`src/flowchart/partCode.ts`), which the PIC code generator can mirror in week 14.
+11. **Generated code is plain Arduino a student could have written,** and the Code tab of each flowchart example starts with it. It's one-way: editing the code doesn't change the flowchart.
 
 ## Phase 1: AVR boards (weeks 1–4)
 
@@ -30,7 +32,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 | Week | Build | Done when |
 |---|---|---|
 | 5 | Flowchart editor: sequence, if, loop, delay, variables | You can drag together a traffic light ✅ |
-| 6 | Flowchart → Arduino C++ | Arduino version done |
+| 6 | Flowchart → Arduino C++ | Arduino version done ✅ |
 | 7 | Debugging: highlight the running block, pause, step, breakpoints, variable watch | You can step through a flowchart |
 | 8 | Bare chips: ATmega328P, ATtiny85 | A flowchart runs on a bare ATtiny85 |
 
@@ -72,8 +74,8 @@ Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
 - The LCD comes only with an I2C backpack. A parallel-wired LCD (the LiquidCrystal library, 6 pins) isn't offered yet.
 - I2C transfers finish instantly instead of taking bus time.
 - Sketches can only use libraries installed on the compile server: Servo, LiquidCrystal I2C, and those in the Arduino core (Wire, SPI, EEPROM). Users can't add their own yet.
-- Flowcharts can't run until week 6 turns them into code.
 - The flowchart editor has no undo yet, and dragging to the edge of the window doesn't scroll the page.
+- If code made from a flowchart doesn't compile (the flowchart's checks should prevent that), the compiler's message shows as raw output rather than on a block. Week 16 maps errors to blocks.
 
 ## Open risks
 

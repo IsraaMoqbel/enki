@@ -9,6 +9,7 @@ const PULSE_180_DEGREES = 2400e-6;
 export const servo: PartType = {
   kind: 'servo',
   name: 'Servo motor',
+  baseName: 'servo',
   wiring: 'Signal wire → pin. With the Servo library: servo.attach(pin), then servo.write(angle).',
   pins: [{ id: 'signal', label: 'Signal', fits: digitalPin }],
   connect(board, part) {

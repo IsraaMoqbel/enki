@@ -61,4 +61,9 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
+// Node closes idle connections after 5 s by default. A client or proxy that reuses a connection just as the server
+// closes it gets "socket closed" instead of a reply, so keep idle connections longer than clients do.
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
+
 server.listen(PORT, () => console.log(`Compile server listening on port ${PORT}`));

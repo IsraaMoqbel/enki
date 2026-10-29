@@ -23,9 +23,19 @@ export function wiringKey(part: PartConfig): string {
   return `${part.kind}:${pins}:${part.variant ?? ''}`;
 }
 
-/** A new part of `kind`, on pins that fit it, avoiding `used` pins while there are others. */
-export function newPart(kind: PartKind, boardPins: readonly PinInfo[], used: ReadonlySet<PinName>): PartConfig {
+/**
+ * A new part of `kind`, on pins that fit it, avoiding `used` pins while there are others, and named with the first
+ * number that makes its name unique among `names`.
+ */
+export function newPart(
+  kind: PartKind,
+  boardPins: readonly PinInfo[],
+  used: ReadonlySet<PinName>,
+  names: ReadonlySet<string>,
+): PartConfig {
   const type = PART_TYPES[kind];
+  let number = 1;
+  while (names.has(`${type.baseName}${number}`)) number++;
   const taken = new Set(used);
   const pins: Record<string, PinName> = {};
   for (const partPin of type.pins) {
@@ -37,6 +47,7 @@ export function newPart(kind: PartKind, boardPins: readonly PinInfo[], used: Rea
   return {
     id: crypto.randomUUID(),
     kind,
+    name: `${type.baseName}${number}`,
     pins,
     ...(type.value && { value: type.value.initial }),
     ...(type.variants && { variant: type.variants[0].id }),

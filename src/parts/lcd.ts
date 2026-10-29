@@ -51,6 +51,7 @@ function backpackFor(board: Board, partId: string): LcdBackpack {
 export const lcd: PartType = {
   kind: 'lcd',
   name: 'LCD 16×2 (I2C)',
+  baseName: 'lcd',
   wiring: 'I2C backpack on the board’s SDA and SCL pins. Use LiquidCrystal_I2C lcd(address, 16, 2).',
   pins: [],
   variants: [

@@ -43,7 +43,8 @@ function tokenize(text: string): Token[] {
     const rest = text.slice(i);
     const space = /^\s+/.exec(rest);
     const number = /^(\d+\.?\d*|\.\d+)/.exec(rest);
-    const name = /^[A-Za-z_]\w*/.exec(rest);
+    // A name may have one dot, for a part's reading such as knob1.position.
+    const name = /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?/.exec(rest);
     const operator = /^(==|!=|<=|>=|&&|\|\||[-+*/%<>!(),])/.exec(rest);
     if (space) {
       i += space[0].length;
@@ -107,6 +108,7 @@ export function parseExpression(text: string): ParseResult {
       if (token.kind === 'name') {
         if (token.text === 'true' || token.text === 'false') return { kind: 'boolean', value: token.text === 'true' };
         if (peek().text !== '(') return { kind: 'name', name: token.text };
+        if (token.text.includes('.')) throw new SyntaxError(`Readings don’t take ( ): write ${token.text}`);
         next();
         const args: Expression[] = [];
         if (peek().text !== ')') {

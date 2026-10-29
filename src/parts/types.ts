@@ -7,6 +7,8 @@ export type PartKind = 'led' | 'button' | 'potentiometer' | 'buzzer' | 'servo' |
 export interface PartConfig {
   id: string;
   kind: PartKind;
+  /** What flowcharts and generated code call the part, such as "led1". */
+  name: string;
   /** The board pin each of the part's pins connects to, by part pin id (see PartType.pins). */
   pins: Record<string, PinName>;
   /** The user's setting, for parts with one (see PartType.value). */
@@ -37,6 +39,8 @@ export interface PartPin {
 export interface PartType {
   kind: PartKind;
   name: string;
+  /** New parts are named this plus a number, such as "knob1". */
+  baseName: string;
   /** How the part is wired and used, in a line or two for the parts panel. */
   wiring: string;
   /** The part's own pins, each connected to a board pin. Empty for I2C parts, which use the board's I2C pins. */

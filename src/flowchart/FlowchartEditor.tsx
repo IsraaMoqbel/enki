@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import type { PartConfig } from '../parts/types';
 import type { PinInfo } from '../sim/board';
-import { BLOCK_INFO, BLOCK_TYPES, Sequence } from './blocks';
+import { BLOCK_INFO, BLOCK_TYPES, Sequence, partsWithActions } from './blocks';
 import { EditorContext, type EditorApi } from './editorContext';
 import './flowchart.css';
 import {
@@ -17,23 +18,30 @@ import {
   type ListKey,
   type Variable,
 } from './model';
+import { PART_CODE } from './partCode';
 import { useBlockDrag } from './useBlockDrag';
-import { validateChart, type ChartProblems } from './validate';
+import type { ChartProblems } from './validate';
 
 interface Props {
   chart: Flowchart;
   onChange: (chart: Flowchart) => void;
-  /** The selected board's pins, for Set pin blocks and for checking the chart. */
+  /** The selected board's pins, for Set pin blocks. */
   pins: readonly PinInfo[];
+  /** The project's parts, for part blocks and readings. */
+  parts: readonly PartConfig[];
+  /** What's wrong with the chart (see validateChart). */
+  problems: ChartProblems;
+  /** The Arduino code made from the chart, to show. */
+  code: string;
 }
 
-export function FlowchartEditor({ chart, onChange, pins }: Props) {
+export function FlowchartEditor({ chart, onChange, pins, parts, problems, code }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
-  const problems = useMemo(() => validateChart(chart, pins), [chart, pins]);
 
-  const insert = (list: ListKey, index: number, type: BlockType) => {
+  const insert = (list: ListKey, index: number, type: BlockType, partId?: string) => {
     const pin = pins.some((p) => p.name === '13') ? '13' : pins.find((p) => p.digital)!.name;
-    const block = newBlock(type, { pin, variable: chart.variables[0]?.name ?? '' });
+    const part = parts.find((p) => p.id === partId);
+    const block = newBlock(type, { pin, variable: chart.variables[0]?.name ?? '', part });
     onChange(insertBlock(chart, list, index, block));
     setSelected(block.id);
   };
@@ -41,21 +49,42 @@ export function FlowchartEditor({ chart, onChange, pins }: Props) {
   const { drag, start } = useBlockDrag(
     (payload, list) => payload.kind === 'new' || !isInside(chart, payload.id, list),
     (payload, list, index) => {
-      if (payload.kind === 'new') insert(list, index, payload.type);
+      if (payload.kind === 'new') insert(list, index, payload.type, payload.partId);
       else onChange(moveBlock(chart, payload.id, list, index));
     },
   );
 
   /** A palette click adds the block after the selected one, or at the end of Loop. */
-  const addFromPalette = (type: BlockType) => {
+  const addFromPalette = (type: BlockType, partId?: string) => {
     const after = selected ? findBlock(chart, selected) : undefined;
-    if (after) insert(after.list, after.index + 1, type);
-    else insert('loop', chart.loop.length, type);
+    if (after) insert(after.list, after.index + 1, type, partId);
+    else insert('loop', chart.loop.length, type, partId);
   };
+
+  const paletteItem = (key: string, label: string, type: BlockType, hint: string, partId?: string) => (
+    <button
+      key={key}
+      className={`fc-palette-item ${BLOCK_INFO[type].category}`}
+      title={hint}
+      onPointerDown={(event: ReactPointerEvent) => start(event, { kind: 'new', type, partId }, label)}
+      onClick={(event) => {
+        event.stopPropagation();
+        addFromPalette(type, partId);
+      }}
+    >
+      {label}
+    </button>
+  );
+
+  const actionParts = partsWithActions(parts);
+  const readings = parts.flatMap((part) =>
+    PART_CODE[part.kind].readings.map((reading) => ({ name: `${part.name}.${reading.id}`, description: reading.description })),
+  );
 
   const api: EditorApi = {
     chart,
     pins,
+    parts,
     problems,
     selected,
     drag,
@@ -84,21 +113,26 @@ export function FlowchartEditor({ chart, onChange, pins }: Props) {
       >
         <div className="fc-toolbox">
           <div className="fc-palette" role="toolbar" aria-label="Blocks">
-            {BLOCK_TYPES.map((type) => (
-              <button
-                key={type}
-                className={`fc-palette-item ${BLOCK_INFO[type].category}`}
-                title={BLOCK_INFO[type].hint}
-                onPointerDown={(event) => start(event, { kind: 'new', type }, BLOCK_INFO[type].name)}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  addFromPalette(type);
-                }}
-              >
-                {BLOCK_INFO[type].name}
-              </button>
-            ))}
+            {BLOCK_TYPES.map((type) => paletteItem(type, BLOCK_INFO[type].name, type, BLOCK_INFO[type].hint))}
           </div>
+          <div className="fc-palette" role="toolbar" aria-label="Part blocks">
+            <span className="fc-palette-label">Parts</span>
+            {actionParts.map((part) =>
+              paletteItem(part.id, part.name, 'partAction', `Make ${part.name} do something`, part.id),
+            )}
+            {actionParts.length === 0 && <span className="fc-tip">Add an LED, buzzer, servo, display or LCD to get its blocks.</span>}
+          </div>
+          {readings.length > 0 && (
+            <p className="fc-tip">
+              Readings to use in conditions and values:{' '}
+              {readings.map((reading, i) => (
+                <span key={reading.name}>
+                  {i > 0 && ', '}
+                  <code>{reading.name}</code> ({reading.description})
+                </span>
+              ))}
+            </p>
+          )}
           <p className="fc-tip">Drag a block into the flowchart, or click one to add it after the selected block.</p>
           <VariablesPanel chart={chart} onChange={onChange} problems={problems} />
         </div>
@@ -107,6 +141,11 @@ export function FlowchartEditor({ chart, onChange, pins }: Props) {
           <Lane title="Setup" note="Runs once when the board starts" list="setup" chart={chart} start="Start" end="Then Loop" />
           <Lane title="Loop" note="Runs again and again" list="loop" chart={chart} start="Loop" end="↻ Back to the top of Loop" />
         </div>
+
+        <details className="fc-code" onClick={(event) => event.stopPropagation()}>
+          <summary>Arduino code made from this flowchart</summary>
+          <pre>{code}</pre>
+        </details>
 
         {drag && draggedType && (
           <div className={`fc-ghost ${BLOCK_INFO[draggedType].category}`} style={{ left: drag.x, top: drag.y }}>

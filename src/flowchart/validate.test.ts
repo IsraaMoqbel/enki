@@ -1,7 +1,19 @@
 import { expect, test } from 'vitest';
+import type { PartConfig } from '../parts/types';
 import { BOARDS } from '../sim/boards';
 import type { Block, Flowchart } from './model';
 import { validateChart } from './validate';
+
+const PARTS: PartConfig[] = [
+  { id: 'p1', kind: 'led', name: 'red', pins: { pin: '2' } },
+  { id: 'p2', kind: 'button', name: 'button1', pins: { pin: '3' } },
+  { id: 'p3', kind: 'lcd', name: 'lcd1', pins: {} },
+  { id: 'p4', kind: 'led', name: 'dimmer', pins: { pin: '9' } },
+];
+
+function partProblems(blocks: Block[], parts = PARTS) {
+  return [...validateChart({ variables: [], setup: [], loop: blocks }, pins, parts).blocks.values()];
+}
 
 const pins = BOARDS.uno.pins;
 
@@ -58,6 +70,61 @@ test('explains each kind of block problem', () => {
   ]);
 });
 
+test('part blocks and readings: correct uses pass', () => {
+  expect(
+    partProblems([
+      { id: '1', type: 'partAction', partId: 'p1', action: 'on', settings: {} },
+      { id: '2', type: 'partAction', partId: 'p4', action: 'brightness', settings: { level: 'map(1, 0, 10, 0, 255)' } },
+      { id: '3', type: 'partAction', partId: 'p3', action: 'print', settings: { text: '"Pressed!"', column: '0', row: '1' } },
+      { id: '4', type: 'partAction', partId: 'p3', action: 'print', settings: { text: 'millis() / 1000', column: '', row: '' } },
+      { id: '5', type: 'while', condition: 'button1.pressed', body: [] },
+    ]),
+  ).toEqual([]);
+});
+
+test('part blocks and readings: explains each problem', () => {
+  expect(
+    partProblems([
+      { id: '1', type: 'partAction', partId: 'gone', action: 'on', settings: {} },
+      { id: '2', type: 'partAction', partId: 'p1', action: 'brightness', settings: { level: '100' } },
+      { id: '3', type: 'partAction', partId: 'p3', action: 'print', settings: { text: '"Hi', column: '0', row: '0' } },
+      { id: '4', type: 'partAction', partId: 'p3', action: 'print', settings: { text: '"Hi"', column: '3', row: '' } },
+      { id: '5', type: 'partAction', partId: 'p3', action: 'print', settings: { text: 'temperature', column: '', row: '' } },
+      { id: '6', type: 'if', condition: 'button1.value', then: [], else: [] },
+      { id: '7', type: 'if', condition: 'button1', then: [], else: [] },
+      { id: '8', type: 'if', condition: 'knob1.position > 3', then: [], else: [] },
+      { id: '9', type: 'if', condition: 'red.pressed', then: [], else: [] },
+      { id: '10', type: 'if', condition: 'button1.pressed()', then: [], else: [] },
+    ]),
+  ).toEqual([
+    'This part isn’t in the project any more',
+    'Brightness needs the LED on a ~ pin; red is on 2',
+    'Text goes between two " marks, with no " inside',
+    'Fill in column and row, or leave all empty',
+    'Text or value: There’s no variable called “temperature”',
+    'button1 has no reading called “value”; it has pressed',
+    'Use one of button1’s readings, such as button1.pressed',
+    'There’s no part called “knob1”',
+    'red has no readings',
+    'Readings don’t take ( ): write button1.pressed',
+  ]);
+});
+
+test('checks part names', () => {
+  const parts: PartConfig[] = [
+    { id: 'a', kind: 'led', name: 'led1', pins: { pin: '2' } },
+    { id: 'b', kind: 'led', name: 'led1', pins: { pin: '3' } },
+    { id: 'c', kind: 'led', name: 'count', pins: { pin: '4' } },
+    { id: 'd', kind: 'servo', name: 'Servo', pins: { signal: '5' } },
+  ];
+  const chart: Flowchart = { variables: [{ name: 'count', type: 'whole', initial: '0' }], setup: [], loop: [] };
+  expect([...validateChart(chart, pins, parts).parts]).toEqual([
+    ['b', 'Another part is already called “led1”'],
+    ['c', 'A variable is already called “count”'],
+    ['d', '“Servo” already means something in Arduino code; pick another name'],
+  ]);
+});
+
 test('checks variable names and start values', () => {
   expect(
     problemsOf(
@@ -73,7 +140,7 @@ test('checks variable names and start values', () => {
       ],
     ).variables,
   ).toEqual([
-    'Give the variable a name',
+    'Give it a name',
     'Names use letters, digits and _, and can’t start with a digit',
     '“delay” already means something in Arduino code; pick another name',
     'Another variable is already called “speed”',
