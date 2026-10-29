@@ -4,15 +4,18 @@ import { Uno } from './uno';
 // After the tab was hidden, catch up at most this much chip time in one frame so the page doesn't freeze.
 const MAX_FRAME_SECONDS = 0.05;
 
-/** Runs `hex` on a simulated Uno in real time while `running` is true. Each start begins from reset. */
-export function useUno(hex: string) {
-  const [running, setRunning] = useState(false);
+export interface Program {
+  hex: string;
+}
+
+/** Runs `program` on a simulated Uno in real time, from reset each time a new program object is passed. Null stops it. */
+export function useUno(program: Program | null) {
   const [led13, setLed13] = useState(false);
   const [simSeconds, setSimSeconds] = useState(0);
 
   useEffect(() => {
-    if (!running) return;
-    const uno = new Uno(hex);
+    if (!program) return;
+    const uno = new Uno(program.hex);
     let last = performance.now();
     let frame = requestAnimationFrame(function step(now) {
       uno.run(Math.min((now - last) / 1000, MAX_FRAME_SECONDS));
@@ -25,13 +28,7 @@ export function useUno(hex: string) {
       cancelAnimationFrame(frame);
       setLed13(false);
     };
-  }, [hex, running]);
+  }, [program]);
 
-  return {
-    running,
-    led13,
-    simSeconds,
-    start: () => setRunning(true),
-    stop: () => setRunning(false),
-  };
+  return { led13, simSeconds };
 }

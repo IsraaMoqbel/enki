@@ -12,13 +12,14 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 4. **One flowchart, two code generators:** Arduino C++ for AVR, XC8 C for PIC, with a thin layer so the blocks look the same on both.
 5. **No wire drawing in v1.** Parts get their pins from a dropdown.
 6. **Each part is written once** against a shared pin interface, so it works on every chip.
+7. **The code editor is CodeMirror 6, not Monaco.** It is a fraction of the size and bundles without a CDN, which matters on school laptops.
 
 ## Phase 1: AVR boards (weeks 1–4)
 
 | Week | Build | Done when |
 |---|---|---|
 | 1 | Vite + TypeScript app with avr8js | A simulated LED blinks on the Uno ✅ |
-| 2 | Compile server (arduino-cli in Docker), code editor | Type C++, click Run, and it runs |
+| 2 | Compile server (arduino-cli in Docker), code editor (CodeMirror) | Type C++, click Run, and it runs ✅ |
 | 3 | Shared pin interface; LED, button, potentiometer, buzzer; Nano and Mega | One sketch runs on all 3 boards |
 | 4 | Servo, ultrasonic sensor, 7-segment display, 16×2 LCD | A distance reading shows on the LCD |
 
@@ -63,3 +64,4 @@ Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
 ## Open risks
 
 - XC8 is free, but its license may not allow hosting it on a server for other people. Check before week 13.
+- The compile server runs gcc on code from users. An `#include` of an absolute path can print another file's contents in an error, so the server's container must never hold secrets. Before it is public, it also needs rate limiting and a read-only file system.

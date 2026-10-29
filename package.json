@@ -5,18 +5,24 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
-    "typecheck": "tsc",
+    "server": "docker compose up --build compiler",
+    "build": "npm run typecheck && vite build",
+    "typecheck": "tsc && tsc -p tsconfig.node.json",
     "test": "vitest run",
     "firmware": "sh scripts/build-firmware.sh"
   },
   "dependencies": {
+    "@codemirror/lang-cpp": "6.0.3",
+    "@codemirror/lint": "6.9.7",
+    "@codemirror/theme-one-dark": "6.1.3",
     "@wokwi/elements": "1.9.2",
     "avr8js": "0.21.1",
+    "codemirror": "6.0.2",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@types/node": "24.19.2",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.1.2",

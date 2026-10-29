@@ -1,0 +1,60 @@
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BoardId, CompileResponse, Diagnostic } from '../shared/compileApi.ts';
+
+const FQBN: Record<BoardId, string> = {
+  uno: 'arduino:avr:uno',
+};
+
+const ARDUINO_CLI = process.env.ARDUINO_CLI ?? 'arduino-cli';
+const TIMEOUT_MS = 60_000;
+
+export function isBoardId(value: unknown): value is BoardId {
+  return typeof value === 'string' && Object.hasOwn(FQBN, value);
+}
+
+/** Compiles an Arduino sketch with arduino-cli. Compile errors are a normal result; it throws only if the compiler can't run. */
+export async function compileSketch(source: string, board: BoardId): Promise<CompileResponse> {
+  const workDir = await mkdtemp(join(tmpdir(), 'enki-'));
+  // arduino-cli requires the .ino file to be named after its folder.
+  const sketchDir = join(workDir, 'sketch');
+  const outDir = join(workDir, 'out');
+  try {
+    await mkdir(sketchDir);
+    await writeFile(join(sketchDir, 'sketch.ino'), source);
+    const result = await run(ARDUINO_CLI, ['compile', '--fqbn', FQBN[board], '--output-dir', outDir, sketchDir]);
+    const output = result.output.replaceAll(`${workDir}/`, '');
+    const diagnostics = parseDiagnostics(output);
+    if (result.failed) return { ok: false, diagnostics, output };
+    return { ok: true, hex: await readFile(join(outDir, 'sketch.ino.hex'), 'utf8'), diagnostics };
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+}
+
+const DIAGNOSTIC = /^sketch\/sketch\.ino:(\d+):(\d+): (?:fatal )?(error|warning): (.+)$/gm;
+
+/** Extracts gcc messages about the sketch. Paths in `output` must already be relative to the work folder. */
+export function parseDiagnostics(output: string): Diagnostic[] {
+  const seen = new Set<string>();
+  const diagnostics: Diagnostic[] = [];
+  for (const [text, line, column, severity, message] of output.matchAll(DIAGNOSTIC)) {
+    // arduino-cli preprocesses the sketch before compiling it, so some errors are reported twice.
+    if (seen.has(text)) continue;
+    seen.add(text);
+    diagnostics.push({ line: Number(line), column: Number(column), severity: severity as Diagnostic['severity'], message });
+  }
+  return diagnostics;
+}
+
+function run(command: string, args: string[]): Promise<{ failed: boolean; output: string }> {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { timeout: TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+      // A missing compiler or a timeout is a server problem, not a mistake in the sketch.
+      if (error && (error.code === 'ENOENT' || error.killed)) return reject(error);
+      resolve({ failed: error !== null, output: stdout + stderr });
+    });
+  });
+}

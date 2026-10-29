@@ -1,9 +1,13 @@
 :root {
   --bg: #f6f7f9;
+  --surface: #ffffff;
+  --border: #d9dde3;
   --text: #1c1f24;
   --muted: #5b6270;
   --accent: #1f6feb;
   --accent-text: #ffffff;
+  --error-bg: #fdecea;
+  --error-text: #8a1c12;
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -12,8 +16,12 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #15181d;
+    --surface: #282c34;
+    --border: #3a3f4a;
     --text: #e6e8eb;
     --muted: #9aa1ad;
+    --error-bg: #3b1d1b;
+    --error-text: #ffb4ab;
   }
 }
 
@@ -23,7 +31,7 @@ body {
 }
 
 main {
-  max-width: 960px;
+  max-width: 1200px;
   margin: 0 auto;
   padding: 24px 16px;
 }
@@ -35,6 +43,56 @@ header h1 {
 header p {
   margin: 4px 0 24px;
   color: var(--muted);
+}
+
+.workspace {
+  display: grid;
+  gap: 24px;
+}
+
+@media (min-width: 900px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+  }
+}
+
+.code {
+  min-width: 0;
+}
+
+.code-editor {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.code-editor .cm-editor {
+  height: 420px;
+}
+
+.code-editor .cm-scroller {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 14px;
+}
+
+.problems {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--error-bg);
+  color: var(--error-text);
+}
+
+.problems p {
+  margin: 0 0 4px;
+}
+
+.problems pre {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 13px;
 }
 
 .bench {
@@ -52,7 +110,7 @@ header p {
 }
 
 .controls button {
-  min-width: 88px;
+  min-width: 120px;
   padding: 8px 16px;
   border: 0;
   border-radius: 6px;
@@ -60,6 +118,11 @@ header p {
   color: var(--accent-text);
   font: inherit;
   cursor: pointer;
+}
+
+.controls button:disabled {
+  opacity: 0.6;
+  cursor: progress;
 }
 
 .controls span {

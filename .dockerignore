@@ -1,0 +1,5 @@
+# The compile server image needs only its own code and the shared API types.
+*
+!server
+!shared
+server/*.test.ts
