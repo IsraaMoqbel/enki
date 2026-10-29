@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { PIC16F877A } from './chips';
 import { PicCpu } from './picCpu';
-import { loadPicHex } from './picHex';
+import { ERASED, loadPicHex, writePicHex } from './picHex';
 
 /** One Intel HEX record with its checksum. */
 function record(type: number, address: number, bytes: number[]): string {
@@ -59,5 +59,17 @@ describe('loadPicHex', () => {
 
   test('the CPU needs as many words as the chip has', () => {
     expect(() => new PicCpu(PIC16F877A, { words: new Uint16Array(0x1000), config: 0x3fff })).toThrow(RangeError);
+  });
+});
+
+describe('writePicHex', () => {
+  test('writes what loadPicHex reads back, leaving out erased words', () => {
+    const words = new Uint16Array(PIC16F877A.programWords).fill(ERASED);
+    words.set([0x3005, 0x2801], 0);
+    words[0x1fff] = 0x0008;
+    const hex = writePicHex(words, 0x3f3a);
+    expect(loadPicHex(hex, PIC16F877A)).toEqual({ words, config: 0x3f3a });
+    // An extended address, a record for 0x0000–0x0007 and one for 0x1FF8–0x1FFF, the config word, end of file.
+    expect(hex.trim().split('\n')).toHaveLength(5);
   });
 });

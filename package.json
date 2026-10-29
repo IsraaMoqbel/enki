@@ -9,7 +9,8 @@
     "build": "npm run typecheck && vite build",
     "typecheck": "tsc && tsc -p tsconfig.node.json",
     "test": "vitest run",
-    "firmware": "sh scripts/build-firmware.sh"
+    "firmware": "sh scripts/build-firmware.sh",
+    "pic-comparison": "node scripts/pic-comparison.ts"
   },
   "dependencies": {
     "@codemirror/lang-cpp": "6.0.3",

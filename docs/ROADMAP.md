@@ -8,7 +8,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 
 1. **Programs are stored as a tree and drawn as a flowchart.** Free-form arrow graphs can't be turned into clean code; a tree turns into C++ and C easily.
 2. **Real firmware runs on simulated chips.** User programs are compiled on a server (arduino-cli for AVR, XC8 for PIC) and the resulting HEX runs in the browser.
-3. **AVR simulation uses avr8js. PIC simulation is written here in TypeScript.** gpsim is GPL, so it is not used. The PIC simulator is checked against the free simulator in Microchip's MPLAB X by running the same programs in both.
+3. **AVR simulation uses avr8js. PIC simulation is written here in TypeScript.** gpsim is GPL, so it is not used. The PIC simulator is checked against the free simulator in Microchip's MPLAB X by running the same programs in both (`npm run pic-comparison`). Where MPLAB X and the datasheet disagree, Enki follows the datasheet: MPLAB X drops a ninth return address instead of overwriting the first.
 4. **One flowchart, two code generators:** Arduino C++ for AVR, XC8 C for PIC, with a thin layer so the blocks look the same on both.
 5. **No wire drawing in v1.** Parts get their pins from a dropdown.
 6. **Each part is written once** against a shared pin interface, so it works on every chip.
@@ -43,7 +43,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 | Week | Build | Done when |
 |---|---|---|
 | 9 | PIC16F877A core: 35 instructions, memory banks, stack | Hand-written test programs pass ✅ |
-| 10 | Automatic comparison with MPLAB X's simulator | 100 test programs match |
+| 10 | Automatic comparison with MPLAB X's simulator | 100 test programs match ✅ |
 | 11 | Pins, timers, interrupts, clock/config settings | An LED blinks on time from a timer interrupt |
 | 12 | ADC, PWM, serial port, I2C | A potentiometer reading shows over serial |
 | 13 | XC8 compile server, connected to the shared pin interface | The Phase 1 parts work on the PIC |

@@ -14,6 +14,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 
 - `src/sim/board.ts` — the `Board` interface every chip implements; parts only ever talk to this.
 - `src/sim/avr/` — AVR boards on avr8js: `chips.ts` (ATmega328P, ATmega2560 configs), `avrBoard.ts`.
+- `src/sim/pic/` — the PIC simulator: `picCpu.ts` (the PIC16 CPU), `chips.ts` (the PIC16F877A's register map), `picHex.ts` (reading and writing HEX files), `testAssembler.ts` (a small assembler for tests), and `comparison/` (programs checked against MPLAB X's simulator, whose results are in `firmware/pic-comparison/mplab.json`).
 - `src/sim/boards.ts` — the boards users pick (Uno, Nano, Mega, bare ATmega328P, bare ATtiny85) with their pin tables, and `samePin` for moving pins between boards by Arduino number.
 - `src/ChipView.tsx` — draws a bare chip as a DIP package with each pin's level; `BoardView.tsx` picks it or a Wokwi board.
 - `src/sim/circuit.ts` — a board plus connected parts; `useCircuit.ts` runs one in real time for React.
@@ -33,6 +34,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - `npm test` — tests. `server/server.test.ts` (real sketches compiled and run on every board) runs only while the compile server is up; it is skipped otherwise.
 - `npm run typecheck` — checks the app (`tsconfig.json`) and the server (`tsconfig.node.json`)
 - `npm run build`, `npm run firmware`
+- `npm run pic-comparison` — runs the PIC comparison programs in MPLAB X's simulator (needs MPLAB X installed) and records how each ends in `firmware/pic-comparison/mplab.json`. Run it after changing a comparison program; the tests then check Enki against that file.
 
 ## Adding things
 
