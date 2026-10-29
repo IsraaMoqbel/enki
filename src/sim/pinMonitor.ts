@@ -14,6 +14,7 @@ export class PinMonitor {
   private changedAt: number;
   private windowStart: number;
   private activeSeconds = 0;
+  private changesInWindow = 0;
   private lastStart = Number.NaN;
   private period = 0;
   private lastPulse = 0;
@@ -25,14 +26,20 @@ export class PinMonitor {
     this.stop = board.watch(pin, (level) => this.onChange(level === active));
   }
 
-  /** Share of chip time the pin was active since the last call (or since monitoring began). */
+  /**
+   * Share of chip time the pin was active since the last call (or since monitoring began). A pin that switched back
+   * and forth (PWM) gives its average; a pin that switched at most once gives where it is now, so an LED just turned
+   * off shows as off rather than as mostly on.
+   */
   dutyCycle(): number {
     const now = this.board.timeSeconds;
     const elapsed = now - this.windowStart;
     const activeSeconds = this.activeSeconds + (this.active ? now - this.changedAt : 0);
+    const switching = this.changesInWindow >= 2;
     this.windowStart = this.changedAt = now;
     this.activeSeconds = 0;
-    if (elapsed <= 0) return this.active ? 1 : 0;
+    this.changesInWindow = 0;
+    if (elapsed <= 0 || !switching) return this.active ? 1 : 0;
     return activeSeconds / elapsed;
   }
 
@@ -55,6 +62,7 @@ export class PinMonitor {
   private onChange(active: boolean) {
     if (active === this.active) return;
     const now = this.board.timeSeconds;
+    this.changesInWindow++;
     if (this.active) this.activeSeconds += now - this.changedAt;
     if (active) {
       this.period = Number.isNaN(this.lastStart) ? 0 : now - this.lastStart;

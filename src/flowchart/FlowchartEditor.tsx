@@ -1,6 +1,7 @@
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { PartConfig } from '../parts/types';
 import type { PinInfo } from '../sim/board';
+import type { VariableValue } from '../sim/flowchartDebugger';
 import { BLOCK_INFO, BLOCK_TYPES, Sequence, partsWithActions } from './blocks';
 import { EditorContext, type EditorApi } from './editorContext';
 import './flowchart.css';
@@ -33,9 +34,14 @@ interface Props {
   problems: ChartProblems;
   /** The Arduino code made from the chart, to show. */
   code: string;
+  /** While the flowchart runs: the running block, whether it's paused there, and the variables' values. */
+  running: { block: string | null; paused: boolean; variables: Record<string, VariableValue> } | null;
+  breakpoints: ReadonlySet<string>;
+  onToggleBreakpoint: (id: string) => void;
 }
 
-export function FlowchartEditor({ chart, onChange, pins, parts, problems, code }: Props) {
+export function FlowchartEditor(props: Props) {
+  const { chart, onChange, pins, parts, problems, code, running, breakpoints, onToggleBreakpoint } = props;
   const [selected, setSelected] = useState<string | null>(null);
 
   const insert = (list: ListKey, index: number, type: BlockType, partId?: string) => {
@@ -88,6 +94,9 @@ export function FlowchartEditor({ chart, onChange, pins, parts, problems, code }
     problems,
     selected,
     drag,
+    running: running && { block: running.block, paused: running.paused },
+    breakpoints,
+    toggleBreakpoint: onToggleBreakpoint,
     select: setSelected,
     update: (id, change) => onChange(updateBlock(chart, id, change)),
     remove: (id) => {
@@ -133,8 +142,11 @@ export function FlowchartEditor({ chart, onChange, pins, parts, problems, code }
               ))}
             </p>
           )}
-          <p className="fc-tip">Drag a block into the flowchart, or click one to add it after the selected block.</p>
-          <VariablesPanel chart={chart} onChange={onChange} problems={problems} />
+          <p className="fc-tip">
+            Drag a block into the flowchart, or click one to add it after the selected block. Click the circle to the
+            left of a block to pause there when it runs.
+          </p>
+          <VariablesPanel chart={chart} onChange={onChange} problems={problems} values={running?.variables} />
         </div>
 
         <div className="fc-lanes">
@@ -173,13 +185,27 @@ function Lane(props: { title: string; note: string; list: 'setup' | 'loop'; char
   );
 }
 
+function formatValue(value: VariableValue): string {
+  if (value === undefined) return '–';
+  if (typeof value === 'boolean') return String(value);
+  // Floats print with float noise (0.1 shows as 0.10000000149); 6 significant digits is what they hold.
+  return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(6)));
+}
+
 const VARIABLE_TYPES: Record<Variable['type'], string> = {
   whole: 'Whole number',
   decimal: 'Decimal number',
   boolean: 'True or false',
 };
 
-function VariablesPanel({ chart, onChange, problems }: { chart: Flowchart; onChange: (chart: Flowchart) => void; problems: ChartProblems }) {
+function VariablesPanel(props: {
+  chart: Flowchart;
+  onChange: (chart: Flowchart) => void;
+  problems: ChartProblems;
+  /** Each variable's value while the flowchart runs. */
+  values: Record<string, VariableValue> | undefined;
+}) {
+  const { chart, onChange, problems, values } = props;
   // The name a variable had when its name field got focus. Blocks follow the rename when the field loses focus,
   // so they aren't renamed to every half-typed name on the way.
   const renamingFrom = useRef<string | null>(null);
@@ -239,6 +265,11 @@ function VariablesPanel({ chart, onChange, problems }: { chart: Flowchart; onCha
               onChange={(event) => change(index, { initial: event.target.value })}
             />
           </label>
+          {values && (
+            <span className="fc-now" aria-label={`${variable.name} is now`}>
+              now {formatValue(values[variable.name])}
+            </span>
+          )}
           <button
             className="fc-remove-variable"
             aria-label={`Remove variable ${variable.name}`}

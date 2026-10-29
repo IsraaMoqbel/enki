@@ -1,5 +1,15 @@
 import { expect, test } from 'vitest';
-import { parseDiagnostics } from './compile.ts';
+import { parseDiagnostics, parseSymbols } from './compile.ts';
+
+test('parseSymbols reads data variables and skips code and markers', () => {
+  const output = [
+    '00800109 00000004 b count',
+    '00800104 00000004 d speed',
+    '00800108 D _edata',
+    '000000d4 0000001c T loop',
+  ].join('\n');
+  expect(parseSymbols(output)).toEqual({ count: { address: 0x109, size: 4 }, speed: { address: 0x104, size: 4 } });
+});
 
 test('parseDiagnostics reads sketch errors and drops duplicates and other files', () => {
   const output = [

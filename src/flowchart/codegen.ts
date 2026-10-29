@@ -7,7 +7,15 @@ export interface GeneratedCode {
   code: string;
   /** The line (from 1) where each block's code starts, by block id. */
   lines: Map<string, number>;
+  /** In debug mode, the block id for each number the program reports (see DEBUG_REPORT). */
+  blockIds: string[];
 }
+
+// In debug mode the program reports each block before it runs, so the simulator can highlight it and pause there.
+// The number goes in the general-purpose I/O registers, which the Arduino core doesn't use (see avrBoard.ts).
+// Variables are volatile so that every change is in memory, where the debugger reads them.
+const DEBUG_REPORT = `// Enki's debugger: reports which block runs next. Not part of your program.
+#define enkiAt(block) (GPIOR1 = (block) & 0xFF, GPIOR2 = (block) >> 8, GPIOR0 = 1)`;
 
 const C_TYPES: Record<Variable['type'], string> = { whole: 'long', decimal: 'float', boolean: 'bool' };
 
@@ -34,9 +42,9 @@ const COUNTER_NAMES = ['i', 'j', 'k', 'm', 'n'];
 
 /**
  * Turns a flowchart into an Arduino sketch. Expects a chart without problems (see validateChart); anything it can't
- * read is written out as typed, so the compiler reports it.
+ * read is written out as typed, so the compiler reports it. `debug` adds block reports for the debugger.
  */
-export function generateArduino(chart: Flowchart, parts: readonly PartConfig[]): GeneratedCode {
+export function generateArduino(chart: Flowchart, parts: readonly PartConfig[], { debug = false } = {}): GeneratedCode {
   const partsById = new Map(parts.map((part) => [part.id, part]));
   const partsByName = new Map(parts.map((part) => [part.name, part]));
   const variableNames = new Set(chart.variables.map((variable) => variable.name));
@@ -94,12 +102,17 @@ export function generateArduino(chart: Flowchart, parts: readonly PartConfig[]):
 
   const out: string[] = [];
   const lines = new Map<string, number>();
+  const blockIds: string[] = [];
   const write = (depth: number, line: string) => out.push(line ? '  '.repeat(depth) + line : '');
 
   const writeBlocks = (blocks: Block[], depth: number, repeatDepth: number) => {
     for (const block of blocks) {
+      // Loops report inside their condition, so the debugger sees every check, not just the first.
+      const report = debug ? `enkiAt(${blockIds.push(block.id) - 1})` : '';
+      const isLoop = block.type === 'repeat' || block.type === 'while';
+      if (report && !isLoop) write(depth, `${report};`);
       lines.set(block.id, out.length + 1);
-      writeBlock(block, depth, repeatDepth);
+      writeBlock(block, depth, repeatDepth, report ? `${report}, ` : '');
     }
   };
   const writeBody = (header: string, blocks: Block[], depth: number, repeatDepth: number) => {
@@ -107,7 +120,7 @@ export function generateArduino(chart: Flowchart, parts: readonly PartConfig[]):
     writeBlocks(blocks, depth + 1, repeatDepth);
     write(depth, '}');
   };
-  const writeBlock = (block: Block, depth: number, repeatDepth: number) => {
+  const writeBlock = (block: Block, depth: number, repeatDepth: number, loopReport: string) => {
     switch (block.type) {
       case 'writePin':
         return write(depth, `digitalWrite(${block.pin}, ${block.level});`);
@@ -125,11 +138,11 @@ export function generateArduino(chart: Flowchart, parts: readonly PartConfig[]):
         return write(depth, '}');
       case 'repeat': {
         const counter = counters[repeatDepth] ?? `count${repeatDepth + 1}`;
-        const header = `for (long ${counter} = 0; ${counter} < ${expression(block.times)}; ${counter}++)`;
+        const header = `for (long ${counter} = 0; ${loopReport}${counter} < ${expression(block.times)}; ${counter}++)`;
         return writeBody(header, block.body, depth, repeatDepth + 1);
       }
       case 'while':
-        return writeBody(`while (${expression(block.condition)})`, block.body, depth, repeatDepth);
+        return writeBody(`while (${loopReport}${expression(block.condition)})`, block.body, depth, repeatDepth);
       case 'partAction': {
         const part = partsById.get(block.partId);
         const action = part && PART_CODE[part.kind].actions.find((a) => a.id === block.action);
@@ -153,6 +166,10 @@ export function generateArduino(chart: Flowchart, parts: readonly PartConfig[]):
     write(0, '');
     for (const include of includes) write(0, `#include ${include}`);
   }
+  if (debug) {
+    write(0, '');
+    for (const line of DEBUG_REPORT.split('\n')) write(0, line);
+  }
 
   const globals = used.flatMap((part) => PART_CODE[part.kind].globals?.(part) ?? []);
   if (globals.length) {
@@ -161,7 +178,9 @@ export function generateArduino(chart: Flowchart, parts: readonly PartConfig[]):
   }
   if (chart.variables.length) {
     write(0, '');
-    for (const variable of chart.variables) write(0, `${C_TYPES[variable.type]} ${variable.name} = ${variable.initial.trim()};`);
+    for (const variable of chart.variables) {
+      write(0, `${debug ? 'volatile ' : ''}${C_TYPES[variable.type]} ${variable.name} = ${variable.initial.trim()};`);
+    }
   }
 
   const helpers = new Map(used.flatMap((part) => Object.entries(PART_CODE[part.kind].helpers ?? {})));
@@ -183,7 +202,7 @@ export function generateArduino(chart: Flowchart, parts: readonly PartConfig[]):
   writeBlocks(chart.loop, 1, 0);
   write(0, '}');
 
-  return { code: out.join('\n') + '\n', lines };
+  return { code: out.join('\n') + '\n', lines, blockIds };
 }
 
 /** The expressions a block holds, as typed. */

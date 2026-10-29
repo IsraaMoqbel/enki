@@ -35,7 +35,10 @@ export function App() {
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [soundOn, setSoundOn] = useState(true);
-  const circuit = useCircuit(program, parts);
+  // Flowchart blocks to pause before, by block id.
+  const [breakpoints, setBreakpoints] = useState<ReadonlySet<string>>(new Set());
+  const circuit = useCircuit(program, parts, breakpoints);
+  const paused = circuit.debug?.mode === 'paused';
   const board = BOARDS[boardId];
   const pinUsers = countPinUsers(parts, board);
   const sharedPins = new Set([...pinUsers].filter(([, users]) => users > 1).map(([pin]) => pin));
@@ -54,11 +57,14 @@ export function App() {
       return;
     }
     setStatus('compiling');
+    // A flowchart runs in debug mode, so its running block shows and it can pause, step and stop at breakpoints.
+    const debugCode = view === 'flowchart' ? generateArduino(flowchart, parts, { debug: true }) : null;
     try {
-      const result = await compileSketch(view === 'flowchart' ? generated.code : source, boardId);
+      const result = await compileSketch(debugCode?.code ?? source, boardId, debugCode !== null);
       setDiagnostics(result.diagnostics);
       if (result.ok) {
-        setProgram({ board: boardId, hex: result.hex });
+        const variables = flowchart.variables.map((v) => ({ name: v.name, type: v.type, location: result.symbols?.[v.name] }));
+        setProgram({ board: boardId, hex: result.hex, debug: debugCode ? { blockIds: debugCode.blockIds, variables } : undefined });
         setStatus('running');
       } else {
         setStatus('failed');
@@ -94,6 +100,7 @@ export function App() {
     setExample(next);
     setSource(next.sketch);
     setFlowchart(next.flowchart ?? EMPTY_FLOWCHART);
+    setBreakpoints(new Set());
     setView(next.flowchart ? 'flowchart' : 'code');
     setParts(next.parts.map((part) => fitPartToBoard(part, board.pins)));
     setDiagnostics([]);
@@ -144,8 +151,18 @@ export function App() {
             {status === 'compiling' ? 'Compiling…' : 'Run'}
           </button>
         )}
+        {status === 'running' && circuit.debug && (
+          <span className="debug-controls">
+            {paused ? <button onClick={circuit.resume}>Continue</button> : <button onClick={circuit.pause}>Pause</button>}
+            <button onClick={circuit.step} title="Run the highlighted block, then pause before the next one">
+              Step
+            </button>
+          </span>
+        )}
         <span className="status">
-          {status === 'running' ? `Chip time: ${circuit.simSeconds.toFixed(2)} s` : STATUS_TEXT[status]}
+          {status === 'running'
+            ? `${paused ? 'Paused · ' : ''}Chip time: ${circuit.simSeconds.toFixed(2)} s`
+            : STATUS_TEXT[status]}
         </span>
         <label className="sound">
           <input type="checkbox" checked={soundOn} onChange={(event) => setSoundOn(event.target.checked)} /> Sound
@@ -170,6 +187,17 @@ export function App() {
               parts={parts}
               problems={chartProblems}
               code={generated.code}
+              running={
+                circuit.debug && { block: circuit.debug.current, paused, variables: circuit.debug.variables }
+              }
+              breakpoints={breakpoints}
+              onToggleBreakpoint={(id) =>
+                setBreakpoints((old) => {
+                  const next = new Set(old);
+                  if (!next.delete(id)) next.add(id);
+                  return next;
+                })
+              }
             />
           ) : (
             // Reopens with the current sketch after the Flowchart tab; editorKey changes when an example loads.
@@ -201,7 +229,7 @@ export function App() {
                 output={circuit.outputs.get(part.id)}
                 sharedPins={sharedPins}
                 nameProblem={chartProblems.parts.get(part.id)}
-                soundOn={soundOn}
+                soundOn={soundOn && !paused}
                 onChange={(changed) => setParts(parts.map((p) => (p.id === part.id ? changed : p)))}
                 onRename={(from, to) => setFlowchart((chart) => renameVariable(chart, from, to))}
                 onInput={(value) => circuit.setInput(part.id, value)}

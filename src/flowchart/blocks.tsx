@@ -174,20 +174,51 @@ function BlockView({ block, place }: { block: Block; place: string }) {
   return <BlockShell block={block} shape="box" place={place} />;
 }
 
-/** A block's own shape: what it says, its settings while selected, and its problem if it has one. */
+/**
+ * A block's own shape: what it says, its settings while selected, and its problem if it has one. Beside it, a
+ * breakpoint toggle; while the flowchart runs, the running block is highlighted.
+ */
 function BlockShell({ block, shape, place }: { block: Block; shape: 'box' | 'decision'; place?: string }) {
-  const { problems, selected, select, remove, startDrag, drag, parts } = useEditor();
+  const { problems, selected, select, remove, startDrag, drag, parts, running, breakpoints, toggleBreakpoint } = useEditor();
   const info = BLOCK_INFO[block.type];
   const isSelected = selected === block.id;
   const problem = problems.blocks.get(block.id);
   const moving = drag?.payload.kind === 'move' && drag.payload.id === block.id;
+  const isCurrent = running?.block === block.id;
+  const hasBreakpoint = breakpoints.has(block.id);
+  const element = useRef<HTMLDivElement>(null);
+
+  // When stepping, keep the block that's about to run in view.
+  useEffect(() => {
+    if (isCurrent && running?.paused) element.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [isCurrent, running?.paused]);
 
   return (
     <div className="fc-block-wrap" data-place={place}>
+      <button
+        className={hasBreakpoint ? 'fc-breakpoint set' : 'fc-breakpoint'}
+        aria-label={`Pause before this ${info.name} block`}
+        aria-pressed={hasBreakpoint}
+        title={hasBreakpoint ? 'Breakpoint: the program pauses here. Click to remove.' : 'Click to pause here (breakpoint)'}
+        onClick={(event) => {
+          event.stopPropagation();
+          toggleBreakpoint(block.id);
+        }}
+      />
       <div
-        className={['fc-block', shape, info.category, isSelected && 'selected', problem && 'has-problem', moving && 'moving']
+        ref={element}
+        className={[
+          'fc-block',
+          shape,
+          info.category,
+          isSelected && 'selected',
+          problem && 'has-problem',
+          moving && 'moving',
+          isCurrent && (running?.paused ? 'current paused' : 'current'),
+        ]
           .filter(Boolean)
           .join(' ')}
+        aria-current={isCurrent ? 'step' : undefined}
         tabIndex={0}
         role="group"
         aria-label={`${info.name} block`}

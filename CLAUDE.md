@@ -16,6 +16,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - `src/sim/avr/` — AVR boards on avr8js: `chips.ts` (ATmega328P, ATmega2560 configs), `avrBoard.ts`.
 - `src/sim/boards.ts` — the boards users pick (Uno, Nano, Mega) with their pin tables.
 - `src/sim/circuit.ts` — a board plus connected parts; `useCircuit.ts` runs one in real time for React.
+- `src/sim/flowchartDebugger.ts` — pause, step, breakpoints and the variable watch, for flowcharts compiled with `generateArduino(…, { debug: true })`. It relies on `Board.onBlock` and `Board.readMemory`.
 - `src/parts/` — one file per part's behavior (`basic.ts` holds LED, button, potentiometer, buzzer), the registry and pin helpers (`partTypes.ts`), the LCD controller (`hd44780.ts`), and the part cards in the UI (`PartCard.tsx`).
 - `src/examples/examples.ts` — the examples in the app's Example menu, also run by the cross-board tests.
 - `src/editor/` — the CodeMirror editor component.

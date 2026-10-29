@@ -30,6 +30,7 @@ RUN arduino-cli core update-index \
  && arduino-cli core install "arduino:avr@${ARDUINO_AVR_VERSION}" \
  && arduino-cli lib update-index \
  && IFS='|' && for library in $LIBRARIES; do arduino-cli lib install "$library" || exit 1; done \
+ && ln -s /opt/arduino/data/packages/arduino/tools/avr-gcc/*/bin/avr-nm /usr/local/bin/avr-nm \
  && mkdir -p /opt/arduino/cache \
  && chown node:node /opt/arduino/cache
 

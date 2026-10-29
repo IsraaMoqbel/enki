@@ -32,8 +32,15 @@ export interface Board {
   readonly pins: readonly PinInfo[];
   /** Chip time simulated so far. */
   readonly timeSeconds: number;
-  /** Simulates the next `seconds` of chip time. */
-  run(seconds: number): void;
+  /** Simulates the next `seconds` of chip time. Returns true if a block listener paused it early (see onBlock). */
+  run(seconds: number): boolean;
+  /**
+   * Calls `listener` each time code made from a flowchart in debug mode reports that block `index` runs next.
+   * If the listener returns true, run() stops right there. Null removes the listener.
+   */
+  onBlock(listener: ((index: number) => boolean) | null): void;
+  /** Bytes of the chip's data memory, for reading variables. */
+  readMemory(address: number, length: number): Uint8Array;
   level(pin: PinName): PinLevel;
   /** Whether the program is driving `pin` high. */
   isHigh(pin: PinName): boolean;

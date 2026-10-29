@@ -8,6 +8,7 @@ import type { LcdScreen } from '../src/parts/hd44780.ts';
 import type { PartConfig } from '../src/parts/types.ts';
 import { BOARDS } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
+import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
 
 const SERVER = process.env.COMPILE_SERVER_URL ?? 'http://localhost:3001';
@@ -38,6 +39,32 @@ async function compileFlowchart(board: BoardId, chart: Flowchart, parts: PartCon
   expect([...problems.blocks.values(), ...problems.variables.values(), ...problems.parts.values()]).toEqual([]);
   return compile(board, generateArduino(chart, parts).code);
 }
+
+/** Compiles a flowchart in debug mode, as the app does, and starts a debugger on it. */
+async function debugFlowchart(board: BoardId, chart: Flowchart, parts: PartConfig[]) {
+  const generated = generateArduino(chart, parts, { debug: true });
+  const { result } = await post({ board, source: generated.code, symbols: true });
+  if (!result.ok) throw new Error(result.output);
+  const circuit = new Circuit(BOARDS[board].create(result.hex), parts);
+  const variables = chart.variables.map((v) => ({ name: v.name, type: v.type, location: result.symbols?.[v.name] }));
+  return { circuit, debug: new FlowchartDebugger(circuit.board, { blockIds: generated.blockIds, variables }) };
+}
+
+// Counts up with three kinds of variable, for the debugger's variable watch.
+const COUNTING: Flowchart = {
+  variables: [
+    { name: 'count', type: 'whole', initial: '-3' },
+    { name: 'half', type: 'decimal', initial: '0' },
+    { name: 'even', type: 'boolean', initial: 'true' },
+  ],
+  setup: [],
+  loop: [
+    { id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' },
+    { id: 'halve', type: 'setVariable', variable: 'half', value: 'count / 2.0' },
+    { id: 'parity', type: 'setVariable', variable: 'even', value: 'count % 2 == 0' },
+    { id: 'wait', type: 'delay', milliseconds: '100' },
+  ],
+};
 
 function lcdText(circuit: Circuit, id: string): [string, string] {
   const text = String.fromCharCode(...(circuit.readOutputs().get(id) as LcdScreen).characters);
@@ -319,6 +346,60 @@ describe.skipIf(!serverUp)('compile server', () => {
       expect(outputs.get('buzzer')).toBeCloseTo(440, 0);
       circuit.setInput('button', 0);
       expect(settle().get('buzzer')).toBe(0);
+    });
+
+    test('debugging: a breakpoint pauses before its block, and Step runs one block at a time', async () => {
+      const { flowchart, parts } = TRAFFIC_LIGHT;
+      const { circuit, debug } = await debugFlowchart(boardId, flowchart!, parts);
+      // Green on, wait, green off, yellow on, wait, yellow off, …
+      const [, , , yellowOn, waitYellow, yellowOff] = flowchart!.loop.map((block) => block.id);
+      debug.breakpoints = new Set([yellowOn]);
+
+      // Runs green for 3 s, then pauses before turning yellow on: green is already off.
+      for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+      expect(debug.mode).toBe('paused');
+      expect(debug.current).toBe(yellowOn);
+      expect(circuit.board.timeSeconds).toBeCloseTo(3, 1);
+      expect(['2', '3', '4'].filter((pin) => circuit.board.isHigh(pin))).toEqual([]);
+
+      // While paused, no chip time passes.
+      const pausedAt = circuit.board.timeSeconds;
+      debug.run(0.5);
+      expect(circuit.board.timeSeconds).toBe(pausedAt);
+
+      // Each step runs one block: yellow on, then the 1 s wait, then yellow off.
+      const stepToNextBlock = () => {
+        debug.step();
+        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+        return debug.current;
+      };
+      expect(stepToNextBlock()).toBe(waitYellow);
+      expect(circuit.board.isHigh('3')).toBe(true);
+      expect(stepToNextBlock()).toBe(yellowOff);
+      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(1, 1);
+
+      // Continue runs to the breakpoint again, one full cycle (7 s) later.
+      debug.resume();
+      for (let i = 0; i < 200 && debug.mode !== 'paused'; i++) debug.run(0.05);
+      expect(debug.current).toBe(yellowOn);
+      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(7, 1);
+    }, 30_000);
+
+    test('debugging: the variable watch reads whole, decimal and true/false variables', async () => {
+      const { circuit, debug } = await debugFlowchart(boardId, COUNTING, []);
+      debug.breakpoints = new Set(['wait']);
+      const pauseAtWait = () => {
+        debug.resume();
+        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+      };
+
+      pauseAtWait();
+      expect(debug.readVariables()).toEqual({ count: -2, half: -1, even: true });
+      pauseAtWait();
+      expect(debug.readVariables()).toEqual({ count: -1, half: -0.5, even: false });
+      for (let i = 0; i < 5; i++) pauseAtWait();
+      expect(debug.readVariables()).toEqual({ count: 4, half: 2, even: true });
+      expect(circuit.board.timeSeconds).toBeGreaterThan(0.6);
     });
 
     test('attachInterrupt on pin 2 sees button presses', async () => {

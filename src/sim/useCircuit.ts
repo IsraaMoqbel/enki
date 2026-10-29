@@ -4,6 +4,7 @@ import { wiringKey } from '../parts/partTypes';
 import type { PartConfig, PartOutput } from '../parts/types';
 import { BOARDS } from './boards';
 import { Circuit } from './circuit';
+import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue } from './flowchartDebugger';
 
 // After the tab was hidden, catch up at most this much chip time in one frame so the page doesn't freeze.
 const MAX_FRAME_SECONDS = 0.05;
@@ -11,6 +12,15 @@ const MAX_FRAME_SECONDS = 0.05;
 export interface Program {
   board: BoardId;
   hex: string;
+  /** For programs made from a flowchart in debug mode. */
+  debug?: DebugInfo;
+}
+
+export interface DebugState {
+  mode: DebugMode;
+  /** The block running now, or about to run when paused. */
+  current: string | null;
+  variables: Record<string, VariableValue>;
 }
 
 interface Frame {
@@ -18,38 +28,60 @@ interface Frame {
   led13: boolean;
   /** What each part shows, by part id (see ConnectedPart.read). */
   outputs: ReadonlyMap<string, PartOutput>;
+  /** Present while a program made from a flowchart runs. */
+  debug: DebugState | null;
 }
 
-const STOPPED: Frame = { simSeconds: 0, led13: false, outputs: new Map() };
+const STOPPED: Frame = { simSeconds: 0, led13: false, outputs: new Map(), debug: null };
 
 /**
  * Runs `program` in real time with `parts` connected, from reset each time a new program object is passed. Null stops it.
- * Adding, removing or moving parts rewires them without restarting the program.
+ * Adding, removing or moving parts rewires them without restarting the program. Programs with debug info can be
+ * paused, stepped block by block, and stopped at `breakpoints` (block ids).
  */
-export function useCircuit(program: Program | null, parts: readonly PartConfig[]) {
+export function useCircuit(program: Program | null, parts: readonly PartConfig[], breakpoints: ReadonlySet<string>) {
   const [frame, setFrame] = useState<Frame>(STOPPED);
   const circuit = useRef<Circuit | null>(null);
-  const latestParts = useRef(parts);
+  const debuggerRef = useRef<FlowchartDebugger | null>(null);
+  const latest = useRef({ parts, breakpoints });
 
   useEffect(() => {
-    latestParts.current = parts;
+    latest.current = { parts, breakpoints };
+    if (debuggerRef.current) debuggerRef.current.breakpoints = breakpoints;
   });
 
   useEffect(() => {
     if (!program) return;
-    const running = new Circuit(BOARDS[program.board].create(program.hex), latestParts.current);
+    const running = new Circuit(BOARDS[program.board].create(program.hex), latest.current.parts);
+    const debug = program.debug ? new FlowchartDebugger(running.board, program.debug) : null;
+    if (debug) debug.breakpoints = latest.current.breakpoints;
     circuit.current = running;
+    debuggerRef.current = debug;
+
     let last = performance.now();
+    let outputs = running.readOutputs();
     let request = requestAnimationFrame(function step(now) {
-      running.board.run(Math.min((now - last) / 1000, MAX_FRAME_SECONDS));
+      const seconds = Math.min((now - last) / 1000, MAX_FRAME_SECONDS);
       last = now;
-      setFrame({ simSeconds: running.board.timeSeconds, led13: running.board.isHigh('13'), outputs: running.readOutputs() });
+      const before = running.board.timeSeconds;
+      if (debug) debug.run(seconds);
+      else running.board.run(seconds);
+      // While paused no chip time passes, so a dimmed LED would show only its level at that instant. Keep the last
+      // measurement instead.
+      if (running.board.timeSeconds > before) outputs = running.readOutputs();
+      setFrame({
+        simSeconds: running.board.timeSeconds,
+        led13: running.board.isHigh('13'),
+        outputs,
+        debug: debug && { mode: debug.mode, current: debug.current, variables: debug.readVariables() },
+      });
       request = requestAnimationFrame(step);
     });
     return () => {
       cancelAnimationFrame(request);
       running.disconnect();
       circuit.current = null;
+      debuggerRef.current = null;
       setFrame(STOPPED);
     };
   }, [program]);
@@ -57,11 +89,14 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
   // Knob turns don't rewire: they go through setInput.
   const wiring = parts.map((part) => `${part.id}=${wiringKey(part)}`).join(' ');
   useEffect(() => {
-    circuit.current?.connect(latestParts.current);
+    circuit.current?.connect(latest.current.parts);
   }, [wiring]);
 
   return {
     ...frame,
     setInput: (partId: string, value: number) => circuit.current?.setInput(partId, value),
+    pause: () => debuggerRef.current?.pause(),
+    resume: () => debuggerRef.current?.resume(),
+    step: () => debuggerRef.current?.step(),
   };
 }

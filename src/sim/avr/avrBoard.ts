@@ -3,6 +3,13 @@ import type { Board, I2cDevice, PinInfo, PinLevel, PinName } from '../board';
 import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
 
+// Code made from a flowchart in debug mode reports each block it reaches through the general-purpose I/O registers,
+// which the Arduino core leaves alone: the block number goes in GPIOR1 (low byte) and GPIOR2 (high byte), then a write
+// to GPIOR0 says it's ready (see codegen.ts). Same addresses on the ATmega328P and ATmega2560.
+const GPIOR0 = 0x3e;
+const GPIOR1 = 0x4a;
+const GPIOR2 = 0x4b;
+
 const LEVELS: Record<PinState, PinLevel> = {
   [PinState.High]: 'high',
   [PinState.Low]: 'low',
@@ -60,6 +67,8 @@ export class AvrBoard implements Board {
   private readonly pinsByPort = new Map<string, AvrPin[]>();
   /** Levels that parts apply to pins. Other input pins read their pull-up. */
   private readonly driven = new Map<PinName, boolean>();
+  private blockListener: ((index: number) => boolean) | null = null;
+  private pauseRequested = false;
 
   constructor(spec: AvrBoardSpec, hex: string) {
     const { chip } = spec;
@@ -85,18 +94,35 @@ export class AvrBoard implements Board {
       port.addListener(() => this.updateInputs(letter));
       this.ports.set(letter, port);
     }
+
+    this.cpu.writeHooks[GPIOR0] = () => {
+      const index = this.cpu.data[GPIOR1] | (this.cpu.data[GPIOR2] << 8);
+      if (this.blockListener?.(index)) this.pauseRequested = true;
+      return false;
+    };
   }
 
   get timeSeconds(): number {
     return this.cpu.cycles / this.clockHz;
   }
 
-  run(seconds: number): void {
+  run(seconds: number): boolean {
     const end = this.cpu.cycles + Math.round(seconds * this.clockHz);
+    this.pauseRequested = false;
     while (this.cpu.cycles < end) {
       avrInstruction(this.cpu);
       this.cpu.tick();
+      if (this.pauseRequested) return true;
     }
+    return false;
+  }
+
+  onBlock(listener: ((index: number) => boolean) | null): void {
+    this.blockListener = listener;
+  }
+
+  readMemory(address: number, length: number): Uint8Array {
+    return this.cpu.data.slice(address, address + length);
   }
 
   level(name: PinName): PinLevel {

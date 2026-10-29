@@ -14,6 +14,10 @@ export interface EditorApi {
   problems: ChartProblems;
   selected: string | null;
   drag: DragState | null;
+  /** While a flowchart runs: the block running now (or about to run, when paused). */
+  running: { block: string | null; paused: boolean } | null;
+  breakpoints: ReadonlySet<string>;
+  toggleBreakpoint: (id: string) => void;
   select: (id: string | null) => void;
   update: (id: string, change: (block: Block) => Block) => void;
   remove: (id: string) => void;

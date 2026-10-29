@@ -157,6 +157,37 @@ test('a reading keeps its meaning inside a bigger expression', () => {
   expect(condition('button1.pressed and millis() > 10')).toBe('while (digitalRead(2) == LOW && millis() > 10) {');
 });
 
+test('debug mode reports every block before it runs, and every loop check', () => {
+  const { code, blockIds } = generateArduino(
+    chart(
+      [
+        { id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' },
+        { id: 'loop', type: 'repeat', times: '2', body: [{ id: 'wait', type: 'delay', milliseconds: '10' }] },
+        { id: 'check', type: 'while', condition: 'count < 5', body: [] },
+      ],
+      { variables: [{ name: 'count', type: 'whole', initial: '0' }], setup: [{ id: 'first', type: 'delay', milliseconds: '1' }] },
+    ),
+    [],
+    { debug: true },
+  );
+
+  expect(code).toContain('#define enkiAt(block) (GPIOR1 = (block) & 0xFF, GPIOR2 = (block) >> 8, GPIOR0 = 1)');
+  expect(code).toContain('volatile long count = 0;');
+  expect(blockIds).toEqual(['first', 'add', 'loop', 'wait', 'check']);
+  expect(loopBody(code)).toEqual([
+    'enkiAt(1);',
+    'count = count + 1;',
+    'for (long i = 0; enkiAt(2), i < 2; i++) {',
+    '  enkiAt(3);',
+    '  delay(10);',
+    '}',
+    'while (enkiAt(4), count < 5) {',
+    '}',
+  ]);
+  // Without debug mode the code is clean.
+  expect(generateArduino(chart([{ id: 'x', type: 'delay', milliseconds: '1' }]), []).code).not.toContain('enkiAt');
+});
+
 test('helpers are written once however many parts need them', () => {
   const parts: PartConfig[] = [
     { id: 'a', kind: 'ultrasonic', name: 'front', pins: { trig: '2', echo: '3' } },

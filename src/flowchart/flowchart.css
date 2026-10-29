@@ -12,6 +12,8 @@
   --fc-part: #0e7c86;
   --fc-part-bg: #e0f5f6;
   --fc-problem: #cf222e;
+  --fc-current: #e09b00;
+  --fc-current-bg: #fff3d1;
   display: grid;
   gap: 16px;
 }
@@ -31,6 +33,8 @@
     --fc-part: #39c5cf;
     --fc-part-bg: #10302f;
     --fc-problem: #ff7b72;
+    --fc-current: #f2c94c;
+    --fc-current-bg: #3a3012;
   }
 }
 
@@ -497,6 +501,71 @@
   color: var(--fc-problem);
   font-size: 12px;
   text-align: center;
+}
+
+/* Debugging: breakpoints and the running block */
+
+.fc-block-wrap {
+  position: relative;
+}
+
+.fc-breakpoint {
+  position: absolute;
+  top: 11px;
+  left: -24px;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 2px solid var(--fc-line);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.fc-block-wrap:hover > .fc-breakpoint,
+.fc-breakpoint:focus-visible,
+.fc-breakpoint.set {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .fc-breakpoint {
+    opacity: 0.5;
+  }
+}
+
+.fc-breakpoint.set {
+  border-color: var(--fc-problem);
+  background: var(--fc-problem);
+}
+
+.fc-block.current {
+  outline: 2px solid var(--fc-current);
+  outline-offset: 3px;
+}
+
+.fc-block.current.paused {
+  outline-width: 4px;
+  box-shadow: 0 0 14px var(--fc-current);
+}
+
+.fc-block.decision.current {
+  outline: none;
+  filter: drop-shadow(0 0 2px var(--fc-current)) drop-shadow(0 0 2px var(--fc-current));
+}
+
+.fc-block.decision.current.paused {
+  box-shadow: none;
+  filter: drop-shadow(0 0 4px var(--fc-current)) drop-shadow(0 0 4px var(--fc-current)) drop-shadow(0 0 2px var(--fc-current));
+}
+
+.fc-now {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--fc-current-bg);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 13px;
 }
 
 /* If: a decision, then Yes and No branches side by side that join again below */

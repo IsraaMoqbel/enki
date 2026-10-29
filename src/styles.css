@@ -323,3 +323,17 @@ select {
 .add-part button:hover {
   border-color: var(--accent);
 }
+
+.debug-controls {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.debug-controls button {
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}

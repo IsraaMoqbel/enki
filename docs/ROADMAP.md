@@ -17,6 +17,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 9. **Drag and drop is our own, on pointer events,** so it works with a mouse, a trackpad or a touchscreen. Every drop spot also has a + button, for adding blocks without dragging.
 10. **Parts have names, and flowcharts use them:** a block per part action ("led1: Turn on") and readings in expressions (`knob1.position`, `button1.pressed`, `sensor1.distance`). Each part's actions, readings and generated code live in one table (`src/flowchart/partCode.ts`), which the PIC code generator can mirror in week 14.
 11. **Generated code is plain Arduino a student could have written,** and the Code tab of each flowchart example starts with it. It's one-way: editing the code doesn't change the flowchart.
+12. **Flowcharts always run as a debug build.** Before each block, the code reports the block's number through the AVR's general-purpose I/O registers (GPIOR0–2), which the simulator watches, so it can highlight and pause without changing the program's timing noticeably. Variables are `volatile`, and the compile server returns their addresses from the compiled file (`avr-nm`), so the watch reads them straight from chip memory. Week 15 needs the same two things for PIC.
 
 ## Phase 1: AVR boards (weeks 1–4)
 
@@ -33,7 +34,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 |---|---|---|
 | 5 | Flowchart editor: sequence, if, loop, delay, variables | You can drag together a traffic light ✅ |
 | 6 | Flowchart → Arduino C++ | Arduino version done ✅ |
-| 7 | Debugging: highlight the running block, pause, step, breakpoints, variable watch | You can step through a flowchart |
+| 7 | Debugging: highlight the running block, pause, step, breakpoints, variable watch | You can step through a flowchart ✅ |
 | 8 | Bare chips: ATmega328P, ATtiny85 | A flowchart runs on a bare ATtiny85 |
 
 ## Phase 3: PIC simulator (weeks 9–13)
@@ -75,6 +76,7 @@ Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
 - I2C transfers finish instantly instead of taking bus time.
 - Sketches can only use libraries installed on the compile server: Servo, LiquidCrystal I2C, and those in the Arduino core (Wire, SPI, EEPROM). Users can't add their own yet.
 - The flowchart editor has no undo yet, and dragging to the edge of the window doesn't scroll the page.
+- Debugging works for flowcharts, not for code typed in the Code tab. Stepping over a Wait takes as long as the wait, and the watch shows flowchart variables, not part readings.
 - If code made from a flowchart doesn't compile (the flowchart's checks should prevent that), the compiler's message shows as raw output rather than on a block. Week 16 maps errors to blocks.
 
 ## Open risks

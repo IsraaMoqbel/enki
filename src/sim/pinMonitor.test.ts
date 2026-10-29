@@ -9,7 +9,9 @@ function fakeBoard() {
   const board = {
     pins: [{ name: '9', digital: true, analog: false, pwm: true }],
     timeSeconds: 0,
-    run() {},
+    run: () => false,
+    onBlock() {},
+    readMemory: () => new Uint8Array(),
     level: () => level,
     isHigh: () => level === 'high',
     watch(_pin: string, listener: (level: PinLevel) => void) {
@@ -50,6 +52,18 @@ test('measures the duty cycle since the last read', () => {
   setAt(0.02, 'high');
   board.timeSeconds = 0.03;
   expect(monitor.dutyCycle()).toBe(1);
+});
+
+test('a pin switched once shows where it is now, not its average', () => {
+  const { board, setAt } = fakeBoard();
+  const monitor = new PinMonitor(board, '9');
+  setAt(0, 'high');
+  monitor.dutyCycle();
+
+  // On for 99% of the window, then switched off: an LED turned off just now looks off.
+  setAt(0.0198, 'low');
+  board.timeSeconds = 0.02;
+  expect(monitor.dutyCycle()).toBe(0);
 });
 
 test('measures frequency and pulse length, and goes quiet when the pin stops', () => {
