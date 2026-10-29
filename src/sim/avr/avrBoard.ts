@@ -1,7 +1,14 @@
-import { AVRADC, AVRIOPort, AVRTimer, CPU, PinState, avrInstruction } from 'avr8js';
-import type { Board, PinInfo, PinName } from '../board';
+import { AVRADC, AVRIOPort, AVRTimer, AVRTWI, CPU, PinState, avrInstruction, type TWIEventHandler } from 'avr8js';
+import type { Board, I2cDevice, PinInfo, PinLevel, PinName } from '../board';
 import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
+
+const LEVELS: Record<PinState, PinLevel> = {
+  [PinState.High]: 'high',
+  [PinState.Low]: 'low',
+  [PinState.Input]: 'input',
+  [PinState.InputPullUp]: 'input',
+};
 
 export interface AvrPin {
   name: PinName;
@@ -47,6 +54,7 @@ export class AvrBoard implements Board {
   private readonly cpu: CPU;
   private readonly clockHz: number;
   private readonly adc: AVRADC;
+  private readonly i2c: AvrI2cBus;
   private readonly ports = new Map<string, AVRIOPort>();
   private readonly pinTable = new Map<PinName, AvrPin>();
   private readonly pinsByPort = new Map<string, AvrPin[]>();
@@ -68,6 +76,9 @@ export class AvrBoard implements Board {
     // Peripherals hook into the CPU when constructed. Arduino's millis() and delay() need timer 0.
     for (const config of chip.timers) new AVRTimer(this.cpu, config);
     this.adc = new AVRADC(this.cpu, chip.adc);
+    const twi = new AVRTWI(this.cpu, chip.twi, spec.clockHz);
+    this.i2c = new AvrI2cBus(twi);
+    twi.eventHandler = this.i2c;
     for (const [letter, config] of Object.entries(chip.ports)) {
       const port = new AVRIOPort(this.cpu, config);
       // A write to PORT can switch a pull-up on or off.
@@ -88,18 +99,22 @@ export class AvrBoard implements Board {
     }
   }
 
-  isHigh(name: PinName): boolean {
+  level(name: PinName): PinLevel {
     const { port, bit } = this.digitalPin(name);
-    return port.pinState(bit) === PinState.High;
+    return LEVELS[port.pinState(bit)];
   }
 
-  watch(name: PinName, listener: (high: boolean) => void): () => void {
+  isHigh(name: PinName): boolean {
+    return this.level(name) === 'high';
+  }
+
+  watch(name: PinName, listener: (level: PinLevel) => void): () => void {
     const { port, bit } = this.digitalPin(name);
-    let high = port.pinState(bit) === PinState.High;
+    let level = LEVELS[port.pinState(bit)];
     const onPortChange = () => {
-      const now = port.pinState(bit) === PinState.High;
-      if (now === high) return;
-      high = now;
+      const now = LEVELS[port.pinState(bit)];
+      if (now === level) return;
+      level = now;
       listener(now);
     };
     port.addListener(onPortChange);
@@ -119,6 +134,17 @@ export class AvrBoard implements Board {
     this.adc.channelValues[channel] = volts;
   }
 
+  after(seconds: number, callback: () => void): void {
+    this.cpu.addClockEvent(callback, Math.max(1, Math.round(seconds * this.clockHz)));
+  }
+
+  addI2cDevice(address: number, device: I2cDevice): () => void {
+    this.i2c.devices.set(address, device);
+    return () => {
+      if (this.i2c.devices.get(address) === device) this.i2c.devices.delete(address);
+    };
+  }
+
   /** Sets what each pin on a port reads as an input: the level a part drives, else its pull-up, else low. */
   private updateInputs(letter: string) {
     const port = this.ports.get(letter)!;
@@ -133,5 +159,39 @@ export class AvrBoard implements Board {
     const port = pin?.port ? this.ports.get(pin.port) : undefined;
     if (!pin?.port || !port) throw new RangeError(`Pin ${name} is not a digital pin on this board`);
     return { port, letter: pin.port, bit: pin.bit! };
+  }
+}
+
+/** Passes the chip's I2C traffic to the device at the addressed address. An address with no device doesn't acknowledge. */
+class AvrI2cBus implements TWIEventHandler {
+  readonly devices = new Map<number, I2cDevice>();
+  private readonly twi: AVRTWI;
+  private current: I2cDevice | undefined;
+
+  constructor(twi: AVRTWI) {
+    this.twi = twi;
+  }
+
+  start(): void {
+    this.twi.completeStart();
+  }
+
+  stop(): void {
+    this.current?.stop();
+    this.current = undefined;
+    this.twi.completeStop();
+  }
+
+  connectToSlave(address: number, write: boolean): void {
+    this.current = this.devices.get(address);
+    this.twi.completeConnect(this.current?.connect(!write) ?? false);
+  }
+
+  writeByte(value: number): void {
+    this.twi.completeWrite(this.current?.write(value) ?? false);
+  }
+
+  readByte(): void {
+    this.twi.completeRead(this.current?.read() ?? 0xff);
   }
 }

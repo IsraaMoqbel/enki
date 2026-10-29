@@ -4,20 +4,26 @@ import { unlockSound } from './audio/sound';
 import { BoardView } from './BoardView';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
-import { STARTER_PARTS, STARTER_SKETCH } from './examples/starter';
+import { EXAMPLES, STARTER, type Example } from './examples/examples';
 import { PartCard } from './parts/PartCard';
-import { PART_TYPES } from './parts/partTypes';
+import { PART_TYPES, fitPartToBoard, newPart } from './parts/partTypes';
 import type { PartConfig, PartKind } from './parts/types';
-import type { PinInfo } from './sim/board';
-import { BOARDS } from './sim/boards';
+import type { PinName } from './sim/board';
+import { BOARDS, type BoardModel } from './sim/boards';
 import { useCircuit, type Program } from './sim/useCircuit';
 
 type Status = 'idle' | 'compiling' | 'running' | 'failed';
 
+// New parts avoid pins 0 and 1, which every Arduino uses for Serial.
+const SERIAL_PINS = ['0', '1'];
+
 export function App() {
   const [boardId, setBoardId] = useState<BoardId>('uno');
-  const [source, setSource] = useState(STARTER_SKETCH);
-  const [parts, setParts] = useState<PartConfig[]>(STARTER_PARTS);
+  const [example, setExample] = useState<Example>(STARTER);
+  // Changing this reopens the editor with the example's sketch.
+  const [editorKey, setEditorKey] = useState(0);
+  const [source, setSource] = useState(STARTER.sketch);
+  const [parts, setParts] = useState<PartConfig[]>(STARTER.parts);
   const [status, setStatus] = useState<Status>('idle');
   const [program, setProgram] = useState<Program | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
@@ -25,6 +31,8 @@ export function App() {
   const [soundOn, setSoundOn] = useState(true);
   const circuit = useCircuit(program, parts);
   const board = BOARDS[boardId];
+  const pinUsers = countPinUsers(parts, board);
+  const sharedPins = new Set([...pinUsers].filter(([, users]) => users > 1).map(([pin]) => pin));
 
   async function run() {
     unlockSound();
@@ -58,12 +66,24 @@ export function App() {
     // The running program was compiled for the old board.
     stop();
     setBoardId(id);
-    setParts(parts.map((part) => movePartToFit(part, BOARDS[id].pins)));
+    setParts(parts.map((part) => fitPartToBoard(part, BOARDS[id].pins)));
+  }
+
+  function openExample(id: string) {
+    const next = EXAMPLES.find((e) => e.id === id);
+    if (!next) return;
+    const edited = source !== example.sketch;
+    if (edited && !confirm('Replace your sketch and parts with this example?')) return;
+    stop();
+    setExample(next);
+    setSource(next.sketch);
+    setParts(next.parts.map((part) => fitPartToBoard(part, board.pins)));
+    setDiagnostics([]);
+    setEditorKey((key) => key + 1);
   }
 
   function addPart(kind: PartKind) {
-    const pin = board.pins.find(PART_TYPES[kind].fits)!.name;
-    setParts([...parts, { id: crypto.randomUUID(), kind, pin, ...(kind === 'potentiometer' && { value: 512 }) }]);
+    setParts([...parts, newPart(kind, board.pins, new Set([...SERIAL_PINS, ...pinUsers.keys()]))]);
   }
 
   const errors = diagnostics.filter((d) => d.severity === 'error');
@@ -82,6 +102,16 @@ export function App() {
             {BOARD_IDS.map((id) => (
               <option key={id} value={id}>
                 {BOARDS[id].name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Example{' '}
+          <select value={example.id} onChange={(event) => openExample(event.target.value)}>
+            {EXAMPLES.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.name}
               </option>
             ))}
           </select>
@@ -105,7 +135,7 @@ export function App() {
 
       <div className="workspace">
         <section className="code">
-          <CodeEditor initialValue={STARTER_SKETCH} onChange={setSource} diagnostics={diagnostics} />
+          <CodeEditor key={editorKey} initialValue={example.sketch} onChange={setSource} diagnostics={diagnostics} />
           {status === 'failed' && (
             <div className="problems" role="alert">
               {errors.map((d) => (
@@ -128,8 +158,9 @@ export function App() {
               <PartCard
                 key={part.id}
                 part={part}
-                pins={board.pins}
-                output={circuit.outputs.get(part.id) ?? 0}
+                board={board}
+                output={circuit.outputs.get(part.id)}
+                sharedPins={sharedPins}
                 soundOn={soundOn}
                 onChange={(changed) => setParts(parts.map((p) => (p.id === part.id ? changed : p)))}
                 onInput={(value) => circuit.setInput(part.id, value)}
@@ -158,9 +189,12 @@ const STATUS_TEXT: Record<Exclude<Status, 'running'>, string> = {
   failed: 'Did not compile',
 };
 
-/** Keeps a part's pin if the board has it and the part fits it, else moves it to the first pin that fits. */
-function movePartToFit(part: PartConfig, pins: readonly PinInfo[]): PartConfig {
-  const fits = PART_TYPES[part.kind].fits;
-  if (pins.some((pin) => pin.name === part.pin && fits(pin))) return part;
-  return { ...part, pin: pins.find(fits)!.name };
+/** How many parts use each board pin. An I2C part uses the board's SDA and SCL pins. */
+function countPinUsers(parts: readonly PartConfig[], board: BoardModel): Map<PinName, number> {
+  const users = new Map<PinName, number>();
+  for (const part of parts) {
+    const pins = part.kind === 'lcd' ? [board.i2c.sda, board.i2c.scl] : Object.values(part.pins);
+    for (const pin of new Set(pins)) users.set(pin, (users.get(pin) ?? 0) + 1);
+  }
+  return users;
 }

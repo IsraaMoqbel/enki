@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BoardId } from '../../shared/compileApi';
-import type { PartConfig } from '../parts/types';
+import { wiringKey } from '../parts/partTypes';
+import type { PartConfig, PartOutput } from '../parts/types';
 import { BOARDS } from './boards';
 import { Circuit } from './circuit';
 
@@ -15,8 +16,8 @@ export interface Program {
 interface Frame {
   simSeconds: number;
   led13: boolean;
-  /** Part outputs by part id (see ConnectedPart.read). */
-  outputs: ReadonlyMap<string, number>;
+  /** What each part shows, by part id (see ConnectedPart.read). */
+  outputs: ReadonlyMap<string, PartOutput>;
 }
 
 const STOPPED: Frame = { simSeconds: 0, led13: false, outputs: new Map() };
@@ -54,7 +55,7 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
   }, [program]);
 
   // Knob turns don't rewire: they go through setInput.
-  const wiring = parts.map((part) => `${part.id}:${part.kind}:${part.pin}`).join(' ');
+  const wiring = parts.map((part) => `${part.id}=${wiringKey(part)}`).join(' ');
   useEffect(() => {
     circuit.current?.connect(latestParts.current);
   }, [wiring]);

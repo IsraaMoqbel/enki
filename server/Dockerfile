@@ -4,6 +4,8 @@ FROM node:24-slim
 
 ARG ARDUINO_CLI_VERSION=1.5.1
 ARG ARDUINO_AVR_VERSION=1.8.8
+# Libraries the parts need. Sketches can only use libraries installed here (Wire comes with the AVR core).
+ARG LIBRARIES="Servo@1.3.0|LiquidCrystal I2C@1.1.2"
 ARG TARGETARCH
 
 RUN apt-get update \
@@ -26,6 +28,8 @@ ENV ARDUINO_DIRECTORIES_DATA=/opt/arduino/data \
     ARDUINO_BUILD_CACHE_PATH=/opt/arduino/cache
 RUN arduino-cli core update-index \
  && arduino-cli core install "arduino:avr@${ARDUINO_AVR_VERSION}" \
+ && arduino-cli lib update-index \
+ && IFS='|' && for library in $LIBRARIES; do arduino-cli lib install "$library" || exit 1; done \
  && mkdir -p /opt/arduino/cache \
  && chown node:node /opt/arduino/cache
 

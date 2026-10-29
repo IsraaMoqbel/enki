@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { BOARD_IDS, type BoardId, type CompileResponse } from '../shared/compileApi.ts';
-import { STARTER_PARTS, STARTER_SKETCH } from '../src/examples/starter.ts';
+import { COUNTER, DISTANCE_METER, STARTER } from '../src/examples/examples.ts';
+import type { LcdScreen } from '../src/parts/hd44780.ts';
 import { BOARDS } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
@@ -118,7 +119,7 @@ describe.skipIf(!serverUp)('compile server', () => {
 
   describe.each(BOARD_IDS)('on the %s', (boardId) => {
     test('the starter project: the knob dims the LED and the button plays 440 Hz', async () => {
-      const circuit = new Circuit(BOARDS[boardId].create(await compile(boardId, STARTER_SKETCH)), STARTER_PARTS);
+      const circuit = new Circuit(BOARDS[boardId].create(await compile(boardId, STARTER.sketch)), STARTER.parts);
       const settle = () => {
         circuit.board.run(0.05);
         circuit.readOutputs(); // Discard the measurement that spans the change.
@@ -142,7 +143,7 @@ describe.skipIf(!serverUp)('compile server', () => {
       const board = BOARDS[boardId].create(await compile(boardId, PIN_SWEEP));
       const digital = board.pins.filter((pin) => pin.digital).map((pin) => pin.name);
       const rises: string[] = [];
-      for (const pin of digital) board.watch(pin, (high) => high && rises.push(pin));
+      for (const pin of digital) board.watch(pin, (level) => level === 'high' && rises.push(pin));
 
       board.run(0.01);
       expect(rises).toEqual(digital);
@@ -158,6 +159,61 @@ describe.skipIf(!serverUp)('compile server', () => {
         board.run(0.01);
         const outputs = analog.map((_, i) => board.isHigh(String(firstOutput + i)));
         expect(outputs, `with 5 V on ${input}`).toEqual(analog.map((pin) => pin === input));
+      }
+    });
+
+    test('the distance meter shows the distance on the LCD and turns the servo', async () => {
+      const board = BOARDS[boardId].create(await compile(boardId, DISTANCE_METER.sketch));
+      const circuit = new Circuit(board, DISTANCE_METER.parts);
+      const lcdRows = () => {
+        const text = String.fromCharCode(...(circuit.readOutputs().get('lcd') as LcdScreen).characters);
+        return [text.slice(0, 16), text.slice(16)];
+      };
+
+      // LiquidCrystal_I2C's init() waits a full second before it sets up the LCD.
+      board.run(1.2);
+
+      // The servo angle comes from map(cm, 0, 200, 180, 0) in the sketch.
+      for (const [cm, angle] of [[120, 72], [30, 153]]) {
+        circuit.setInput('sensor', cm);
+        board.run(0.5);
+        const [top, bottom] = lcdRows();
+        expect(top.trim()).toBe('Distance:');
+        const shown = Number(/^(\d+) cm/.exec(bottom)?.[1]);
+        expect(Math.abs(shown - cm), `LCD shows "${bottom}" for ${cm} cm`).toBeLessThanOrEqual(2);
+        const servoAngle = circuit.readOutputs().get('servo') as number;
+        expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
+      }
+
+      // Adding a part while running leaves the LCD connected, so it keeps its text.
+      circuit.connect([...DISTANCE_METER.parts, { id: 'extra', kind: 'led', pins: { pin: '13' } }]);
+      expect(lcdRows()[0].trim()).toBe('Distance:');
+
+      // At another address the LCD stops getting updates but keeps its text; back at 0x27 it updates again.
+      const atAddress = (variant: string) =>
+        DISTANCE_METER.parts.map((part) => (part.kind === 'lcd' ? { ...part, variant } : part));
+      const frozen = lcdRows()[1];
+      circuit.connect(atAddress('0x3F'));
+      circuit.setInput('sensor', 60);
+      board.run(0.5);
+      expect(lcdRows()[1]).toBe(frozen);
+      circuit.connect(atAddress('0x27'));
+      board.run(0.5);
+      expect(lcdRows()[1]).toMatch(/^(58|59|60) cm/);
+    });
+
+    test('the counter shows 0, 1, 2 on the seven-segment display', async () => {
+      const board = BOARDS[boardId].create(await compile(boardId, COUNTER.sketch));
+      const circuit = new Circuit(board, COUNTER.parts);
+      const patterns = [0b0111111, 0b0000110, 0b1011011];
+
+      for (const [digit, pattern] of patterns.entries()) {
+        board.run(digit + 0.4 - board.timeSeconds);
+        circuit.readOutputs();
+        board.run(0.2);
+        const lit = (circuit.readOutputs().get('display') as number[]).map((share) => share > 0.5);
+        const expected = [...Array(7).keys()].map((segment) => ((pattern >> segment) & 1) === 1);
+        expect(lit, `segments A–G and DP for ${digit}`).toEqual([...expected, false]);
       }
     });
 

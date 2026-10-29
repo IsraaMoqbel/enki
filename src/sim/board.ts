@@ -1,6 +1,9 @@
 /** A pin's name as printed on the board, such as "13" or "A0". */
 export type PinName = string;
 
+/** What the program does with a pin: drive it high, drive it low, or leave it as an input. */
+export type PinLevel = 'high' | 'low' | 'input';
+
 export interface PinInfo {
   name: PinName;
   /** Works with digitalRead and digitalWrite. */
@@ -11,6 +14,18 @@ export interface PinInfo {
   pwm: boolean;
 }
 
+/** A device on a board's I2C bus, such as an LCD backpack. Transfers complete instantly. */
+export interface I2cDevice {
+  /** The controller addressed this device to read from it (true) or write to it (false). Return false to not acknowledge. */
+  connect(read: boolean): boolean;
+  /** A byte from the controller. Return false to not acknowledge it. */
+  write(byte: number): boolean;
+  /** The next byte for the controller to read. */
+  read(): number;
+  /** The controller ended the transfer. */
+  stop(): void;
+}
+
 /** A simulated board as parts see it, whatever chip it has. */
 export interface Board {
   /** Pins in the board's own numbering order. */
@@ -19,12 +34,17 @@ export interface Board {
   readonly timeSeconds: number;
   /** Simulates the next `seconds` of chip time. */
   run(seconds: number): void;
+  level(pin: PinName): PinLevel;
   /** Whether the program is driving `pin` high. */
   isHigh(pin: PinName): boolean;
-  /** Calls `listener` each time the level the program drives on `pin` changes. Returns a function that stops it. */
-  watch(pin: PinName, listener: (high: boolean) => void): () => void;
+  /** Calls `listener` each time the program changes what it does with `pin`. Returns a function that stops it. */
+  watch(pin: PinName, listener: (level: PinLevel) => void): () => void;
   /** Connects `pin` to 5 V (true) or ground (false). Null disconnects it, so it reads its pull-up if enabled, else low. */
   drive(pin: PinName, level: boolean | null): void;
   /** Applies a voltage to an analog pin. */
   setVoltage(pin: PinName, volts: number): void;
+  /** Calls `callback` once `seconds` more of chip time have run. */
+  after(seconds: number, callback: () => void): void;
+  /** Puts `device` on the I2C bus at a 7-bit address. Returns a function that removes it. */
+  addI2cDevice(address: number, device: I2cDevice): () => void;
 }

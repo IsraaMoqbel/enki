@@ -1,38 +1,41 @@
 import { expect, test } from 'vitest';
-import type { Board } from './board';
+import type { Board, PinLevel } from './board';
 import { PinMonitor } from './pinMonitor';
 
 /** A one-pin board whose level and time the test sets by hand. */
 function fakeBoard() {
-  const listeners = new Set<(high: boolean) => void>();
-  let high = false;
+  const listeners = new Set<(level: PinLevel) => void>();
+  let level: PinLevel = 'low';
   const board = {
     pins: [{ name: '9', digital: true, analog: false, pwm: true }],
     timeSeconds: 0,
     run() {},
-    isHigh: () => high,
-    watch(_pin: string, listener: (high: boolean) => void) {
+    level: () => level,
+    isHigh: () => level === 'high',
+    watch(_pin: string, listener: (level: PinLevel) => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     drive() {},
     setVoltage() {},
+    after() {},
+    addI2cDevice: () => () => {},
   } satisfies Board;
   /** Moves time to `t` seconds and sets the pin's level there. */
-  const setAt = (t: number, level: boolean) => {
+  const setAt = (t: number, next: PinLevel) => {
     board.timeSeconds = t;
-    if (level === high) return;
-    high = level;
-    for (const listener of listeners) listener(level);
+    if (next === level) return;
+    level = next;
+    for (const listener of listeners) listener(next);
   };
   return { board, setAt };
 }
 
 /** Drives a square wave from `start` for `cycles` periods. */
-function squareWave(setAt: (t: number, high: boolean) => void, start: number, period: number, duty: number, cycles: number) {
+function squareWave(setAt: (t: number, level: PinLevel) => void, start: number, period: number, duty: number, cycles: number) {
   for (let i = 0; i < cycles; i++) {
-    setAt(start + i * period, true);
-    setAt(start + i * period + duty * period, false);
+    setAt(start + i * period, 'high');
+    setAt(start + i * period + duty * period, 'low');
   }
 }
 
@@ -44,18 +47,30 @@ test('measures the duty cycle since the last read', () => {
   board.timeSeconds = 0.02;
   expect(monitor.dutyCycle()).toBeCloseTo(0.25, 5);
 
-  setAt(0.02, true);
+  setAt(0.02, 'high');
   board.timeSeconds = 0.03;
   expect(monitor.dutyCycle()).toBe(1);
 });
 
-test('measures frequency and goes quiet when the pin stops', () => {
+test('measures frequency and pulse length, and goes quiet when the pin stops', () => {
   const { board, setAt } = fakeBoard();
   const monitor = new PinMonitor(board, '9');
 
   squareWave(setAt, 0, 1 / 440, 0.5, 20);
   expect(monitor.frequency()).toBeCloseTo(440, 1);
+  expect(monitor.lastPulseSeconds()).toBeCloseTo(0.5 / 440, 9);
 
   board.timeSeconds += 0.1;
   expect(monitor.frequency()).toBe(0);
+});
+
+test('can measure time spent low, where an input pin does not count', () => {
+  const { board, setAt } = fakeBoard();
+  setAt(0, 'input');
+  const monitor = new PinMonitor(board, '9', 'low');
+
+  setAt(0.01, 'low');
+  setAt(0.02, 'high');
+  board.timeSeconds = 0.04;
+  expect(monitor.dutyCycle()).toBeCloseTo(0.25, 5);
 });

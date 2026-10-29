@@ -1,52 +1,54 @@
-import { PinMonitor } from '../sim/pinMonitor';
-import type { PartKind, PartType } from './types';
+import type { PinInfo, PinName } from '../sim/board';
+import { button, buzzer, led, potentiometer } from './basic';
+import { lcd } from './lcd';
+import { servo } from './servo';
+import { sevenSegment } from './sevenSegment';
+import type { PartConfig, PartKind, PartType } from './types';
+import { ultrasonic } from './ultrasonic';
 
-const led: PartType = {
-  kind: 'led',
-  name: 'LED',
-  wiring: 'Pin → LED → resistor → GND. analogWrite dims it on ~ pins.',
-  fits: (pin) => pin.digital,
-  connect(board, pin) {
-    const monitor = new PinMonitor(board, pin);
-    return { read: () => monitor.dutyCycle(), disconnect: () => monitor.dispose() };
-  },
+export const PART_TYPES: Record<PartKind, PartType> = {
+  led,
+  button,
+  potentiometer,
+  buzzer,
+  servo,
+  ultrasonic,
+  sevenSegment,
+  lcd,
 };
 
-const button: PartType = {
-  kind: 'button',
-  name: 'Push button',
-  wiring: 'Pin → button → GND, so it reads LOW while pressed. Use pinMode(pin, INPUT_PULLUP).',
-  fits: (pin) => pin.digital,
-  connect(board, pin) {
-    return {
-      setInput: (pressed) => board.drive(pin, pressed ? false : null),
-      disconnect: () => board.drive(pin, null),
-    };
-  },
-};
+/** Identifies how a part is connected. When it changes, the part has to be reconnected. */
+export function wiringKey(part: PartConfig): string {
+  const pins = PART_TYPES[part.kind].pins.map((pin) => part.pins[pin.id]).join(',');
+  return `${part.kind}:${pins}:${part.variant ?? ''}`;
+}
 
-const potentiometer: PartType = {
-  kind: 'potentiometer',
-  name: 'Potentiometer',
-  wiring: 'Outer legs to 5 V and GND, middle leg to the pin. analogRead gives 0–1023.',
-  fits: (pin) => pin.analog,
-  connect(board, pin) {
-    return {
-      setInput: (position) => board.setVoltage(pin, (position / 1023) * 5),
-      disconnect: () => board.setVoltage(pin, 0),
-    };
-  },
-};
+/** A new part of `kind`, on pins that fit it, avoiding `used` pins while there are others. */
+export function newPart(kind: PartKind, boardPins: readonly PinInfo[], used: ReadonlySet<PinName>): PartConfig {
+  const type = PART_TYPES[kind];
+  const taken = new Set(used);
+  const pins: Record<string, PinName> = {};
+  for (const partPin of type.pins) {
+    const choices = boardPins.filter(partPin.fits);
+    const pin = choices.find((p) => !taken.has(p.name)) ?? choices[0];
+    pins[partPin.id] = pin.name;
+    taken.add(pin.name);
+  }
+  return {
+    id: crypto.randomUUID(),
+    kind,
+    pins,
+    ...(type.value && { value: type.value.initial }),
+    ...(type.variants && { variant: type.variants[0].id }),
+  };
+}
 
-const buzzer: PartType = {
-  kind: 'buzzer',
-  name: 'Buzzer',
-  wiring: 'Pin → buzzer → GND. tone(pin, frequency) plays a note.',
-  fits: (pin) => pin.digital,
-  connect(board, pin) {
-    const monitor = new PinMonitor(board, pin);
-    return { read: () => monitor.frequency(), disconnect: () => monitor.dispose() };
-  },
-};
-
-export const PART_TYPES: Record<PartKind, PartType> = { led, button, potentiometer, buzzer };
+/** Keeps each of the part's pins if the board has it and it fits, else moves it to the first pin that fits. */
+export function fitPartToBoard(part: PartConfig, boardPins: readonly PinInfo[]): PartConfig {
+  const pins = { ...part.pins };
+  for (const partPin of PART_TYPES[part.kind].pins) {
+    if (boardPins.some((pin) => pin.name === pins[partPin.id] && partPin.fits(pin))) continue;
+    pins[partPin.id] = boardPins.find(partPin.fits)!.name;
+  }
+  return { ...part, pins };
+}

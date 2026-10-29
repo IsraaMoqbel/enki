@@ -14,6 +14,19 @@ declare module 'react' {
       'wokwi-pushbutton': Element<{ color?: string; label?: string }>;
       'wokwi-potentiometer': Element<{ value?: number; min?: number; max?: number }>;
       'wokwi-buzzer': Element<{ hasSignal?: boolean }>;
+      'wokwi-servo': Element<{ angle?: number }>;
+      'wokwi-hc-sr04': Element<object>;
+      'wokwi-7segment': Element<{ values?: number[]; color?: string }>;
+      'wokwi-lcd1602': Element<{
+        characters?: Uint8Array;
+        font?: Uint8Array;
+        backlight?: boolean;
+        cursor?: boolean;
+        blink?: boolean;
+        cursorX?: number;
+        cursorY?: number;
+        pins?: 'full' | 'i2c' | 'none';
+      }>;
     }
   }
 }

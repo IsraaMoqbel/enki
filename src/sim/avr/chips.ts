@@ -20,11 +20,13 @@ import {
   timer0Config,
   timer1Config,
   timer2Config,
+  twiConfig,
   type ADCConfig,
   type ADCMuxConfiguration,
   type AVRExternalInterrupt,
   type AVRPortConfig,
   type AVRTimerConfig,
+  type TWIConfig,
 } from 'avr8js';
 
 /** The parts of an AVR chip that the simulator needs to know about. */
@@ -36,6 +38,8 @@ export interface AvrChip {
   ports: Record<string, AVRPortConfig>;
   timers: AVRTimerConfig[];
   adc: ADCConfig;
+  /** The I2C controller ("two-wire interface"). */
+  twi: TWIConfig;
 }
 
 /** avr8js's built-in configurations are for the ATmega328P. */
@@ -45,6 +49,7 @@ export const ATMEGA328P: AvrChip = {
   ports: { B: portBConfig, C: portCConfig, D: portDConfig },
   timers: [timer0Config, timer1Config, timer2Config],
   adc: adcConfig,
+  twi: twiConfig,
 };
 
 // ATmega2560 values come from avr-libc's iomxx0_1.h and the datasheet.
@@ -171,4 +176,6 @@ export const ATMEGA2560: AvrChip = {
     adcInterrupt: vector(29),
     adcReferences: [ADCReference.AREF, ADCReference.AVCC, ADCReference.Internal1V1, ADCReference.Internal2V56],
   },
+  // Same registers as the ATmega328P; only the interrupt vector differs.
+  twi: { ...twiConfig, twiInterrupt: vector(39) },
 };

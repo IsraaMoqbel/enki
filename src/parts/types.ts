@@ -1,31 +1,49 @@
 import type { Board, PinInfo, PinName } from '../sim/board';
+import type { LcdScreen } from './hd44780';
 
-export type PartKind = 'led' | 'button' | 'potentiometer' | 'buzzer';
+export type PartKind = 'led' | 'button' | 'potentiometer' | 'buzzer' | 'servo' | 'ultrasonic' | 'sevenSegment' | 'lcd';
 
-/** A part in the project and where it's connected. Saved with the project. */
+/** A part in the project and how it's connected. Saved with the project. */
 export interface PartConfig {
   id: string;
   kind: PartKind;
-  pin: PinName;
-  /** Knob position, 0–1023, for a potentiometer. */
+  /** The board pin each of the part's pins connects to, by part pin id (see PartType.pins). */
+  pins: Record<string, PinName>;
+  /** The user's setting, for parts with one (see PartType.value). */
   value?: number;
+  /** Which version of the part, for parts that come in several (see PartType.variants). */
+  variant?: string;
 }
+
+/** What a running part shows: a number (LED brightness, buzzer Hz, servo angle), segment brightnesses, or an LCD screen. */
+export type PartOutput = number | readonly number[] | LcdScreen;
 
 /** A part connected to a running board. */
 export interface ConnectedPart {
-  /** Applies what the user did: 1 or 0 for a button press or release, 0–1023 for a knob. */
+  /** Applies what the user did: 1 or 0 for a button press or release, else a new setting (see PartType.value). */
   setInput?(value: number): void;
-  /** The part's output since the last read: brightness 0–1 for an LED, frequency in Hz for a buzzer. */
-  read?(): number;
+  /** What the part shows now; brightness and frequency are measured since the last read. */
+  read?(): PartOutput;
   disconnect(): void;
+}
+
+export interface PartPin {
+  id: string;
+  /** The pin's name on the part, such as "TRIG" or "A". */
+  label: string;
+  fits(pin: PinInfo): boolean;
 }
 
 export interface PartType {
   kind: PartKind;
   name: string;
-  /** How the part is wired, in one line for the parts panel. */
+  /** How the part is wired and used, in a line or two for the parts panel. */
   wiring: string;
-  /** Whether the part can be connected to `pin`. */
-  fits(pin: PinInfo): boolean;
-  connect(board: Board, pin: PinName): ConnectedPart;
+  /** The part's own pins, each connected to a board pin. Empty for I2C parts, which use the board's I2C pins. */
+  pins: PartPin[];
+  /** A setting the user adjusts while the program runs, such as a knob position. */
+  value?: { initial: number; min: number; max: number; unit?: string };
+  /** Versions of the part to choose from. The first is the default. */
+  variants?: { id: string; name: string }[];
+  connect(board: Board, part: PartConfig): ConnectedPart;
 }

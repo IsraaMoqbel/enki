@@ -1,56 +1,68 @@
-import type { Board, PinName } from './board';
+import type { Board, PinLevel, PinName } from './board';
 
-// A pin that hasn't risen for this long counts as steady, so a buzzer goes quiet soon after noTone().
+// A pin that hasn't become active for this long counts as steady, so a buzzer goes quiet soon after noTone().
 const SILENCE_SECONDS = 0.05;
 
-/** Measures a pin's duty cycle and frequency from its level changes, in chip time. */
+/**
+ * Measures how a pin spends its time at one level (`active`, high unless given), in chip time: the share of time,
+ * how often it becomes active, and how long each active pulse lasts.
+ */
 export class PinMonitor {
   private readonly board: Board;
   private readonly stop: () => void;
-  private high: boolean;
+  private active: boolean;
   private changedAt: number;
   private windowStart: number;
-  private highSeconds = 0;
-  private lastRise = Number.NaN;
+  private activeSeconds = 0;
+  private lastStart = Number.NaN;
   private period = 0;
+  private lastPulse = 0;
 
-  constructor(board: Board, pin: PinName) {
+  constructor(board: Board, pin: PinName, active: PinLevel = 'high') {
     this.board = board;
-    this.high = board.isHigh(pin);
+    this.active = board.level(pin) === active;
     this.changedAt = this.windowStart = board.timeSeconds;
-    this.stop = board.watch(pin, (high) => this.onChange(high));
+    this.stop = board.watch(pin, (level) => this.onChange(level === active));
   }
 
-  /** Fraction of chip time the pin was high since the last call (or since monitoring began). */
+  /** Share of chip time the pin was active since the last call (or since monitoring began). */
   dutyCycle(): number {
     const now = this.board.timeSeconds;
     const elapsed = now - this.windowStart;
-    const highSeconds = this.highSeconds + (this.high ? now - this.changedAt : 0);
+    const activeSeconds = this.activeSeconds + (this.active ? now - this.changedAt : 0);
     this.windowStart = this.changedAt = now;
-    this.highSeconds = 0;
-    if (elapsed <= 0) return this.high ? 1 : 0;
-    return highSeconds / elapsed;
+    this.activeSeconds = 0;
+    if (elapsed <= 0) return this.active ? 1 : 0;
+    return activeSeconds / elapsed;
   }
 
   /** Frequency of the pin's square wave in Hz, or 0 if it isn't oscillating. */
   frequency(): number {
-    const sinceRise = this.board.timeSeconds - this.lastRise;
-    const oscillating = this.period > 0 && sinceRise < Math.max(SILENCE_SECONDS, 2 * this.period);
+    const sinceStart = this.board.timeSeconds - this.lastStart;
+    const oscillating = this.period > 0 && sinceStart < Math.max(SILENCE_SECONDS, 2 * this.period);
     return oscillating ? 1 / this.period : 0;
+  }
+
+  /** Length in seconds of the most recent complete active pulse, or 0 if there hasn't been one. */
+  lastPulseSeconds(): number {
+    return this.lastPulse;
   }
 
   dispose(): void {
     this.stop();
   }
 
-  private onChange(high: boolean) {
+  private onChange(active: boolean) {
+    if (active === this.active) return;
     const now = this.board.timeSeconds;
-    if (this.high) this.highSeconds += now - this.changedAt;
-    if (high) {
-      this.period = Number.isNaN(this.lastRise) ? 0 : now - this.lastRise;
-      this.lastRise = now;
+    if (this.active) this.activeSeconds += now - this.changedAt;
+    if (active) {
+      this.period = Number.isNaN(this.lastStart) ? 0 : now - this.lastStart;
+      this.lastStart = now;
+    } else if (!Number.isNaN(this.lastStart)) {
+      this.lastPulse = now - this.lastStart;
     }
-    this.high = high;
+    this.active = active;
     this.changedAt = now;
   }
 }

@@ -8,6 +8,7 @@
   --accent-text: #ffffff;
   --error-bg: #fdecea;
   --error-text: #8a1c12;
+  --warning: #9a6700;
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -22,6 +23,7 @@
     --muted: #9aa1ad;
     --error-bg: #3b1d1b;
     --error-text: #ffb4ab;
+    --warning: #e3b341;
   }
 }
 
@@ -167,10 +169,42 @@ select {
   background: var(--surface);
 }
 
+.part.wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .part-visual {
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow-x: auto;
+}
+
+.part-pins {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.part select.shared {
+  border-color: var(--warning);
+}
+
+.part .notice {
+  margin: 0;
+  color: var(--warning);
+  font-size: 13px;
+}
+
+.part .slider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.part .slider input {
+  flex: 1;
+  min-width: 0;
 }
 
 .part-details {

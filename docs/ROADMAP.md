@@ -21,7 +21,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 | 1 | Vite + TypeScript app with avr8js | A simulated LED blinks on the Uno ✅ |
 | 2 | Compile server (arduino-cli in Docker), code editor (CodeMirror) | Type C++, click Run, and it runs ✅ |
 | 3 | Shared pin interface; LED, button, potentiometer, buzzer; Nano and Mega | One sketch runs on all 3 boards ✅ |
-| 4 | Servo, ultrasonic sensor, 7-segment display, 16×2 LCD | A distance reading shows on the LCD |
+| 4 | Servo, ultrasonic sensor, 7-segment display, 16×2 LCD | A distance reading shows on the LCD ✅ |
 
 ## Phase 2: Flowchart + bare AVR chips (weeks 5–8)
 
@@ -66,7 +66,10 @@ Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
 - An input pin with nothing connected and no pull-up reads LOW; real hardware reads at random.
 - The push button only connects to GND (for INPUT_PULLUP). A button to 5 V with a pull-down resistor isn't offered yet.
 - digitalRead on an analog pin ignores a potentiometer's voltage.
-- The Mega's extra serial ports (Serial1–3), SPI and I2C aren't set up yet. I2C comes with the LCD in week 4.
+- The Mega's extra serial ports (Serial1–3) and SPI aren't set up yet.
+- The LCD comes only with an I2C backpack. A parallel-wired LCD (the LiquidCrystal library, 6 pins) isn't offered yet.
+- I2C transfers finish instantly instead of taking bus time.
+- Sketches can only use libraries installed on the compile server: Servo, LiquidCrystal I2C, and those in the Arduino core (Wire, SPI, EEPROM). Users can't add their own yet.
 
 ## Open risks
 
