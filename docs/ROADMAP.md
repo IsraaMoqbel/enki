@@ -83,6 +83,6 @@ Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
 
 ## Open risks
 
-- XC8 is free, but its license may not allow hosting it on a server for other people. Check before week 13.
+- XC8 v4.00 is free, but its licence agreement neither allows nor forbids hosting it for other people, and it forbids publishing an image that contains it. Week 13 needs Microchip's OK in writing first; the questions to send them are in `docs/pic-compiler.md`, with SDCC as the fallback.
 - ATTinyCore's package index (drazzy.com) has an expired HTTPS certificate, so the compile server installs the 1.5.2 release from GitHub, pinned by SHA-256. A newer version needs its checksum updated in `server/Dockerfile`.
 - The compile server runs gcc on code from users. An `#include` of an absolute path can print another file's contents in an error, so the server's container must never hold secrets. Before it is public, it also needs rate limiting and a read-only file system.
