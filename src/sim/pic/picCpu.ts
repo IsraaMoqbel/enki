@@ -10,6 +10,8 @@ export const STATUS = 0x03;
 export const FSR = 0x04;
 export const PCLATH = 0x0a;
 export const INTCON = 0x0b;
+// OPTION_REG (Register 2-2) sets up Timer0, the watchdog's postscaler, and PORTB's pull-ups and INT edge.
+export const OPTION_REG = 0x81;
 
 // STATUS bits (Register 2-1).
 const C = 0x01;
@@ -22,6 +24,7 @@ const RP1 = 0x40;
 const IRP = 0x80;
 
 // INTCON bits (Register 2-3).
+const RBIF = 0x01;
 const PEIE = 0x40;
 const GIE = 0x80;
 
@@ -51,17 +54,29 @@ export type PicReadHook = (address: number) => number;
 export type PicWriteHook = (value: number, oldValue: number, address: number) => boolean | void;
 
 /**
- * The CPU of a mid-range PIC (PIC16F877A): the 35 instructions, banked and indirect data memory, the 8-level stack and
- * interrupts. Peripherals (weeks 11–12) attach through readHooks and writeHooks, and request an interrupt by setting
- * their flag bit in data memory: the CPU vectors to 0x0004 when that flag's enable bits allow it (Figure 14-10).
- *
- * Not simulated yet: SLEEP doesn't stop the clock, there is no watchdog timer, and the config word isn't applied.
+ * A peripheral attached to the CPU, such as a timer. It sees the program through the CPU's readHooks and writeHooks.
+ */
+export interface PicPeripheral {
+  /**
+   * Called after each instruction with the instruction cycles it took. While the CPU sleeps, time goes on one
+   * instruction cycle per call, but the instruction clock is stopped (see PicCpu.sleeping).
+   */
+  tick(cycles: number): void;
+  /** Puts the peripheral's registers back to their values after a reset other than power-on (Table 14-6). */
+  reset(): void;
+}
+
+/**
+ * The CPU of a mid-range PIC (PIC16F877A): the 35 instructions, banked and indirect data memory, the 8-level stack,
+ * interrupts, SLEEP and the watchdog timer's resets. Peripherals attach through readHooks, writeHooks and
+ * `peripherals`, and request an interrupt by setting their flag bit in data memory: the CPU vectors to 0x0004 when
+ * that flag's enable bits allow it (Figure 14-10).
  */
 export class PicCpu {
   readonly chip: PicChip;
   /** Program memory: 14-bit words. */
   readonly program: Uint16Array;
-  /** The configuration word (address 0x2007). Read from the HEX file but not applied yet. */
+  /** The configuration word (address 0x2007, Register 14-1). Peripherals apply the bits that concern them. */
   readonly config: number;
   /**
    * Data memory by 9-bit address (bank × 0x80 + register). A register that several addresses reach is stored once, at
@@ -71,12 +86,18 @@ export class PicCpu {
   /** Hooks on peripheral registers, by the address their value is stored at in `data`. */
   readonly readHooks: Record<number, PicReadHook> = {};
   readonly writeHooks: Record<number, PicWriteHook> = {};
+  /** Ticked after every instruction, in order. */
+  readonly peripherals: PicPeripheral[] = [];
+  /** Called by CLRWDT and SLEEP, which clear the watchdog timer (section 14.13). */
+  onClearWatchdog: (() => void) | null = null;
   /** The working register. */
   w = 0;
   /** Address of the next instruction. Its low byte is PCL. */
   pc = RESET_VECTOR;
-  /** Oscillator cycles since reset; one instruction cycle is four of them. */
+  /** Oscillator cycles since power-on; one instruction cycle is four of them. Time goes on during SLEEP. */
   cycles = 0;
+  /** Between SLEEP and waking up, the oscillator is stopped and no instructions run (section 14.14). */
+  sleeping = false;
   /** Where each data address is stored in `data`, or NOTHING. */
   private readonly home = new Int16Array(0x200);
   /** The stack is a circular buffer: a ninth push overwrites the first (section 2.3.2). */
@@ -84,6 +105,10 @@ export class PicCpu {
   private stackPointer = 0;
   /** Set when the running instruction writes PCL, which takes it a second cycle. */
   private pcWritten = false;
+  /** Whether an interrupt was requested as the last instruction finished, before its cycles ticked the peripherals. */
+  private requestedByInstruction = false;
+  /** The instruction cycle in which a peripheral last requested an interrupt, while the request stands. */
+  private requestedAt: number | null = null;
 
   constructor(chip: PicChip, program: PicProgram) {
     if (program.words.length !== chip.programWords) {
@@ -97,8 +122,9 @@ export class PicCpu {
       for (let address = first; address <= last; address++) this.home[address] = target + address - first;
     }
     for (const [first, last] of chip.unimplemented) this.home.fill(NOTHING, first, last + 1);
-    // Power-on values (Table 2-1); bits it calls unknown start at 0.
+    // Power-on values (Table 2-1); bits it calls unknown start at 0. Peripherals set their own registers.
     this.data[STATUS] = TO | PD;
+    this.data[OPTION_REG] = 0xff;
   }
 
   /** Reads data address `address` (0x000–0x1FF) as an instruction would: through mirrors, INDF and read hooks. */
@@ -111,25 +137,91 @@ export class PicCpu {
     this.store(this.resolve(checkAddress(address)), value & 0xff);
   }
 
-  /** Runs one instruction, or answers an interrupt request by calling 0x0004. */
+  /**
+   * Runs one instruction, or answers an interrupt request by calling 0x0004. While asleep, lets one instruction
+   * cycle of time pass instead, unless an interrupt wakes the chip.
+   */
   step(): void {
-    if (this.interruptRequested()) {
-      // Section 14.11 and Figure 14-12: GIE is cleared, the next instruction's address is pushed, and two instruction
-      // cycles pass before the one at 0004h.
-      this.data[INTCON] &= ~GIE;
-      this.push(this.pc);
-      this.pc = INTERRUPT_VECTOR;
-      this.cycles += 2 * CLOCKS_PER_CYCLE;
+    if (this.sleeping) {
+      // Any interrupt whose enable bits allow it wakes the chip, whatever GIE says (section 14.14.1).
+      if (!this.interruptPending()) {
+        this.advance(1);
+        return;
+      }
+      this.sleeping = false;
+    }
+    const requested = this.interruptRequested();
+    if (!requested) this.requestedAt = null;
+    // An interrupt the last instruction asked for (by setting a flag or GIE) is answered at once (section 14.11).
+    if (requested && this.requestedByInstruction) {
+      this.callInterrupt(2);
       return;
     }
+    const start = this.cycles / CLOCKS_PER_CYCLE;
     const opcode = this.program[this.pc & (this.program.length - 1)];
     // The PC already points past the instruction while it runs, so PCL reads as the next address (as a computed goto
     // with ADDWF PCL expects) and CALL pushes PC + 1.
     this.pc = (this.pc + 1) & PC_MASK;
     this.pcWritten = false;
-    const cycles = this.execute(opcode);
+    const executed = this.execute(opcode);
     // A write to PCL changes the PC, which takes a second cycle (Table 15-2, note 3).
-    this.cycles += (this.pcWritten ? 2 : cycles) * CLOCKS_PER_CYCLE;
+    const cycles = this.pcWritten ? 2 : executed;
+    this.requestedByInstruction = this.interruptRequested();
+    this.advance(cycles);
+    // An interrupt requested by a peripheral or a pin, or one that woke the chip, lets this instruction run first. The
+    // instruction at 0004h then runs 4 cycles after the flag was set, or 1 cycle after this instruction, whichever is
+    // later (Figure 14-12, measured against MPLAB X). A watchdog reset during this instruction cancels it.
+    if (requested && this.requestedByInstruction && this.interruptRequested()) {
+      const flagged = this.requestedAt ?? start - 1;
+      this.callInterrupt(Math.max(1, flagged + 4 - (start + cycles)));
+    }
+  }
+
+  /** GIE is cleared, the next instruction's address is pushed, and `cycles` pass before the one at 0004h. */
+  private callInterrupt(cycles: number): void {
+    this.data[INTCON] &= ~GIE;
+    this.push(this.pc);
+    this.pc = INTERRUPT_VECTOR;
+    this.requestedByInstruction = false;
+    this.requestedAt = null;
+    this.advance(cycles);
+  }
+
+  /**
+   * The watchdog timer timed out (section 14.13). It wakes a sleeping chip, which goes on after SLEEP; a running chip
+   * resets.
+   */
+  watchdogTimeout(): void {
+    if (this.sleeping) {
+      this.sleeping = false;
+      this.data[STATUS] &= ~(TO | PD);
+      return;
+    }
+    // Table 14-5: the PC goes to 0 and STATUS to 0000 1uuu. Table 14-6 has the other registers.
+    this.pc = RESET_VECTOR;
+    this.data[STATUS] = (this.data[STATUS] & (Z | DC | C)) | PD;
+    this.data[PCLATH] = 0;
+    this.data[INTCON] &= RBIF;
+    this.data[OPTION_REG] = 0xff;
+    for (const { flags, enables } of this.chip.peripheralInterrupts) {
+      this.data[flags] = 0;
+      this.data[enables] = 0;
+    }
+    for (const peripheral of this.peripherals) peripheral.reset();
+  }
+
+  /**
+   * Lets instruction cycles pass one at a time, ticking the peripherals, and notes the cycle in which one first
+   * requests an interrupt.
+   */
+  private advance(cycles: number): void {
+    for (let cycle = 0; cycle < cycles; cycle++) {
+      this.cycles += CLOCKS_PER_CYCLE;
+      for (const peripheral of this.peripherals) peripheral.tick(1);
+      if (this.requestedAt === null && !this.requestedByInstruction && this.interruptRequested()) {
+        this.requestedAt = this.cycles / CLOCKS_PER_CYCLE - 1;
+      }
+    }
   }
 
   /** Runs one instruction word and returns how many instruction cycles it took. Encodings are from Table 15-2. */
@@ -232,11 +324,16 @@ export class PicCpu {
         this.pc = this.pop();
         this.data[INTCON] |= GIE;
         return 2;
-      case 0x0063: // SLEEP: sets TO and clears PD. The clock doesn't stop yet.
+      case 0x0063: // SLEEP (section 14.14)
+        // With an interrupt already waiting, SLEEP runs as a NOP and leaves the watchdog alone (section 14.14.2).
+        if (this.interruptPending()) return 1;
         this.data[STATUS] = (this.data[STATUS] | TO) & ~PD;
+        this.onClearWatchdog?.();
+        this.sleeping = true;
         return 1;
-      case 0x0064: // CLRWDT: sets TO and PD. There is no watchdog timer yet.
+      case 0x0064: // CLRWDT
         this.data[STATUS] |= TO | PD;
+        this.onClearWatchdog?.();
         return 1;
       default:
         // NOP is 00 0000 0xx0 0000. Table 15-2 lists nothing else here (OPTION and TRIS are not to be used), so the
@@ -391,10 +488,14 @@ export class PicCpu {
     return this.stack[this.stackPointer];
   }
 
-  /** Whether an interrupt flag is set with its enable bits (Figure 14-10). */
+  /** Whether an interrupt flag is set with its enable bits and GIE (Figure 14-10). */
   private interruptRequested(): boolean {
+    return (this.data[INTCON] & GIE) !== 0 && this.interruptPending();
+  }
+
+  /** Whether an interrupt flag is set with its enable bits, leaving GIE aside: this wakes the chip from SLEEP. */
+  private interruptPending(): boolean {
     const intcon = this.data[INTCON];
-    if (!(intcon & GIE)) return false;
     // TMR0IE, INTE and RBIE sit three bits above their flags TMR0IF, INTF and RBIF.
     if (intcon & (intcon >> 3) & 0x07) return true;
     if (!(intcon & PEIE)) return false;

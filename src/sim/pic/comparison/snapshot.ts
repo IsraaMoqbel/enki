@@ -1,5 +1,5 @@
 import { PIC16F877A } from '../chips';
-import { PicCpu } from '../picCpu';
+import { PicBoard } from '../picBoard';
 import { assemble } from '../testAssembler';
 import type { ComparisonProgram } from './programs';
 
@@ -14,26 +14,42 @@ function addresses(first: number, last: number): number[] {
 }
 
 const REGISTER_NAMES: Record<number, string> = {
+  0x01: 'TMR0',
   0x03: 'STATUS',
   0x04: 'FSR',
+  0x05: 'PORTA',
+  0x06: 'PORTB',
+  0x07: 'PORTC',
+  0x08: 'PORTD',
+  0x09: 'PORTE',
   0x0a: 'PCLATH',
   0x0b: 'INTCON',
   0x0c: 'PIR1',
+  0x0e: 'TMR1L',
+  0x0f: 'TMR1H',
+  0x10: 'T1CON',
+  0x11: 'TMR2',
+  0x12: 'T2CON',
+  0x81: 'OPTION_REG',
+  0x85: 'TRISA',
+  0x86: 'TRISB',
+  0x87: 'TRISC',
+  0x88: 'TRISD',
+  0x89: 'TRISE',
   0x8c: 'PIE1',
+  0x92: 'PR2',
+  0x9f: 'ADCON1',
   0x7f: 'W (saved at 0x7F)',
 };
 
 /**
- * The data addresses compared when a program ends: the core and interrupt registers, which have no peripheral behind
- * them, and every general purpose register in the 4 banks (common RAM once).
+ * The data addresses compared when a program ends: the core, interrupt, port and timer registers, and every general
+ * purpose register in the 4 banks (common RAM once).
  */
 export const COMPARED_ADDRESSES = [
-  0x03,
-  0x04,
-  0x0a,
-  0x0b,
-  0x0c,
-  0x8c,
+  ...Object.keys(REGISTER_NAMES)
+    .map(Number)
+    .filter((address) => address < 0x20 || address >= 0x80),
   ...addresses(0x20, 0x7f),
   ...addresses(0xa0, 0xef),
   ...addresses(0x110, 0x16f),
@@ -61,10 +77,11 @@ export function assembleProgram(program: ComparisonProgram): { words: Uint16Arra
   return { words, done: labels.done };
 }
 
-/** Runs a program on Enki's simulator until it reaches `done`. */
+/** Runs a program on Enki's simulator, with its peripherals, until it reaches `done`. */
 export function runOnEnki(program: ComparisonProgram, limit = 100_000): PicSnapshot {
   const { words, done } = assembleProgram(program);
-  const cpu = new PicCpu(PIC16F877A, { words, config: CONFIG_WORD });
+  // The clock only matters to the watchdog, which CONFIG_WORD turns off.
+  const { cpu } = new PicBoard({ chip: PIC16F877A, clockHz: 20_000_000 }, { words, config: CONFIG_WORD });
   for (let steps = 0; cpu.pc !== done; steps++) {
     if (steps === limit) throw new Error(`${program.name} didn't reach done in ${limit} instructions`);
     cpu.step();

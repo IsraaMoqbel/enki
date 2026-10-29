@@ -190,13 +190,42 @@ describe('instructions', () => {
     expect(cpu.cycles).toBe(4 * (3 + 10 * 4 - 1));
   });
 
-  test('SLEEP clears PD and CLRWDT sets it; both set TO', () => {
-    const { cpu } = load('sleep\n clrwdt');
+  test('SLEEP clears PD and sets TO, and the chip sleeps until an enabled interrupt flag wakes it', () => {
+    const { cpu } = load('sleep\n incf 0x20, f\n clrwdt');
     cpu.step();
     expect(cpu.read(STATUS) & TO_PD).toBe(0x10);
-    expect(cpu.pc).toBe(1);
+    expect(cpu.sleeping).toBe(true);
+    cpu.step();
+    cpu.step();
+    expect(cpu.read(0x20)).toBe(0);
+    expect(cpu.cycles).toBe(3 * 4);
+    // GIE is clear, so the chip wakes and goes on after SLEEP (section 14.14.1).
+    cpu.write(INTCON, TMR0IE | TMR0IF);
+    cpu.step();
+    expect(cpu.sleeping).toBe(false);
+    expect(cpu.read(0x20)).toBe(1);
     cpu.step();
     expect(cpu.read(STATUS) & TO_PD).toBe(0x18);
+  });
+
+  test('woken with GIE set, the chip runs the instruction after SLEEP, then calls 0x0004', () => {
+    const { cpu } = load('sleep\n incf 0x20, f\n incf 0x21, f');
+    cpu.step();
+    cpu.write(INTCON, GIE | TMR0IE | TMR0IF);
+    cpu.step();
+    expect(cpu.read(0x20)).toBe(1);
+    expect(cpu.pc).toBe(4);
+    expect(cpu.read(0x21)).toBe(0);
+  });
+
+  test('SLEEP with an interrupt flag already enabled runs as a NOP (section 14.14.2)', () => {
+    const { cpu } = load('sleep\n incf 0x20, f');
+    cpu.write(INTCON, TMR0IE | TMR0IF);
+    cpu.step();
+    expect(cpu.sleeping).toBe(false);
+    expect(cpu.read(STATUS) & TO_PD).toBe(0x18);
+    cpu.step();
+    expect(cpu.read(0x20)).toBe(1);
   });
 
   test('bits Table 15-2 marks as don’t-care can be anything', () => {
@@ -578,21 +607,37 @@ describe('interrupts', () => {
     return { cpu, next: labels.main + 2 };
   }
 
-  test('a flagged and enabled interrupt calls 0x0004 with GIE cleared, and RETFIE returns and sets GIE', () => {
+  test('a flag set by a peripheral lets one more instruction run, then calls 0x0004 with GIE cleared', () => {
     const { cpu, next } = started();
     const cycles = cpu.cycles;
-    cpu.data[INTCON] |= TMR0IF; // as Timer0 will
-    cpu.step();
-    expect(cpu.pc).toBe(0x0004);
-    expect(cpu.read(INTCON) & GIE).toBe(0);
-    // Figure 14-12: two cycles pass before the first instruction of the interrupt routine.
-    expect(cpu.cycles - cycles).toBe(8);
-    cpu.step();
-    cpu.step();
-    expect(cpu.pc).toBe(next);
-    expect(cpu.read(INTCON)).toBe(GIE | TMR0IE);
+    cpu.data[INTCON] |= TMR0IF; // as Timer0 will, between instructions
     cpu.step();
     expect(cpu.w).toBe(1);
+    expect(cpu.pc).toBe(0x0004);
+    expect(cpu.read(INTCON) & GIE).toBe(0);
+    // Figure 14-12: the next instruction runs, then two cycles pass before the routine's first instruction.
+    expect(cpu.cycles - cycles).toBe(3 * 4);
+    cpu.step();
+    cpu.step();
+    expect(cpu.pc).toBe(next + 1);
+    expect(cpu.read(INTCON)).toBe(GIE | TMR0IE);
+    cpu.step();
+    expect(cpu.w).toBe(2);
+  });
+
+  test('a flag the program sets calls 0x0004 straight after that instruction', () => {
+    const { cpu, labels } = load(`${program}
+ org 0x40
+ set: bsf INTCON, TMR0IF
+ movlw 3`);
+    for (let i = 0; i < 3; i++) cpu.step();
+    cpu.pc = labels.set;
+    cpu.step();
+    const cycles = cpu.cycles;
+    cpu.step();
+    expect(cpu.pc).toBe(0x0004);
+    expect(cpu.w).toBe(0);
+    expect(cpu.cycles - cycles).toBe(2 * 4);
   });
 
   test('a flag left set calls the routine again right after RETFIE', () => {

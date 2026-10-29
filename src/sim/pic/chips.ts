@@ -1,3 +1,5 @@
+import type { PinName } from '../board';
+
 /** The parts of a mid-range PIC chip that the simulator needs to know about. */
 export interface PicChip {
   /** Words of program memory, a power of two. Addresses above it wrap around. */
@@ -11,10 +13,27 @@ export interface PicChip {
   unimplemented: [number, number][];
   /** Peripheral interrupt flag registers and their enable registers (same bit order), all gated by INTCON's PEIE. */
   peripheralInterrupts: { flags: number; enables: number }[];
+  /**
+   * The I/O ports in order from PORTA (at 05h, its TRIS register at 85h), each as the pins it has: 0x3F is RA0–RA5.
+   * Unimplemented bits read as 0 in both registers.
+   */
+  ports: number[];
+  /** Bits a write to TRISx keeps, where they differ from the port's pins, by port index. */
+  trisBits?: Record<number, number>;
+  /** Pins whose output can only pull low. Written high, they float. */
+  openDrain: PinName[];
+  /**
+   * The ADC's input pins by channel, and for each value of ADCON1's PCFG bits, which channels are analog (bit n for
+   * channel n). Analog pins read as 0 from their port.
+   */
+  analogInputs?: { channels: PinName[]; byPcfg: number[] };
+  timer1: boolean;
+  timer2: boolean;
 }
 
 // PIC16F877A values come from its datasheet (DS39582B): Figure 2-3 (register file map), Table 2-1 (special function
-// registers) and Figure 14-10 (interrupt logic).
+// registers), Section 4.0 (I/O ports), Register 11-2 (ADCON1) and Figure 14-10 (interrupt logic). Bit masks are
+// checked against Microchip's device file (PIC16F877A.PIC in MPLAB X's PIC16Fxxx_DFP).
 const CORE_REGISTERS = [0x00, 0x02, 0x03, 0x04, 0x0a, 0x0b];
 
 export const PIC16F877A: PicChip = {
@@ -46,4 +65,15 @@ export const PIC16F877A: PicChip = {
     { flags: 0x0c, enables: 0x8c }, // PIR1, PIE1
     { flags: 0x0d, enables: 0x8d }, // PIR2, PIE2
   ],
+  ports: [0x3f, 0xff, 0xff, 0xff, 0x07],
+  // TRISE also holds the parallel slave port's IBOV and PSPMODE bits (Register 4-1).
+  trisBits: { 4: 0x37 },
+  openDrain: ['RA4'],
+  analogInputs: {
+    channels: ['RA0', 'RA1', 'RA2', 'RA3', 'RA5', 'RE0', 'RE1', 'RE2'],
+    // PCFG 0000 to 1111. Pins used as voltage references count as analog.
+    byPcfg: [0xff, 0xff, 0x1f, 0x1f, 0x0b, 0x0b, 0x00, 0x00, 0xff, 0x3f, 0x3f, 0x3f, 0x1f, 0x0f, 0x01, 0x0d],
+  },
+  timer1: true,
+  timer2: true,
 };

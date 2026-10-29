@@ -14,7 +14,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 
 - `src/sim/board.ts` — the `Board` interface every chip implements; parts only ever talk to this.
 - `src/sim/avr/` — AVR boards on avr8js: `chips.ts` (ATmega328P, ATmega2560 configs), `avrBoard.ts`.
-- `src/sim/pic/` — the PIC simulator: `picCpu.ts` (the PIC16 CPU), `chips.ts` (the PIC16F877A's register map), `picHex.ts` (reading and writing HEX files), `testAssembler.ts` (a small assembler for tests), and `comparison/` (programs checked against MPLAB X's simulator, whose results are in `firmware/pic-comparison/mplab.json`).
+- `src/sim/pic/` — the PIC simulator: `picCpu.ts` (the PIC16 CPU, SLEEP and watchdog resets), `chips.ts` (the PIC16F877A's register map, ports and analog pins), `picBoard.ts` (the `Board` for a PIC chip: CPU plus peripherals, run by a crystal frequency), the peripherals `picPorts.ts` (ports, RB0/INT and PORTB change interrupts), `timer0.ts` (Timer0 and the watchdog, which share a prescaler), `timer1.ts` and `timer2.ts`, `picHex.ts` (reading and writing HEX files), `testAssembler.ts` (a small assembler for tests), and `comparison/` (programs checked against MPLAB X's simulator, whose results are in `firmware/pic-comparison/mplab.json`).
 - `src/sim/boards.ts` — the boards users pick (Uno, Nano, Mega, bare ATmega328P, bare ATtiny85) with their pin tables, and `samePin` for moving pins between boards by Arduino number.
 - `src/ChipView.tsx` — draws a bare chip as a DIP package with each pin's level; `BoardView.tsx` picks it or a Wokwi board.
 - `src/sim/circuit.ts` — a board plus connected parts; `useCircuit.ts` runs one in real time for React.
@@ -45,6 +45,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - **A flowchart block:** add its type to `Block` in `src/flowchart/model.ts` (with `newBlock`, `childLists` and `mapLists` if it holds other blocks), its checks to `validate.ts`, and its name, summary and fields to `blocks.tsx`.
 - **An example:** add it to `src/examples/examples.ts` (flowchart examples go through `flowchartExample`, which writes their Code tab from the flowchart) with parts on pins every board has, and a test in `server/server.test.ts` that checks what it shows.
 - Take chip register addresses and vector numbers from avr-libc's headers (`iom328p.h`, `iomxx0_1.h`) and pin tables from the Arduino core's `variants/*/pins_arduino.h`, not from memory.
+- For PIC chips, take register addresses, bit masks and reset values from Microchip's device files in MPLAB X (`/Applications/microchip/mplabx/v*/packs/Microchip/PIC16Fxxx_DFP/*/edc/PIC16F877A.PIC` and `xc8/pic/include/proc/pic16f877a.inc`), and check timing against MPLAB X with a comparison program.
 
 ## Conventions
 

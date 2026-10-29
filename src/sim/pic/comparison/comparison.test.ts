@@ -8,9 +8,9 @@ import { assembleProgram, differences, fingerprint, runOnEnki, type MplabRecordi
 
 const mplab = JSON.parse(recording) as MplabRecording;
 
-test('100 programs, each with its own name, are expected to end as they do in MPLAB X', () => {
+test('at least 100 programs, each with its own name, are expected to end as they do in MPLAB X', () => {
   expect(new Set(COMPARISON_PROGRAMS.map((program) => program.name)).size).toBe(COMPARISON_PROGRAMS.length);
-  expect(COMPARISON_PROGRAMS.filter((program) => !program.mplabDiffers)).toHaveLength(100);
+  expect(COMPARISON_PROGRAMS.filter((program) => !program.mplabDiffers).length).toBeGreaterThanOrEqual(100);
 });
 
 test.each(COMPARISON_PROGRAMS)('$name', (program) => {
