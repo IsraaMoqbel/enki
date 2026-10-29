@@ -2,6 +2,8 @@
 #include <delay.h>
 #include "enki_private.h"
 
+#ifdef ENKI_HAS_TIMER1
+
 /* No echo within 30 ms (about 5 m) means nothing is there. */
 #define TIMEOUT 30000
 
@@ -26,3 +28,5 @@ long read_distance_cm(unsigned char trig, unsigned char echo) {
   }
   return (enki_timer1() - start) / 58;
 }
+
+#endif

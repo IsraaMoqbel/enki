@@ -102,10 +102,11 @@ USER node
 WORKDIR /app
 COPY shared shared
 COPY server server
-# Compile a PIC program with Enki's library once, so a broken toolchain or library stops the build, not a user.
+# Compile a PIC program with Enki's library once per chip, so a broken toolchain or library stops the build, not a user.
 RUN node -e "import('./server/compile.ts').then(async ({ compileSketch }) => { \
       const source = '#include <enki.h>\\nvoid main(void) { enki_start(); delay(1); }\\n'; \
-      const result = await compileSketch(source, 'pic16f877a'); \
-      if (!result.ok) { console.error(result.output); process.exit(1); } })"
+      for (const board of ['pic16f877a', 'pic16f84a']) { \
+        const result = await compileSketch(source, board); \
+        if (!result.ok) { console.error(board, result.output); process.exit(1); } } })"
 EXPOSE 3001
 CMD ["node", "server/index.ts"]

@@ -1,4 +1,4 @@
-/* Defines each register once for the linker; pic16f877a.h declares them. Written by scripts/pic-registers.ts; edit that, not this file. */
+/* Defines each register once for the linker. Written by scripts/pic-registers.ts; edit that, not this file. */
 #include <pic16f877a.h>
 
 __at(0x000) __sfr INDF;
@@ -90,3 +90,6 @@ __at(0x10F) __sfr EEADRH;
 __at(0x18C) __sfr EECON1;
 __at(0x18C) volatile __EECON1bits_t EECON1bits;
 __at(0x18D) __sfr EECON2;
+__at(0x095) __sfr ENKI_BLOCK_LOW;
+__at(0x096) __sfr ENKI_BLOCK_HIGH;
+__at(0x097) __sfr ENKI_REPORT;

@@ -1,3 +1,4 @@
+import type { PicBoardId } from '../../shared/compileApi';
 import { generateArduino } from '../flowchart/codegen';
 import type { Block, Flowchart } from '../flowchart/model';
 import type { PartConfig } from '../parts/types';
@@ -212,13 +213,27 @@ export const DISTANCE_FLOWCHART = flowchartExample({
 export const EXAMPLES: Example[] = [TRAFFIC_LIGHT, STARTER, DISTANCE_METER, DISTANCE_FLOWCHART, COUNTER];
 
 /** The program the Code tab starts with on a PIC chip: C for SDCC, with Enki's register header and delays. */
-export const PIC_STARTER = `// Blinks an LED on RB0 (pin 33) once a second.
-#include <pic16f877a.h>  // the chip's registers: PORTB, TRISB, RB0 and so on
+export function picStarter(board: PicBoardId): string {
+  const [header, pin, settings, config] =
+    board === 'pic16f84a'
+      ? [
+          'pic16f84a.h',
+          '6',
+          'and the watchdog timer off. Leave it out and the\n// watchdog resets the chip every 2.3 seconds.',
+          '_XT_OSC & _WDT_OFF & _PWRTE_ON',
+        ]
+      : [
+          'pic16f877a.h',
+          '33',
+          'and the watchdog timer, brown-out reset and\n// low-voltage programming off. Leave it out and the watchdog resets the chip every 2.3 seconds.',
+          '_XT_OSC & _WDT_OFF & _PWRTE_ON & _BOREN_OFF & _LVP_OFF',
+        ];
+  return `// Blinks an LED on RB0 (pin ${pin}) once a second.
+#include <${header}>${' '.repeat(Math.max(1, 14 - header.length))}// the chip's registers: PORTB, TRISB, RB0 and so on
 #include <delay.h>       // delay_ms and delay_us, timed for the board's 4 MHz crystal
 
-// The configuration word: XT oscillator for the crystal, and the watchdog timer, brown-out reset and
-// low-voltage programming off. Leave it out and the watchdog resets the chip every 2.3 seconds.
-__code unsigned int __at(_CONFIG) config = _XT_OSC & _WDT_OFF & _PWRTE_ON & _BOREN_OFF & _LVP_OFF;
+// The configuration word: XT oscillator for the crystal, ${settings}
+__code unsigned int __at(_CONFIG) config = ${config};
 
 void main(void) {
   TRISB0 = 0;  // RB0 is an output
@@ -230,3 +245,6 @@ void main(void) {
   }
 }
 `;
+}
+
+export const PIC_STARTER = picStarter('pic16f877a');

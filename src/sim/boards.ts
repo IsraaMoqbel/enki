@@ -2,7 +2,7 @@ import { PIC_CLOCK_HZ, type BoardId } from '../../shared/compileApi';
 import { AvrBoard, avrPins, pinInfo, type AvrBoardSpec, type AvrPin } from './avr/avrBoard';
 import { ATMEGA2560, ATMEGA328P, ATTINY85 } from './avr/chips';
 import type { Board, PinInfo, PinName } from './board';
-import { PIC16F877A } from './pic/chips';
+import { PIC16F84A, PIC16F877A } from './pic/chips';
 import { PicBoard, picPins } from './pic/picBoard';
 import { loadPicHex } from './pic/picHex';
 
@@ -121,6 +121,25 @@ export const BOARDS: Record<BoardId, BoardModel> = {
     create: (hex) => {
       const spec = { chip: PIC16F877A, clockHz: PIC_CLOCK_HZ.pic16f877a };
       return new PicBoard(spec, loadPicHex(hex, PIC16F877A));
+    },
+  },
+  // The classic 18-pin PIC on a 4 MHz crystal: two ports and Timer0, no A/D, PWM or I2C.
+  pic16f84a: {
+    id: 'pic16f84a',
+    name: 'PIC16F84A (bare chip)',
+    language: 'c',
+    pins: picPins(PIC16F84A),
+    i2c: null,
+    chip: {
+      package: 'DIP-18',
+      pins: [
+        'RA2', 'RA3', 'RA4 T0CKI', 'MCLR', 'VSS', 'RB0 INT', 'RB1', 'RB2', 'RB3',
+        'RB4', 'RB5', 'RB6', 'RB7', 'VDD', 'OSC2', 'OSC1', 'RA0', 'RA1',
+      ],
+    },
+    create: (hex) => {
+      const spec = { chip: PIC16F84A, clockHz: PIC_CLOCK_HZ.pic16f84a };
+      return new PicBoard(spec, loadPicHex(hex, PIC16F84A));
     },
   },
 };

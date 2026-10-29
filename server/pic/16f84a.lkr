@@ -1,0 +1,20 @@
+// PIC16F84A memory for gplink, written for Enki from the PIC16F84A datasheet (DS35007): Figure 2-1 (program memory)
+// and Figure 2-2 (register file map).
+
+// Program memory: the reset and interrupt vectors, 1K words, and the ID, configuration and EEPROM words that only a
+// programmer reaches.
+CODEPAGE   NAME=vectors   START=0x0      END=0x4      PROTECTED
+CODEPAGE   NAME=page      START=0x5      END=0x3FF
+CODEPAGE   NAME=.idlocs   START=0x2000   END=0x2003   PROTECTED
+CODEPAGE   NAME=.config   START=0x2007   END=0x2007   PROTECTED
+CODEPAGE   NAME=eedata    START=0x2100   END=0x213F   PROTECTED
+
+// Data memory: special function registers in two banks, and 68 bytes of RAM that both banks reach. gplink places
+// SDCC's variables in a DATABANK; SDCC puts its stack and saved registers in the first 16 bytes of the RAM, as shared
+// RAM. Enki's debugger uses three unimplemented addresses after the RAM (0x50–0x52).
+DATABANK   NAME=sfr0      START=0x0      END=0xB      PROTECTED
+DATABANK   NAME=sfr1      START=0x80     END=0x8B     PROTECTED
+DATABANK   NAME=debug     START=0x50     END=0x52     PROTECTED
+SHAREBANK  NAME=common    START=0xC      END=0x1B
+SHAREBANK  NAME=common    START=0x8C     END=0x9B     PROTECTED
+DATABANK   NAME=gpr       START=0x1C     END=0x4F

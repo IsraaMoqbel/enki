@@ -32,8 +32,9 @@ interface Props {
   parts: readonly PartConfig[];
   /** What's wrong with the chart (see validateChart). */
   problems: ChartProblems;
-  /** The Arduino code made from the chart, to show. */
+  /** The code made from the chart, to show, and what it is: "Arduino" or "C". */
   code: string;
+  codeLanguage: string;
   /** While the flowchart runs: the running block, whether it's paused there, and the variables' values. */
   running: { block: string | null; paused: boolean; variables: Record<string, VariableValue> } | null;
   breakpoints: ReadonlySet<string>;
@@ -41,7 +42,7 @@ interface Props {
 }
 
 export function FlowchartEditor(props: Props) {
-  const { chart, onChange, pins, parts, problems, code, running, breakpoints, onToggleBreakpoint } = props;
+  const { chart, onChange, pins, parts, problems, code, codeLanguage, running, breakpoints, onToggleBreakpoint } = props;
   const [selected, setSelected] = useState<string | null>(null);
 
   const insert = (list: ListKey, index: number, type: BlockType, partId?: string) => {
@@ -155,7 +156,7 @@ export function FlowchartEditor(props: Props) {
         </div>
 
         <details className="fc-code" onClick={(event) => event.stopPropagation()}>
-          <summary>Arduino code made from this flowchart</summary>
+          <summary>{codeLanguage} code made from this flowchart</summary>
           <pre>{code}</pre>
         </details>
 

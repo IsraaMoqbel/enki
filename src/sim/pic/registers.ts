@@ -1,9 +1,11 @@
-// The PIC16F877A's registers and their bits, from its datasheet (DS39582B), Table 2-1 and the register descriptions.
-// scripts/pic-registers.ts writes the compile server's C header from them, and flowchart variables can't take their
-// names.
+// The PIC chips' registers and their bits, from their datasheets: the PIC16F877A's (DS39582B), Table 2-1, and the
+// PIC16F84A's (DS35007), Table 2-1, with the register descriptions. scripts/pic-registers.ts writes the compile
+// server's C headers from them, and flowchart variables can't take their names.
 
 /** Name, data address, and bit names from bit 0 (null for a bit with no name). Registers without bits have []. */
-export const REGISTERS: [string, number, (string | null)[]][] = [
+export type RegisterTable = [string, number, (string | null)[]][];
+
+export const PIC16F877A_REGISTERS: RegisterTable = [
   ['INDF', 0x00, []],
   ['TMR0', 0x01, []],
   ['PCL', 0x02, []],
@@ -70,9 +72,28 @@ function bits(prefix: string): string[] {
   return Array.from({ length: 8 }, (_, bit) => `${prefix}${bit}`);
 }
 
-/** Every name the C header gives programs: registers, their NAMEbits unions, and the bits with a name of their own. */
+export const PIC16F84A_REGISTERS: RegisterTable = [
+  ['INDF', 0x00, []],
+  ['TMR0', 0x01, []],
+  ['PCL', 0x02, []],
+  ['STATUS', 0x03, ['C', 'DC', 'Z', 'nPD', 'nTO', 'RP0', 'RP1', 'IRP']],
+  ['FSR', 0x04, []],
+  ['PORTA', 0x05, ['RA0', 'RA1', 'RA2', 'RA3', 'RA4', null, null, null]],
+  ['PORTB', 0x06, bits('RB')],
+  ['EEDATA', 0x08, []],
+  ['EEADR', 0x09, []],
+  ['PCLATH', 0x0a, []],
+  ['INTCON', 0x0b, ['RBIF', 'INTF', 'TMR0IF', 'RBIE', 'INTE', 'TMR0IE', 'EEIE', 'GIE']],
+  ['OPTION_REG', 0x81, ['PS0', 'PS1', 'PS2', 'PSA', 'T0SE', 'T0CS', 'INTEDG', 'nRBPU']],
+  ['TRISA', 0x85, [...bits('TRISA').slice(0, 5), null, null, null]],
+  ['TRISB', 0x86, bits('TRISB')],
+  ['EECON1', 0x88, ['RD', 'WR', 'WREN', 'WRERR', 'EEIF', null, null, null]],
+  ['EECON2', 0x89, []],
+];
+
+/** Every name the C headers give programs: registers, their NAMEbits unions, and the bits with a name of their own. */
 export const REGISTER_NAMES: ReadonlySet<string> = new Set(
-  REGISTERS.flatMap(([name, , bits]) => [
+  [...PIC16F877A_REGISTERS, ...PIC16F84A_REGISTERS].flatMap(([name, , bits]) => [
     name,
     ...(bits.length ? [`${name}bits`] : []),
     ...bits.filter((bit): bit is string => bit !== null && !NO_MACRO.has(bit)),

@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import { Circuit } from '../circuit';
+import { PIC16F84A } from './chips';
+import { PicBoard } from './picBoard';
 import { ERASED } from './picHex';
 import { INTCON, STATUS } from './picCpu';
+import { assemble } from './testAssembler';
 import { changes, intervals, pic, withInterrupts } from './testBoard';
 import { TMR0 } from './timer0';
 
@@ -399,5 +402,58 @@ describe('the watchdog timer', () => {
     board.run(1);
     expect(board.cpu.read(0x70)).toBe(55);
     expect(board.cpu.read(0x71) & (TO | PD)).toBe(0);
+  });
+});
+
+describe('the PIC16F84A', () => {
+  const pic84 = (source: string) => {
+    const { words } = assemble(source, PIC16F84A.programWords);
+    return new PicBoard({ chip: PIC16F84A, clockHz: 4_000_000 }, { words, config: 0x3ff1 });
+  };
+
+  test('its 68 bytes of RAM appear in both banks, and banks 2 and 3 reach banks 0 and 1', () => {
+    const board = pic84('goto $');
+    board.cpu.write(0x20, 0x5a);
+    expect(board.cpu.read(0xa0)).toBe(0x5a);
+    expect(board.cpu.read(0x120)).toBe(0x5a);
+    expect(board.cpu.read(0x1a0)).toBe(0x5a);
+    board.cpu.write(0x186, 0x0f);
+    expect(board.cpu.read(0x86)).toBe(0x0f); // TRISB
+    // Past the RAM (0x50–0x7F) nothing answers.
+    board.cpu.write(0x50, 0x12);
+    expect(board.cpu.read(0x50)).toBe(0);
+  });
+
+  test('Timer0 and PORTB blink an LED on RB0', () => {
+    // W and STATUS are saved in the last two bytes of its RAM, as withInterrupts' 0x7C and 0x7D aren't there.
+    const board = pic84(`
+        org 0
+        goto main
+        org 4
+        movwf 0x4f
+        swapf status, w
+        movwf 0x4e
+        bcf intcon, tmr0if
+        movlw 0x01
+        xorwf portb, f
+        swapf 0x4e, w
+        movwf status
+        swapf 0x4f, f
+        swapf 0x4f, w
+        retfie
+      main:
+        bsf status, rp0
+        bcf trisb, 0
+        movlw 0x07 ; Timer0 counts instruction cycles, prescaler 1:256
+        movwf option_reg
+        bcf status, rp0
+        bsf intcon, tmr0ie
+        bsf intcon, gie
+      loop:
+        goto loop`);
+    // The first change is RB0 becoming an output; then it toggles every 256 × 256 µs.
+    const toggles = changes(board, 'RB0', 0.4).slice(1);
+    expect(toggles.length).toBe(6);
+    for (const interval of intervals(toggles)) expect(interval).toBeCloseTo(0.065536, 5);
   });
 });

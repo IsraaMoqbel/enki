@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
-import { BOARD_IDS, type BoardId, type Diagnostic } from '../shared/compileApi';
+import { BOARD_IDS, type BoardId, type Diagnostic, type PicBoardId } from '../shared/compileApi';
 import { unlockSound } from './audio/sound';
 import { BoardView } from './BoardView';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
-import { EXAMPLES, PIC_STARTER, type Example } from './examples/examples';
+import { EXAMPLES, picStarter, type Example } from './examples/examples';
 import { generateArduino } from './flowchart/codegen';
 import { generatePic } from './flowchart/picCodegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
@@ -27,11 +27,8 @@ export function App() {
   const [example, setExample] = useState<Example>(EXAMPLES[0]);
   // Changing this reopens the editor with the example's sketch.
   const [editorKey, setEditorKey] = useState(0);
-  // The Code tab's program for each language, so switching between an Arduino and a PIC keeps both.
-  const [sources, setSources] = useState<Record<BoardModel['language'], string>>({
-    arduino: EXAMPLES[0].sketch,
-    c: PIC_STARTER,
-  });
+  // The Code tab's program for the Arduino boards and for each PIC chip, so switching boards keeps them all.
+  const [sources, setSources] = useState<Record<string, string>>({ arduino: EXAMPLES[0].sketch });
   const [view, setView] = useState<'code' | 'flowchart'>(EXAMPLES[0].flowchart ? 'flowchart' : 'code');
   const [flowchart, setFlowchart] = useState<Flowchart>(EXAMPLES[0].flowchart ?? EMPTY_FLOWCHART);
   const [parts, setParts] = useState<PartConfig[]>(EXAMPLES[0].parts);
@@ -45,20 +42,29 @@ export function App() {
   const circuit = useCircuit(program, parts, breakpoints);
   const paused = circuit.debug?.mode === 'paused';
   const board = BOARDS[boardId];
-  const source = sources[board.language];
-  const setSource = (text: string) => setSources((old) => ({ ...old, [board.language]: text }));
-  // The examples are Arduino sketches; PIC examples come in week 17. Flowcharts on a PIC run without the debugger
-  // until week 15.
+  // The examples are Arduino sketches; PIC examples come in week 17.
   const arduino = board.language === 'arduino';
+  const pic = arduino ? undefined : (boardId as PicBoardId);
+  const sourceKey = pic ?? 'arduino';
+  const source = sources[sourceKey] ?? picStarter(pic!);
+  const setSource = (text: string) => setSources((old) => ({ ...old, [sourceKey]: text }));
+  // A flowchart runs in debug mode, so its running block shows and it can pause, step and stop at breakpoints.
+  const debugCode = () =>
+    pic
+      ? generatePic(flowchart, parts, { pins: board.pins, chip: pic, debug: true })
+      : generateArduino(flowchart, parts, { pins: board.pins, debug: true });
   const pinUsers = countPinUsers(parts, board);
   const sharedPins = new Set([...pinUsers].filter(([, users]) => users > 1).map(([pin]) => pin));
   const chartProblems = useMemo(
-    () => validateChart(flowchart, board.pins, parts, board.language),
-    [flowchart, board, parts],
+    () => validateChart(flowchart, board.pins, parts, pic),
+    [flowchart, board, parts, pic],
   );
   const generated = useMemo(
-    () => (arduino ? generateArduino : generatePic)(flowchart, parts, { pins: board.pins }),
-    [arduino, flowchart, parts, board],
+    () =>
+      pic
+        ? generatePic(flowchart, parts, { pins: board.pins, chip: pic })
+        : generateArduino(flowchart, parts, { pins: board.pins }),
+    [pic, flowchart, parts, board],
   );
 
   /** Compiles and runs what's in the open tab: the sketch, or the code made from the flowchart. */
@@ -73,17 +79,13 @@ export function App() {
       return;
     }
     setStatus('compiling');
-    // A flowchart runs in debug mode, so its running block shows and it can pause, step and stop at breakpoints. On a
-    // PIC it runs as it is, for now.
-    const debugCode =
-      view === 'flowchart' && arduino ? generateArduino(flowchart, parts, { debug: true, pins: board.pins }) : null;
-    const flowchartCode = view === 'flowchart' && !arduino ? generated.code : null;
+    const debug = view === 'flowchart' ? debugCode() : null;
     try {
-      const result = await compileSketch(debugCode?.code ?? flowchartCode ?? source, boardId, debugCode !== null);
+      const result = await compileSketch(debug?.code ?? source, boardId, debug !== null);
       setDiagnostics(result.diagnostics);
       if (result.ok) {
         const variables = flowchart.variables.map((v) => ({ name: v.name, type: v.type, location: result.symbols?.[v.name] }));
-        setProgram({ board: boardId, hex: result.hex, debug: debugCode ? { blockIds: debugCode.blockIds, variables } : undefined });
+        setProgram({ board: boardId, hex: result.hex, debug: debug ? { blockIds: debug.blockIds, variables } : undefined });
         setStatus('running');
       } else {
         setStatus('failed');
@@ -113,8 +115,8 @@ export function App() {
     const taken = new Set(SERIAL_PINS);
     setParts(parts.map((part) => fitPartToBoard(part, to, from, taken)));
     setFlowchart((chart) => changePins(chart, (pin) => samePin(pin, from, to) ?? pin));
-    if (BOARDS[id].language !== board.language) {
-      // The editor shows the other language's program.
+    if (BOARDS[id].language !== 'arduino' || !arduino) {
+      // The editor shows the new board's program.
       setEditorKey((key) => key + 1);
       setDiagnostics([]);
     }
@@ -229,6 +231,7 @@ export function App() {
               parts={parts}
               problems={chartProblems}
               code={generated.code}
+              codeLanguage={arduino ? 'Arduino' : 'C'}
               running={
                 circuit.debug && { block: circuit.debug.current, paused, variables: circuit.debug.variables }
               }
@@ -284,12 +287,19 @@ export function App() {
             <span>Add</span>
             {Object.values(PART_TYPES).map((type) => {
               const noI2c = type.kind === 'lcd' && !board.i2c;
+              const noPin = type.pins.some((partPin) => !board.pins.some(partPin.fits));
               return (
                 <button
                   key={type.kind}
                   onClick={() => addPart(type.kind)}
-                  disabled={noI2c}
-                  title={noI2c ? `${board.name} has no I2C, which the LCD needs` : undefined}
+                  disabled={noI2c || noPin}
+                  title={
+                    noI2c
+                      ? `${board.name} has no I2C, which the LCD needs`
+                      : noPin
+                        ? `${board.name} has no pin that fits a ${type.name.toLowerCase()}`
+                        : undefined
+                  }
                 >
                   + {type.name}
                 </button>

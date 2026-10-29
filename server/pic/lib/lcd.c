@@ -2,6 +2,8 @@
 #include <delay.h>
 #include "enki_private.h"
 
+#ifdef ENKI_HAS_MSSP
+
 /* I2C through the MSSP module, to a PCF8574 whose outputs drive the LCD as LiquidCrystal_I2C does. */
 
 #define BACKLIGHT 0x08
@@ -63,3 +65,5 @@ void lcd_set_cursor(unsigned char address, unsigned char column, unsigned char r
 void lcd_print_text(unsigned char address, const char *text) {
   while (*text) enki_lcd_send(address, *text++, LCD_DATA);
 }
+
+#endif

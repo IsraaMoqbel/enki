@@ -35,8 +35,13 @@ const INTERRUPT_VECTOR = 0x0004;
 const STACK_LEVELS = 8;
 /** One instruction cycle is four oscillator periods (section 15.0). */
 const CLOCKS_PER_CYCLE = 4;
-/** What `home` holds for an address with no register. */
+/** What `resolve` gives for INDF reached through INDF, which has no register. */
 const NOTHING = -1;
+/**
+ * `home` holds −2 − address for an unimplemented address: there's no register, so it reads 0 and ignores writes, but
+ * hooks on it still see the program's accesses (Enki's debugger listens at unimplemented addresses).
+ */
+const unimplemented = (address: number) => -2 - address;
 
 function checkAddress(address: number): number {
   if (!Number.isInteger(address) || address < 0 || address > 0x1ff) {
@@ -98,7 +103,7 @@ export class PicCpu {
   cycles = 0;
   /** Between SLEEP and waking up, the oscillator is stopped and no instructions run (section 14.14). */
   sleeping = false;
-  /** Where each data address is stored in `data`, or NOTHING. */
+  /** Where each data address is stored in `data`, or below 0 for an unimplemented one (see `unimplemented`). */
   private readonly home = new Int16Array(0x200);
   /** The stack is a circular buffer: a ninth push overwrites the first (section 2.3.2). */
   private readonly stack = new Uint16Array(STACK_LEVELS);
@@ -118,13 +123,22 @@ export class PicCpu {
     this.program = program.words;
     this.config = program.config;
     this.home.forEach((_, address) => (this.home[address] = address));
-    for (const [first, last, target] of chip.mirrors) {
-      for (let address = first; address <= last; address++) this.home[address] = target + address - first;
+    for (const [first, last] of chip.unimplemented) {
+      for (let address = first; address <= last; address++) this.home[address] = unimplemented(address);
     }
-    for (const [first, last] of chip.unimplemented) this.home.fill(NOTHING, first, last + 1);
+    // A mirror reaches wherever its target goes, so later mirrors can build on earlier ones.
+    for (const [first, last, target] of chip.mirrors) {
+      for (let address = first; address <= last; address++) this.home[address] = this.home[target + address - first];
+    }
     // Power-on values (Table 2-1); bits it calls unknown start at 0. Peripherals set their own registers.
     this.data[STATUS] = TO | PD;
     this.data[OPTION_REG] = 0xff;
+  }
+
+  /** What data address `address` holds, without the side effects of a read hook: 0 for an unimplemented one. */
+  peek(address: number): number {
+    const home = this.home[checkAddress(address)];
+    return home < 0 ? 0 : home === PCL ? this.pc & 0xff : this.data[home];
   }
 
   /** Reads data address `address` (0x000–0x1FF) as an instruction would: through mirrors, INDF and read hooks. */
@@ -436,8 +450,8 @@ export class PicCpu {
   }
 
   /**
-   * Where data address `address` is stored, or NOTHING. INDF stands for the register at IRP:FSR (section 2.5);
-   * INDF reached that way reads 0 and ignores writes.
+   * Where data address `address` is stored, below 0 if nowhere. INDF stands for the register at IRP:FSR (section
+   * 2.5); INDF reached that way reads 0 and ignores writes.
    */
   private resolve(address: number): number {
     const home = this.home[address];
@@ -447,7 +461,10 @@ export class PicCpu {
   }
 
   private load(address: number): number {
-    if (address === NOTHING) return 0;
+    if (address < 0) {
+      const hook = address === NOTHING ? undefined : this.readHooks[unimplemented(address)];
+      return hook ? hook(unimplemented(address)) & 0xff : 0;
+    }
     if (address === PCL) return this.pc & 0xff;
     const hook = this.readHooks[address];
     return hook ? hook(address) & 0xff : this.data[address];
@@ -455,9 +472,11 @@ export class PicCpu {
 
   /** Stores `value` at a resolved address. `keepFlags` is for instructions that set Z, DC or C themselves. */
   private store(address: number, value: number, keepFlags = false): void {
+    if (address < 0) {
+      if (address !== NOTHING) this.writeHooks[unimplemented(address)]?.(value, 0, unimplemented(address));
+      return;
+    }
     switch (address) {
-      case NOTHING:
-        return;
       case PCL:
         // A write to PCL takes PC<12:8> from PCLATH<4:0> (Figure 2-5): this is how a computed goto jumps.
         this.pc = ((this.data[PCLATH] & 0x1f) << 8) | value;

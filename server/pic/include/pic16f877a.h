@@ -1,7 +1,7 @@
 /*
  * PIC16F877A registers for SDCC, from the PIC16F877A datasheet (DS39582B). Each register is a variable at its data
- * address, and its bits are fields of NAMEbits: PORTBbits.RB0, ADCON0bits.GO_DONE. Most bits also have a name of
- * their own (RB0, TRISB0, GIE, TMR1IF), as in Microchip's XC8 compiler, so code from XC8 tutorials reads the same.
+ * address, and its bits are fields of NAMEbits: PORTBbits.RB0, INTCONbits.GIE. Most bits also have a name of their
+ * own (RB0, TRISB0, GIE), as in Microchip's XC8 compiler, so code from XC8 tutorials reads the same.
  * Written by scripts/pic-registers.ts; edit that, not this file.
  */
 #ifndef ENKI_PIC16F877A_H
@@ -720,9 +720,20 @@ extern __at(0x18C) volatile __EECON1bits_t EECON1bits;
 #define EEPGD EECON1bits.EEPGD
 
 extern __at(0x18D) __sfr EECON2;
+/* Enki's debugger: code made from a flowchart in debug mode reports each block to these unimplemented registers,
+ * which a real chip ignores. */
+extern __at(0x095) __sfr ENKI_BLOCK_LOW;
+extern __at(0x096) __sfr ENKI_BLOCK_HIGH;
+extern __at(0x097) __sfr ENKI_REPORT;
+
+/* What the chip has beyond Timer0 and its ports, for Enki's library (enki.h). */
+#define ENKI_HAS_TIMER1
+#define ENKI_HAS_CCP
+#define ENKI_HAS_ADC
+#define ENKI_HAS_MSSP
 
 /*
- * The configuration word, at program address 0x2007 (Register 14-1). Combine settings with &:
+ * The configuration word, at program address 0x2007. Combine settings with &:
  *   __code unsigned int __at(_CONFIG) config = _XT_OSC & _WDT_OFF & _PWRTE_ON & _BOREN_OFF & _LVP_OFF;
  * A setting left out stays as on an unprogrammed chip: RC oscillator, watchdog timer on.
  */

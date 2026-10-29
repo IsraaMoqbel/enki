@@ -58,7 +58,8 @@ export function newPart(
 /**
  * Keeps each of the part's pins if the board has it and it fits. Otherwise moves it to the pin with the same Arduino
  * number on the board it came from (`from`), so PD2 on a bare ATmega328P becomes 2 on an Uno, or else to the first
- * pin that fits and isn't in `taken`. Adds the pins the part ends up on to `taken`.
+ * pin that fits and isn't in `taken`. Adds the pins the part ends up on to `taken`. A pin with nothing to fit on the
+ * board stays as it is.
  */
 export function fitPartToBoard(
   part: PartConfig,
@@ -72,7 +73,9 @@ export function fitPartToBoard(
     if (!fits(pins[partPin.id])) {
       const same = samePin(pins[partPin.id], from, boardPins);
       const choices = boardPins.filter(partPin.fits);
-      pins[partPin.id] = fits(same) ? same! : (choices.find((pin) => !taken.has(pin.name)) ?? choices[0]).name;
+      // With no pin that fits (a knob on a chip with no A/D), the part keeps its pin and isn't connected.
+      const free = choices.find((pin) => !taken.has(pin.name)) ?? choices[0];
+      if (fits(same) || free) pins[partPin.id] = fits(same) ? same! : free.name;
     }
     taken.add(pins[partPin.id]);
   }

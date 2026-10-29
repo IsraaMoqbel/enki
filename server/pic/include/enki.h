@@ -1,7 +1,7 @@
 /*
- * Enki's library for PIC programs: what Arduino's core and libraries do for the parts, written for the PIC16F877A on
- * a 4 MHz crystal. Code made from flowcharts uses it; your own programs can too. The compile server links it into
- * programs that include this header.
+ * Enki's library for PIC programs: what Arduino's core and libraries do for the parts, written for the PIC16F877A and
+ * PIC16F84A on a 4 MHz crystal. Code made from flowcharts uses it; your own programs can too. The PIC16F84A has only
+ * Timer0, so it has delay, tones, seven-segment displays and random, but not the functions that need more.
  *
  * enki_start() must run first. It starts Timer1 counting microseconds and turns interrupts on; the library's
  * interrupt routine is the program's, so a program that includes enki.h can't have one of its own. Timers in use:
@@ -12,7 +12,11 @@
 #define ENKI_H
 
 #include <stdbool.h>
+#if defined(__SDCC_PIC16F84A)
+#include <pic16f84a.h>
+#else
 #include <pic16f877a.h>
+#endif
 
 #define HIGH 1
 #define LOW 0

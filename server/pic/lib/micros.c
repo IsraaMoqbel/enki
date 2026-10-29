@@ -1,6 +1,8 @@
 /* Enki's library: micros(), from Timer1 and its overflows. */
 #include "enki_private.h"
 
+#ifdef ENKI_HAS_TIMER1
+
 unsigned int enki_timer1(void) {
   unsigned char low, high;
   do {
@@ -25,3 +27,5 @@ unsigned long micros(void) {
   GIE = 1;
   return ((unsigned long)high << 16) | ((unsigned int)upper << 8) | low;
 }
+
+#endif

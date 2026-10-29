@@ -24,7 +24,7 @@ test('a traffic light: pins as the chip’s bits, setup() and loop() run from ma
       { id: 'c', type: 'writePin', pin: 'RB0', level: 'LOW' },
     ]),
     [],
-    { pins },
+    { pins, chip: 'pic16f877a' },
   );
   expect(code).toBe(`// Made from a flowchart in Enki. Edits here don’t change the flowchart.
 
@@ -84,7 +84,7 @@ test('parts: their library calls, globals and setup, and the A/D set up for the 
       { variables: [{ name: 'count', type: 'whole', initial: '0' }] },
     ),
     parts,
-    { pins },
+    { pins, chip: 'pic16f877a' },
   );
   expect(code).toContain('const unsigned char arm = PIN_RB3;  // arm\'s signal pin\nconst unsigned char screen = 0x3F;  // screen\'s I2C address\n');
   // The buttons share one line for PORTB's pull-ups.
@@ -112,8 +112,32 @@ test('expressions: digitalRead reads the pin’s bit, analogRead its A/D channel
   const { code } = generatePic(
     chart([{ id: 'w', type: 'while', condition: 'digitalRead(RB2) == HIGH and analogRead(RE0) > random(6)', body: [] }]),
     [],
-    { pins },
+    { pins, chip: 'pic16f877a' },
   );
   expect(loopBody(code)).toEqual(['while (RB2 == HIGH && analog_read(5) > random(0, 6)) {', '}']);
   expect(code).toContain('ADCON1 = 0x89;  // AN0, AN1, AN2, AN3, AN4 and AN5 analog, right justified; the rest digital');
+});
+
+test('on the PIC16F84A: its own header and configuration word, and no A/D to set up', () => {
+  const { code } = generatePic(chart([{ id: 'a', type: 'writePin', pin: 'RB0', level: 'HIGH' }]), [], {
+    pins: BOARDS.pic16f84a.pins,
+    chip: 'pic16f84a',
+  });
+  expect(code).toContain('#include <pic16f84a.h>\n#include <enki.h>\n');
+  expect(code).toContain('config = _XT_OSC & _WDT_OFF & _PWRTE_ON;');
+  expect(code).toContain('void setup(void) {\n  TRISB0 = 0;  // RB0 is an output\n}');
+});
+
+test('debug mode reports each block at the chip’s debug port, and makes variables volatile', () => {
+  const { code, blockIds } = generatePic(
+    chart([{ id: 'w', type: 'while', condition: 'count < 3', body: [{ id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' }] }], {
+      variables: [{ name: 'count', type: 'whole', initial: '0' }],
+    }),
+    [],
+    { pins, chip: 'pic16f877a', debug: true },
+  );
+  expect(code).toContain('#define enki_at(block) (ENKI_BLOCK_LOW = (block) & 0xFF, ENKI_BLOCK_HIGH = (block) >> 8, ENKI_REPORT = 1)');
+  expect(code).toContain('volatile long count = 0;');
+  expect(blockIds).toEqual(['w', 'add']);
+  expect(loopBody(code)).toEqual(['while (enki_at(0), count < 3) {', '  enki_at(1);', '  count = count + 1;', '}']);
 });

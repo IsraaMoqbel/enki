@@ -35,6 +35,16 @@ describe('ATtiny85', () => {
   });
 });
 
+test('samePin moves a pin to the PIC pin that stands in for its Arduino number, and back', () => {
+  expect(samePin('2', BOARDS.uno.pins, BOARDS.pic16f877a.pins)).toBe('RB0');
+  expect(samePin('5', BOARDS.uno.pins, BOARDS.pic16f877a.pins)).toBe('RC2');
+  expect(samePin('A0', BOARDS.uno.pins, BOARDS.pic16f877a.pins)).toBe('RA0');
+  expect(samePin('RB0', BOARDS.pic16f877a.pins, BOARDS.uno.pins)).toBe('2');
+  expect(samePin('RB0', BOARDS.pic16f877a.pins, BOARDS.pic16f84a.pins)).toBe('RB0');
+  expect(samePin('RD5', BOARDS.pic16f877a.pins, BOARDS.pic16f877a.pins)).toBe('RD5');
+  expect(samePin('5', BOARDS.uno.pins, BOARDS.pic16f84a.pins)).toBeUndefined();
+});
+
 test('samePin keeps a pin’s Arduino number across boards', () => {
   expect(samePin('3', BOARDS.uno.pins, BOARDS.attiny85.pins)).toBe('PB3');
   expect(samePin('13', BOARDS.uno.pins, BOARDS.atmega328p.pins)).toBe('PB5');
@@ -82,6 +92,16 @@ describe('pin tables', () => {
     expect(names('pic16f877a', 'pwm')).toEqual(['RC1', 'RC2']);
     const onPackage = chip!.pins.map((label) => label.split(' ')[0]);
     expect(onPackage).toHaveLength(40);
+    for (const pin of pins) expect(onPackage.filter((name) => name === pin.name), pin.name).toHaveLength(1);
+  });
+
+  test('PIC16F84A: RA0–RA4 and RB0–RB7 on its DIP-18 package, with pull-ups on PORTB only', () => {
+    const { pins, chip } = BOARDS.pic16f84a;
+    expect(pins.map((pin) => pin.name).join(' ')).toBe('RA0 RA1 RA2 RA3 RA4 RB0 RB1 RB2 RB3 RB4 RB5 RB6 RB7');
+    expect(pins.filter((pin) => pin.analog || pin.pwm)).toEqual([]);
+    expect(pins.filter((pin) => pin.pullUp).map((pin) => pin.name)).toEqual(names('pic16f84a', 'digital').slice(5));
+    const onPackage = chip!.pins.map((label) => label.split(' ')[0]);
+    expect(onPackage).toHaveLength(18);
     for (const pin of pins) expect(onPackage.filter((name) => name === pin.name), pin.name).toHaveLength(1);
   });
 

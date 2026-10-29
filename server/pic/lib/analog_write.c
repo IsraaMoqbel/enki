@@ -1,6 +1,8 @@
 /* Enki's library: analog_write(), by PWM on CCP1 (RC2) or CCP2 (RC1). */
 #include "enki_private.h"
 
+#ifdef ENKI_HAS_CCP
+
 void analog_write(unsigned char pin, unsigned char value) {
   // A period is (PR2 + 1) × 4 = 1000 steps of the duty cycle (PR2 = 249, with a 1:4 prescaler: 1 kHz).
   unsigned int duty = ((unsigned long)value * 1000 + 127) / 255;
@@ -19,3 +21,5 @@ void analog_write(unsigned char pin, unsigned char value) {
     CCP2CON = 0x0C | low;
   }
 }
+
+#endif

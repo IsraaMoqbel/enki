@@ -1,6 +1,8 @@
 /* Enki's library: lcd_print_number(). */
 #include "enki_private.h"
 
+#ifdef ENKI_HAS_MSSP
+
 void lcd_print_number(unsigned char address, long number) {
   char digits[10];
   unsigned char count = 0;
@@ -15,3 +17,5 @@ void lcd_print_number(unsigned char address, long number) {
   } while (value);
   while (count) enki_lcd_send(address, digits[--count], LCD_DATA);
 }
+
+#endif

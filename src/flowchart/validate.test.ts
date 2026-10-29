@@ -152,7 +152,7 @@ test('checks variable names and start values', () => {
 test('variables can’t take the names of PIC registers and their bits', () => {
   const names = ['PORTB', 'GIE', 'TRISB0', 'RB0', 'ADCON0bits', 'lcd_init'];
   const variables = names.map((name) => ({ name, type: 'whole' as const, initial: '0' }));
-  const { variables: problems } = validateChart({ variables, setup: [], loop: [] }, BOARDS.pic16f877a.pins, [], 'c');
+  const { variables: problems } = validateChart({ variables, setup: [], loop: [] }, BOARDS.pic16f877a.pins, [], 'pic16f877a');
   expect(problems.size).toBe(variables.length);
 });
 
@@ -167,7 +167,7 @@ describe('on the PIC', () => {
       { id: 'ra1', type: 'writePin', pin: 'RA1', level: 'HIGH' },
       { id: 'ra2', type: 'writePin', pin: 'RA2', level: 'HIGH' },
     ];
-    const { blocks } = validateChart({ variables: [], setup: [], loop }, pins, [knob], 'c');
+    const { blocks } = validateChart({ variables: [], setup: [], loop }, pins, [knob], 'pic16f877a');
     expect([...blocks.keys()]).toEqual(['ra1']);
     expect(blocks.get('ra1')).toContain('RA1 is analog on the PIC while AN3 is read');
     // On an Arduino board the same chart has no problem of the kind.
@@ -183,8 +183,31 @@ describe('on the PIC', () => {
       { id: 'dim', type: 'partAction', partId: 'led', action: 'brightness', settings: { level: '100' } },
       { id: 'turn', type: 'partAction', partId: 'servo', action: 'turn', settings: { angle: '90' } },
     ];
-    const { blocks } = validateChart({ variables: [], setup: [], loop }, pins, parts, 'c');
+    const { blocks } = validateChart({ variables: [], setup: [], loop }, pins, parts, 'pic16f877a');
     expect(blocks.get('dim')).toContain('need CCP2');
     expect(blocks.has('turn')).toBe(false);
+  });
+});
+
+test('on the PIC16F84A, parts and functions that need what it hasn’t got have a problem', () => {
+  const parts: PartConfig[] = [
+    { id: 'arm', kind: 'servo', name: 'arm', pins: { signal: 'RB3' } },
+    { id: 'eye', kind: 'ultrasonic', name: 'eye', pins: { trig: 'RB4', echo: 'RB5' } },
+    { id: 'screen', kind: 'lcd', name: 'screen', pins: {} },
+    { id: 'led', kind: 'led', name: 'lamp', pins: { pin: 'RB0' } },
+  ];
+  const loop: Block[] = [
+    { id: 'turn', type: 'partAction', partId: 'arm', action: 'turn', settings: { angle: '90' } },
+    { id: 'far', type: 'if', condition: 'eye.distance > 10', then: [], else: [] },
+    { id: 'time', type: 'delay', milliseconds: 'millis() % 100' },
+    { id: 'show', type: 'partAction', partId: 'screen', action: 'clear', settings: {} },
+    { id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} },
+  ];
+  const { blocks } = validateChart({ variables: [], setup: [], loop }, BOARDS.pic16f84a.pins, parts, 'pic16f84a');
+  expect(Object.fromEntries(blocks)).toEqual({
+    turn: 'The PIC16F84A has no Timer1, which servos need',
+    far: 'The PIC16F84A has no Timer1, which distance readings need',
+    time: 'The PIC16F84A has no Timer1, which millis() needs',
+    show: 'The PIC16F84A has no I2C, which the LCD needs',
   });
 });

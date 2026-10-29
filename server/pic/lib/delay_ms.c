@@ -1,9 +1,27 @@
 /*
  * Enki's delays (delay.h). They wait in assembly loops whose sizes the preprocessor works out from _XTAL_FREQ, so
  * each takes a known number of instruction cycles (FOSC / 4). The *_FIXED numbers are what SDCC's code around the
- * loops takes, measured on Enki's simulator; server/server.test.ts checks the delays.
+ * loops takes, measured on Enki's simulator; server/server.test.ts checks the delays. They differ by chip: gpasm's
+ * BANKSEL is one instruction on the PIC16F84A, which has two banks, and two on the PIC16F877A, which has four.
  */
 #include <delay.h>
+
+#if defined(__SDCC_PIC16F84A)
+#define MS_FIXED 13
+#define CALL_FIXED 16
+#define SHORT_CYCLES 44
+#define LONG_CYCLES 61
+/* SDCC's code for a chunk takes 17 cycles; 3 cycles of padding make it a whole number of 4 µs passes. */
+#define CHUNK_CYCLES 20
+#define CHUNK_PAD 3
+#else
+#define MS_FIXED 16
+#define CALL_FIXED 23
+#define SHORT_CYCLES 60
+#define LONG_CYCLES 82
+#define CHUNK_CYCLES 28
+#define CHUNK_PAD 0
+#endif
 
 #define CYCLES_PER_MS (_XTAL_FREQ / 4000)
 #define CYCLES_PER_US (_XTAL_FREQ / 4000000)
@@ -21,8 +39,6 @@ static unsigned char count[2];
 
 /* Each millisecond's loop leaves MS_FIXED cycles for the C loop around it; the first also leaves CALL_FIXED for the
  * call and the return. */
-#define MS_FIXED 16
-#define CALL_FIXED 23
 #define REST (CYCLES_PER_MS - MS_FIXED)
 #define FIRST (CYCLES_PER_MS - MS_FIXED - CALL_FIXED)
 
@@ -112,9 +128,9 @@ static void wait_passes(void) {
  * What SDCC's code around the loops takes, in microseconds: a call under 256 µs (SHORT_FIXED), a longer call
  * (LONG_FIXED), and each 1024 µs chunk of a longer call (CHUNK_FIXED).
  */
-#define SHORT_FIXED (60 / CYCLES_PER_US)
-#define LONG_FIXED (82 / CYCLES_PER_US)
-#define CHUNK_FIXED (28 / CYCLES_PER_US)
+#define SHORT_FIXED (SHORT_CYCLES / CYCLES_PER_US)
+#define LONG_FIXED (LONG_CYCLES / CYCLES_PER_US)
+#define CHUNK_FIXED (CHUNK_CYCLES / CYCLES_PER_US)
 
 void delay_us(unsigned int us) {
   unsigned char low = us;
@@ -127,6 +143,16 @@ void delay_us(unsigned int us) {
   }
   us -= LONG_FIXED;
   while (us >= 1024) {
+#if CHUNK_PAD
+    __asm
+#if CHUNK_PAD & 1
+      NOP
+#endif
+#if CHUNK_PAD & 2
+      GOTO    $ + 1
+#endif
+    __endasm;
+#endif
     us -= 1024;
     count[0] = (1024 - CHUNK_FIXED) / 4;
     wait_passes();

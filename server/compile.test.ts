@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { parseDiagnostics, parseSdccDiagnostics, parseSymbols } from './compile.ts';
+import { explainLinkError, parseDiagnostics, parsePicSymbols, parseSdccDiagnostics, parseSymbols } from './compile.ts';
 
 test('parseSymbols reads data variables and skips code and markers', () => {
   const output = [
@@ -42,4 +42,40 @@ test('parseSdccDiagnostics reads SDCC and preprocessor messages, with a column w
     { line: 7, column: 11, severity: 'error', message: "syntax error: token -> ';'" },
     { line: 1, column: 10, severity: 'error', message: 'missing.h: No such file or directory' },
   ]);
+});
+
+test('parsePicSymbols takes addresses from the map and sizes from the assembly, for the program’s own variables', () => {
+  const map = [
+    '                   _count   0x000131       data     extern sketch.asm',
+    '                    _even   0x00014d       data     extern sketch.asm',
+    '                    _zero   0x000129       data     extern sketch.asm',
+    '        _enki_servo_count   0x000155       data     extern isr.asm',
+    '                    _main   0x000123    program     extern sketch.asm',
+  ].join('\n');
+  const assembly = [
+    'UD_sketch_0\tudata',
+    '_zero\tres\t4',
+    '',
+    'IDD_sketch_0\tidata',
+    '_count',
+    '\tdb\t0xfd, 0xff, 0xff, 0xff\t; -3',
+    '',
+    'IDD_sketch_2\tidata',
+    '_even',
+    '\tdb\t0x01\t;  1',
+    '',
+  ].join('\n');
+  expect(parsePicSymbols(map, assembly)).toEqual({
+    count: { address: 0x131, size: 4 },
+    even: { address: 0x14d, size: 1 },
+    zero: { address: 0x129, size: 4 },
+  });
+});
+
+test('explainLinkError says whether a PIC program ran out of RAM or of program memory', () => {
+  const ram = 'error: No target memory available for section "UDL_isr_0".';
+  expect(explainLinkError(ram, 'pic16f84a')).toMatch(/^The program needs more RAM than the PIC16F84A has \(68 bytes\)\..*\n\nerror: No target/s);
+  const code = 'error: No target memory available for section "S__fslt____fslt".';
+  expect(explainLinkError(code, 'pic16f877a')).toMatch(/^The program doesn't fit in the PIC16F877A's program memory \(8192 words\)/);
+  expect(explainLinkError('error: something else', 'pic16f84a')).toBe('error: something else');
 });

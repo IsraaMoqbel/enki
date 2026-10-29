@@ -25,7 +25,12 @@ const FQBN: Record<Exclude<BoardId, PicBoardId>, string> = {
 };
 
 /** PIC boards, by the processor SDCC compiles for. */
-const PIC_PROCESSOR: Record<PicBoardId, string> = { pic16f877a: '16f877a' };
+const PIC_PROCESSOR: Record<PicBoardId, string> = { pic16f877a: '16f877a', pic16f84a: '16f84a' };
+/** Each PIC's RAM in bytes and program memory in words, for saying what a program didn't fit in. */
+const PIC_MEMORY: Record<PicBoardId, { ram: number; program: number }> = {
+  pic16f877a: { ram: 368, program: 8192 },
+  pic16f84a: { ram: 68, program: 1024 },
+};
 
 const ARDUINO_CLI = process.env.ARDUINO_CLI ?? 'arduino-cli';
 const AVR_NM = process.env.AVR_NM ?? 'avr-nm';
@@ -54,7 +59,7 @@ export function isBoardId(value: unknown): value is BoardId {
  * Arduino sketch's global variables are in memory.
  */
 export async function compileSketch(source: string, board: BoardId, symbols = false): Promise<CompileResponse> {
-  return isPicBoard(board) ? compilePic(source, board) : compileArduino(source, board, symbols);
+  return isPicBoard(board) ? compilePic(source, board, symbols) : compileArduino(source, board, symbols);
 }
 
 function isPicBoard(board: BoardId): board is PicBoardId {
@@ -95,7 +100,7 @@ export function parseSymbols(output: string): Record<string, VariableLocation> {
  * Compiles a C program for a PIC with SDCC, together with Enki's runtime (server/pic), then assembles and links it
  * with gputils.
  */
-async function compilePic(source: string, board: PicBoardId): Promise<CompileResponse> {
+async function compilePic(source: string, board: PicBoardId, symbols: boolean): Promise<CompileResponse> {
   const processor = PIC_PROCESSOR[board];
   const library = await picLibrary(board);
   const workDir = await mkdtemp(join(tmpdir(), 'enki-'));
@@ -108,10 +113,15 @@ async function compilePic(source: string, board: PicBoardId): Promise<CompileRes
     const assembled = await run(GPASM, ['-c', '-I', PIC_DIR, '-o', 'sketch.o', 'sketch.asm'], workDir);
     if (assembled.failed) return { ok: false, diagnostics, output: assembled.output };
     const lkr = join(PIC_DIR, `${processor}.lkr`);
-    const objects = ['sketch.o', join(library, 'registers.o'), join(library, 'enki.lib'), 'libsdcc.lib'];
-    const linked = await run(GPLINK, ['-w', '-s', lkr, '-I', SDCC_PIC14_LIB, '-o', 'sketch.hex', ...objects], workDir);
-    if (linked.failed) return { ok: false, diagnostics, output: linked.output };
-    return { ok: true, hex: await readFile(join(workDir, 'sketch.hex'), 'utf8'), diagnostics };
+    const registers = join(library, `registers-${processor}.o`);
+    const objects = ['sketch.o', registers, join(library, 'enki.lib'), 'libsdcc.lib'];
+    // -m writes a map of where everything went, which has the variables' addresses.
+    const linked = await run(GPLINK, ['-w', '-m', '-s', lkr, '-I', SDCC_PIC14_LIB, '-o', 'sketch.hex', ...objects], workDir);
+    if (linked.failed) return { ok: false, diagnostics, output: explainLinkError(linked.output, board) };
+    const hex = await readFile(join(workDir, 'sketch.hex'), 'utf8');
+    if (!symbols) return { ok: true, hex, diagnostics };
+    const [map, assembly] = await Promise.all(['sketch.map', 'sketch.asm'].map((file) => readFile(join(workDir, file), 'utf8')));
+    return { ok: true, hex, diagnostics, symbols: parsePicSymbols(map, assembly) };
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }
@@ -133,7 +143,7 @@ const picLibraries = new Map<PicBoardId, Promise<string>>();
 /**
  * Builds Enki's PIC library for a board once per server: each file in server/pic/lib becomes an object in enki.lib,
  * so gplink takes only the ones a program uses (SDCC gives every function RAM of its own, and the chip has little),
- * and registers.c becomes registers.o, which every program links. Returns the folder they're in.
+ * and the chip's registers-<processor>.c becomes an object every program links. Returns the folder they're in.
  */
 function picLibrary(board: PicBoardId): Promise<string> {
   let library = picLibraries.get(board);
@@ -158,10 +168,47 @@ async function buildPicLibrary(board: PicBoardId): Promise<string> {
     return `${name}.o`;
   };
   const objects = await Promise.all(sources.map((file) => build(join(PIC_DIR, 'lib', file))));
-  await build(join(PIC_DIR, 'registers.c'));
+  await build(join(PIC_DIR, `registers-${PIC_PROCESSOR[board]}.c`));
   const archived = await run(GPLIB, ['-c', 'enki.lib', ...objects], folder);
   if (archived.failed) throw new Error(`Enki's PIC library didn't build:\n${archived.output}`);
   return folder;
+}
+
+/**
+ * Says what a program that gplink couldn't place didn't fit in. gplink names the section, such as
+ * 'No target memory available for section "UDL_isr_0"': SDCC's variables are in UD_, UDL_ and IDD_ sections, and the
+ * rest are code.
+ */
+export function explainLinkError(output: string, board: PicBoardId): string {
+  const section = /No target memory available for section "([^"]+)"/.exec(output)?.[1];
+  if (!section) return output;
+  const chip = `PIC${PIC_PROCESSOR[board].toUpperCase()}`;
+  const { ram, program } = PIC_MEMORY[board];
+  const explained = /^(UD|UDL|IDD)_/.test(section)
+    ? `The program needs more RAM than the ${chip} has (${ram} bytes). Each whole number takes 4 bytes, and SDCC's ` +
+      'library takes more for each kind of arithmetic it does, such as % and /. Use fewer variables, or a chip with more RAM.'
+    : `The program doesn't fit in the ${chip}'s program memory (${program} words). Decimals take the most; ` +
+      'use fewer, or a chip with more program memory.';
+  return `${explained}\n\n${output}`;
+}
+
+/**
+ * Reads the program's global variables: addresses from gplink's map, such as
+ * "_count   0x000131   data   extern sketch.asm", and sizes from SDCC's assembly, where a variable is followed by
+ * "res 4" or, with a start value, by "db" lines of its bytes.
+ */
+export function parsePicSymbols(map: string, assembly: string): Record<string, VariableLocation> {
+  const sizes = new Map<string, number>();
+  for (const [, name, size] of assembly.matchAll(/^_(\w+)\s+res\s+(\d+)\s*$/gm)) sizes.set(name, Number(size));
+  for (const [, name, bytes] of assembly.matchAll(/^_(\w+)\s*\n((?:\s+db\s+.*\n)+)/gm)) {
+    sizes.set(name, bytes.split(/[,\n]/).filter((part) => /0x[0-9a-f]+/i.test(part)).length);
+  }
+  const symbols: Record<string, VariableLocation> = {};
+  for (const [, name, address] of map.matchAll(/^\s*_(\w+)\s+0x([0-9a-f]+)\s+data\s+extern\s+sketch\.asm\s*$/gm)) {
+    const size = sizes.get(name);
+    if (size) symbols[name] = { address: Number.parseInt(address, 16), size };
+  }
+  return symbols;
 }
 
 /**

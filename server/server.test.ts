@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { BOARD_IDS, type BoardId, type CompileResponse } from '../shared/compileApi.ts';
-import { COUNTER, DISTANCE_FLOWCHART, DISTANCE_METER, PIC_STARTER, STARTER, TRAFFIC_LIGHT } from '../src/examples/examples.ts';
+import { BOARD_IDS, type BoardId, type CompileResponse, PIC_CLOCK_HZ, type PicBoardId } from '../shared/compileApi.ts';
+import { COUNTER, DISTANCE_FLOWCHART, DISTANCE_METER, picStarter, STARTER, TRAFFIC_LIGHT } from '../src/examples/examples.ts';
 import { generateArduino } from '../src/flowchart/codegen.ts';
 import { generatePic } from '../src/flowchart/picCodegen.ts';
 import { changePins, type Flowchart } from '../src/flowchart/model.ts';
@@ -36,17 +36,26 @@ async function compile(board: BoardId, source: string): Promise<string> {
   return result.hex;
 }
 
-/** Checks a flowchart has no problems on the board, then compiles the code made from it: Arduino C++, or C on a PIC. */
+/** The code made from a flowchart for the board: Arduino C++, or C on a PIC. */
+function generateFor(board: BoardId, chart: Flowchart, parts: PartConfig[], debug = false) {
+  const { pins, language } = BOARDS[board];
+  return language === 'c'
+    ? generatePic(chart, parts, { pins, chip: board as PicBoardId, debug })
+    : generateArduino(chart, parts, { pins, debug });
+}
+
+/** Checks a flowchart has no problems on the board, then compiles the code made from it. */
 async function compileFlowchart(board: BoardId, chart: Flowchart, parts: PartConfig[]): Promise<string> {
   const { pins, language } = BOARDS[board];
-  const problems = validateChart(chart, pins, parts, language);
+  const problems = validateChart(chart, pins, parts, language === 'c' ? (board as PicBoardId) : undefined);
   expect([...problems.blocks.values(), ...problems.variables.values(), ...problems.parts.values()]).toEqual([]);
-  return compile(board, (language === 'c' ? generatePic : generateArduino)(chart, parts, { pins }).code);
+  return compile(board, generateFor(board, chart, parts).code);
 }
 
 /**
  * Examples and tests are written for the Uno. On other boards their pins move to the same Arduino numbers, as the app
- * moves them, and parts with no such pin to free pins. The ATtiny85 has five pins, so tests that need more skip it.
+ * moves them, and parts with no such pin to free pins. The ATtiny85 has five pins, so tests that need more skip it; the
+ * PIC16F84A has no Timer1, CCP, A/D or I2C, so tests of parts that need them skip it too.
  */
 function onBoardOf(boardId: BoardId) {
   const uno = BOARDS.uno.pins;
@@ -59,12 +68,13 @@ function onBoardOf(boardId: BoardId) {
     },
     chartOnBoard: (chart: Flowchart) => changePins(chart, (name) => samePin(name, uno, pins) ?? name),
     tiny: boardId === 'attiny85',
+    bare: boardId === 'pic16f84a',
   };
 }
 
 /** Compiles a flowchart in debug mode, as the app does, and starts a debugger on it. */
 async function debugFlowchart(board: BoardId, chart: Flowchart, parts: PartConfig[]) {
-  const generated = generateArduino(chart, parts, { debug: true, pins: BOARDS[board].pins });
+  const generated = generateFor(board, chart, parts, true);
   const { result } = await post({ board, source: generated.code, symbols: true });
   if (!result.ok) throw new Error(result.output);
   const circuit = new Circuit(BOARDS[board].create(result.hex), parts);
@@ -215,12 +225,12 @@ describe.skipIf(!serverUp)('compile server', () => {
     expect(status).toBe(400);
   });
 
-  describe('on the pic16f877a', () => {
-    const create = async (source: string) => BOARDS.pic16f877a.create(await compile('pic16f877a', source));
+  describe.each(Object.keys(PIC_CLOCK_HZ) as PicBoardId[])('on the %s', (boardId) => {
+    const create = async (source: string) => BOARDS[boardId].create(await compile(boardId, source));
 
     test('the starter program blinks RB0 every 500 ms', async () => {
       // The first is RB0 going high as the program starts.
-      const toggles = pinToggleTimes(await create(PIC_STARTER), 'RB0', 2.1);
+      const toggles = pinToggleTimes(await create(picStarter(boardId)), 'RB0', 2.1);
       expect(toggles).toHaveLength(5);
       for (let i = 1; i < toggles.length; i++) expect(toggles[i] - toggles[i - 1]).toBeCloseTo(0.5, 3);
     });
@@ -238,7 +248,7 @@ describe.skipIf(!serverUp)('compile server', () => {
         ['delay_ms', 250],
       ];
       const steps = delays.map(([delay, amount], index) => `    RB0 = ${1 - (index % 2)}; ${delay}(${amount});`);
-      const source = `${PIC_STARTER.split('void main')[0]}void main(void) {\n  TRISB0 = 0;\n${steps.join('\n')}\n  while (1);\n}\n`;
+      const source = `${picStarter(boardId).split('void main')[0]}void main(void) {\n  TRISB0 = 0;\n${steps.join('\n')}\n  while (1);\n}\n`;
       const board = await create(source);
       const changes: number[] = [];
       board.watch('RB0', () => changes.push(board.timeSeconds));
@@ -250,6 +260,10 @@ describe.skipIf(!serverUp)('compile server', () => {
         expect(Math.abs(waited[index] - micros), `${delays[index][0]}(${delays[index][1]}) took ${waited[index]} µs`).toBeLessThanOrEqual(3);
       }
     });
+  });
+
+  describe('on the pic16f877a', () => {
+    const create = async (source: string) => BOARDS.pic16f877a.create(await compile('pic16f877a', source));
 
     test('reports compile errors with their line', async () => {
       const { result } = await post({ board: 'pic16f877a', source: 'void main(void) {\n  PORTX = 1;\n}\n' });
@@ -308,9 +322,9 @@ describe.skipIf(!serverUp)('compile server', () => {
     });
   });
 
-  // The same flowcharts on every board, the PIC too.
+  // The same flowcharts on every board, the PICs too.
   describe.each(BOARD_IDS)('flowcharts on the %s', (boardId) => {
-    const { pin, onBoard, chartOnBoard, tiny } = onBoardOf(boardId);
+    const { pin, onBoard, chartOnBoard, tiny, bare } = onBoardOf(boardId);
 
     test('the traffic light flowchart: green for 3 s, yellow for 1 s, red for 3 s, then again', async () => {
       const parts = onBoard(TRAFFIC_LIGHT.parts);
@@ -326,7 +340,7 @@ describe.skipIf(!serverUp)('compile server', () => {
       expect(litAt(8.5)).toEqual([lights[0]]);
     }, 30_000);
 
-    test.skipIf(tiny)('the distance meter flowchart shows the distance and turns the servo', async () => {
+    test.skipIf(tiny || bare)('the distance meter flowchart shows the distance and turns the servo', async () => {
       const parts = onBoard(DISTANCE_FLOWCHART.parts);
       const board = BOARDS[boardId].create(await compileFlowchart(boardId, DISTANCE_FLOWCHART.flowchart!, parts));
       const circuit = new Circuit(board, parts);
@@ -344,7 +358,7 @@ describe.skipIf(!serverUp)('compile server', () => {
       }
     });
 
-    test.skipIf(tiny)('every kind of part block and reading works', async () => {
+    test.skipIf(tiny || bare)('every kind of part block and reading works', async () => {
       const parts = onBoard(ALL_PART_BLOCKS.parts);
       const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, ALL_PART_BLOCKS.chart, parts)), parts);
       const settle = () => {
@@ -368,10 +382,91 @@ describe.skipIf(!serverUp)('compile server', () => {
       circuit.setInput('button', 0);
       expect(settle().get('buzzer')).toBe(0);
     });
+
+    test('debugging: a breakpoint pauses before its block, and Step runs one block at a time', async () => {
+      const flowchart = chartOnBoard(TRAFFIC_LIGHT.flowchart!);
+      const { circuit, debug } = await debugFlowchart(boardId, flowchart, onBoard(TRAFFIC_LIGHT.parts));
+      const lights = ['2', '3', '4'].map(pin);
+      // Green on, wait, green off, yellow on, wait, yellow off, …
+      const [, , , yellowOn, waitYellow, yellowOff] = flowchart.loop.map((block) => block.id);
+      debug.breakpoints = new Set([yellowOn]);
+
+      // Runs green for 3 s, then pauses before turning yellow on: green is already off.
+      for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+      expect(debug.mode).toBe('paused');
+      expect(debug.current).toBe(yellowOn);
+      expect(circuit.board.timeSeconds).toBeCloseTo(3, 1);
+      expect(lights.filter((light) => circuit.board.isHigh(light))).toEqual([]);
+
+      // While paused, no chip time passes.
+      const pausedAt = circuit.board.timeSeconds;
+      debug.run(0.5);
+      expect(circuit.board.timeSeconds).toBe(pausedAt);
+
+      // Each step runs one block: yellow on, then the 1 s wait, then yellow off.
+      const stepToNextBlock = () => {
+        debug.step();
+        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+        return debug.current;
+      };
+      expect(stepToNextBlock()).toBe(waitYellow);
+      expect(circuit.board.isHigh(lights[1])).toBe(true);
+      expect(stepToNextBlock()).toBe(yellowOff);
+      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(1, 1);
+
+      // Continue runs to the breakpoint again, one full cycle (7 s) later.
+      debug.resume();
+      for (let i = 0; i < 200 && debug.mode !== 'paused'; i++) debug.run(0.05);
+      expect(debug.current).toBe(yellowOn);
+      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(7, 1);
+    }, 30_000);
+
+    test.skipIf(bare)('debugging: the variable watch reads whole, decimal and true/false variables', async () => {
+      const { circuit, debug } = await debugFlowchart(boardId, COUNTING, []);
+      debug.breakpoints = new Set(['wait']);
+      const pauseAtWait = () => {
+        debug.resume();
+        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+      };
+
+      pauseAtWait();
+      expect(debug.readVariables()).toEqual({ count: -2, half: -1, even: true });
+      pauseAtWait();
+      expect(debug.readVariables()).toEqual({ count: -1, half: -0.5, even: false });
+      for (let i = 0; i < 5; i++) pauseAtWait();
+      expect(debug.readVariables()).toEqual({ count: 4, half: 2, even: true });
+      expect(circuit.board.timeSeconds).toBeGreaterThan(0.6);
+    });
+
+    // The PIC16F84A has 68 bytes of RAM and 1K words of program memory: no room for decimals, or for SDCC's % on whole
+    // numbers.
+    test.runIf(bare)('debugging: the variable watch reads a whole number and a true/false', async () => {
+      const chart: Flowchart = {
+        variables: COUNTING.variables.filter((v) => v.type !== 'decimal'),
+        setup: [],
+        loop: [COUNTING.loop[0], { id: 'flip', type: 'setVariable', variable: 'even', value: 'not even' }, COUNTING.loop[3]],
+      };
+      const { debug } = await debugFlowchart(boardId, chart, []);
+      debug.breakpoints = new Set(['wait']);
+      const pauseAtWait = () => {
+        debug.resume();
+        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+      };
+      pauseAtWait();
+      expect(debug.readVariables()).toEqual({ count: -2, even: false });
+      for (let i = 0; i < 6; i++) pauseAtWait();
+      expect(debug.readVariables()).toEqual({ count: 4, even: false });
+    });
+
+    test.runIf(bare)('a flowchart too big for it says what it ran out of', async () => {
+      const { result } = await post({ board: boardId, source: generateFor(boardId, COUNTING, []).code });
+      if (result.ok) throw new Error('It compiled');
+      expect(result.output).toMatch(/^The program doesn't fit in the PIC16F84A's program memory \(1024 words\)/);
+    });
   });
 
   describe.each(BOARD_IDS.filter((id) => BOARDS[id].language === 'arduino'))('on the %s', (boardId) => {
-    const { pin, onBoard, chartOnBoard, tiny } = onBoardOf(boardId);
+    const { pin, onBoard, tiny } = onBoardOf(boardId);
     const ledBuiltin = tiny ? 'PB1' : pin('13');
 
     test.skipIf(tiny)('the starter project: the knob dims the LED and the button plays 440 Hz', async () => {
@@ -496,61 +591,6 @@ describe.skipIf(!serverUp)('compile server', () => {
       expect(settle().get('buzzer')).toBeCloseTo(440, -1);
       circuit.setInput('button', 0);
       expect(settle().get('buzzer')).toBe(0);
-    });
-
-    test('debugging: a breakpoint pauses before its block, and Step runs one block at a time', async () => {
-      const flowchart = chartOnBoard(TRAFFIC_LIGHT.flowchart!);
-      const { circuit, debug } = await debugFlowchart(boardId, flowchart, onBoard(TRAFFIC_LIGHT.parts));
-      const lights = ['2', '3', '4'].map(pin);
-      // Green on, wait, green off, yellow on, wait, yellow off, …
-      const [, , , yellowOn, waitYellow, yellowOff] = flowchart.loop.map((block) => block.id);
-      debug.breakpoints = new Set([yellowOn]);
-
-      // Runs green for 3 s, then pauses before turning yellow on: green is already off.
-      for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
-      expect(debug.mode).toBe('paused');
-      expect(debug.current).toBe(yellowOn);
-      expect(circuit.board.timeSeconds).toBeCloseTo(3, 1);
-      expect(lights.filter((light) => circuit.board.isHigh(light))).toEqual([]);
-
-      // While paused, no chip time passes.
-      const pausedAt = circuit.board.timeSeconds;
-      debug.run(0.5);
-      expect(circuit.board.timeSeconds).toBe(pausedAt);
-
-      // Each step runs one block: yellow on, then the 1 s wait, then yellow off.
-      const stepToNextBlock = () => {
-        debug.step();
-        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
-        return debug.current;
-      };
-      expect(stepToNextBlock()).toBe(waitYellow);
-      expect(circuit.board.isHigh(lights[1])).toBe(true);
-      expect(stepToNextBlock()).toBe(yellowOff);
-      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(1, 1);
-
-      // Continue runs to the breakpoint again, one full cycle (7 s) later.
-      debug.resume();
-      for (let i = 0; i < 200 && debug.mode !== 'paused'; i++) debug.run(0.05);
-      expect(debug.current).toBe(yellowOn);
-      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(7, 1);
-    }, 30_000);
-
-    test('debugging: the variable watch reads whole, decimal and true/false variables', async () => {
-      const { circuit, debug } = await debugFlowchart(boardId, COUNTING, []);
-      debug.breakpoints = new Set(['wait']);
-      const pauseAtWait = () => {
-        debug.resume();
-        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
-      };
-
-      pauseAtWait();
-      expect(debug.readVariables()).toEqual({ count: -2, half: -1, even: true });
-      pauseAtWait();
-      expect(debug.readVariables()).toEqual({ count: -1, half: -0.5, even: false });
-      for (let i = 0; i < 5; i++) pauseAtWait();
-      expect(debug.readVariables()).toEqual({ count: 4, half: 2, even: true });
-      expect(circuit.board.timeSeconds).toBeGreaterThan(0.6);
     });
 
     test('attachInterrupt on pin 2 sees button presses', async () => {

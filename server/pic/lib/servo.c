@@ -1,6 +1,8 @@
 /* Enki's library: servo_attach() and servo_write(). The interrupt routine (isr.c) makes the pulses. */
 #include "enki_private.h"
 
+#ifdef ENKI_HAS_CCP
+
 static unsigned char pins[SERVOS];
 
 void servo_attach(unsigned char pin) {
@@ -47,3 +49,5 @@ void servo_write(unsigned char pin, int angle) {
     return;
   }
 }
+
+#endif

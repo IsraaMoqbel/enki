@@ -56,8 +56,7 @@ export interface PicBoardSpec {
  * A PIC chip on a breadboard with a crystal, running a program, as parts see it. Pins are named by port (RB0), and
  * analog pins also by channel (AN0).
  *
- * Not simulated yet: debugging flowcharts (week 15). The program starts at once, without the power-up timer's or
- * oscillator start-up timer's delay.
+ * The program starts at once, without the power-up timer's or oscillator start-up timer's delay.
  */
 export class PicBoard implements Board {
   readonly pins: readonly PinInfo[];
@@ -68,6 +67,8 @@ export class PicBoard implements Board {
   private readonly mssp: Mssp | null;
   /** Callbacks waiting for a time, in oscillator cycles, soonest first. */
   private readonly events: { at: number; callback: () => void }[] = [];
+  private blockListener: ((index: number) => boolean) | null = null;
+  private pauseRequested = false;
 
   constructor(spec: PicBoardSpec, program: PicProgram) {
     const { chip, clockHz } = spec;
@@ -87,6 +88,16 @@ export class PicBoard implements Board {
       if (peripheral) cpu.peripherals.push(peripheral);
     }
     this.pins = picPins(chip);
+
+    // Code made from a flowchart in debug mode reports each block it reaches at the chip's debug port: the block
+    // number's low byte, its high byte, then a write that says it's ready (see picCodegen.ts).
+    let low = 0;
+    let high = 0;
+    cpu.writeHooks[chip.debugPort] = (value) => void (low = value);
+    cpu.writeHooks[chip.debugPort + 1] = (value) => void (high = value);
+    cpu.writeHooks[chip.debugPort + 2] = () => {
+      if (this.blockListener?.(low | (high << 8))) this.pauseRequested = true;
+    };
   }
 
   get timeSeconds(): number {
@@ -95,18 +106,21 @@ export class PicBoard implements Board {
 
   run(seconds: number): boolean {
     const end = this.cpu.cycles + Math.round(seconds * this.clockHz);
+    this.pauseRequested = false;
     while (this.cpu.cycles < end) {
       this.cpu.step();
       while (this.events.length && this.events[0].at <= this.cpu.cycles) this.events.shift()!.callback();
+      if (this.pauseRequested) return true;
     }
     return false;
   }
 
-  /** Flowchart debugging on PIC comes in week 15. */
-  onBlock(): void {}
+  onBlock(listener: ((index: number) => boolean) | null): void {
+    this.blockListener = listener;
+  }
 
   readMemory(address: number, length: number): Uint8Array {
-    return this.cpu.data.slice(address, address + length);
+    return Uint8Array.from({ length }, (_, offset) => this.cpu.peek(address + offset));
   }
 
   level(pin: PinName): PinLevel {

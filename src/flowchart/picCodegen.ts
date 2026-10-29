@@ -1,20 +1,49 @@
+import type { PicBoardId } from '../../shared/compileApi';
 import type { PartConfig } from '../parts/types';
 import type { PinInfo, PinName } from '../sim/board';
 import { expressionsOf, generate, mapValues, usedParts, type Dialect, type GeneratedCode } from './codegen';
 import { namesIn, parseExpression, type Expression } from './expression';
-import { allBlocks, type Flowchart, type VariableType } from './model';
+import { allBlocks, type Block, type Flowchart, type VariableType } from './model';
 import { PART_CODE, isQuotedText } from './partCode';
 import { PIC_PART_CODE, trisBit } from './picPartCode';
 
 // Flowcharts as C for SDCC on the PIC16F877A, with Enki's library (server/pic/include/enki.h). The code reads like
 // the Arduino version: setup() and loop(), with pins written as the chip's own bits (RB0 = HIGH;).
 
-const CONFIG = [
-  '// XT oscillator for the 4 MHz crystal; the watchdog timer, brown-out reset and low-voltage programming off.',
-  '__code unsigned int __at(_CONFIG) config = _XT_OSC & _WDT_OFF & _PWRTE_ON & _BOREN_OFF & _LVP_OFF;',
-];
+/** What the code generator and checks need to know about each PIC chip. */
+const CHIPS: Record<PicBoardId, { name: string; header: string; config: string[]; timer1: boolean; adc: boolean; i2c: boolean }> = {
+  pic16f877a: {
+    name: 'PIC16F877A',
+    header: '#include <pic16f877a.h>',
+    config: [
+      '// XT oscillator for the 4 MHz crystal; the watchdog timer, brown-out reset and low-voltage programming off.',
+      '__code unsigned int __at(_CONFIG) config = _XT_OSC & _WDT_OFF & _PWRTE_ON & _BOREN_OFF & _LVP_OFF;',
+    ],
+    timer1: true,
+    adc: true,
+    i2c: true,
+  },
+  pic16f84a: {
+    name: 'PIC16F84A',
+    header: '#include <pic16f84a.h>',
+    config: [
+      '// XT oscillator for the 4 MHz crystal, and the watchdog timer off.',
+      '__code unsigned int __at(_CONFIG) config = _XT_OSC & _WDT_OFF & _PWRTE_ON;',
+    ],
+    timer1: false,
+    adc: false,
+    i2c: false,
+  },
+};
 
 const MAIN = ['void main(void) {', '  enki_start();', '  setup();', '  while (1) loop();', '}'];
+
+// In debug mode the program reports each block before it runs, at the chip's debug port: three unimplemented
+// registers that a real chip ignores and the simulator watches (see picBoard.ts).
+const DEBUG_REPORT = [
+  '// Enki\'s debugger: reports which block runs next. Not part of your program.',
+  '#define enki_at(block) (ENKI_BLOCK_LOW = (block) & 0xFF, ENKI_BLOCK_HIGH = (block) >> 8, ENKI_REPORT = 1)',
+];
 
 /**
  * ADCON1's PCFG settings that keep VDD and VSS as the A/D's references, by which channels they make analog (bit n for
@@ -29,16 +58,16 @@ const PCFG: [number, number][] = [
   [0b0000, 0xff],
 ];
 
-/** Turns a flowchart into C for SDCC on a PIC board with `pins`; see generateArduino. Debugging comes in week 15. */
+/** Turns a flowchart into C for SDCC on the PIC board `chip`, with its `pins`; see generateArduino. */
 export function generatePic(
   chart: Flowchart,
   parts: readonly PartConfig[],
-  { pins }: { pins: readonly PinInfo[] },
+  { pins, chip, debug = false }: { pins: readonly PinInfo[]; chip: PicBoardId; debug?: boolean },
 ): GeneratedCode {
-  return generate(chart, parts, picDialect(chart, parts, pins));
+  return generate(chart, parts, picDialect(chart, parts, pins, chip), debug);
 }
 
-function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[]): Dialect {
+function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[], chip: PicBoardId): Dialect {
   const pinsByName = new Map(pins.map((pin) => [pin.name, pin]));
   const channel = (name: string) => pinsByName.get(name)?.analogCode?.replace('AN', '') ?? name;
   const valueType = typeReader(chart, parts, pins);
@@ -50,9 +79,10 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
   const analog = analogUse(chart, parts, pins);
   return {
     codePart: (part) => ({ ...part, analogPins: mapValues(part.pins, channel) }),
-    declarations: (used) => [
-      ['#include <pic16f877a.h>', '#include <enki.h>'],
-      CONFIG,
+    declarations: (used, debug) => [
+      [CHIPS[chip].header, '#include <enki.h>'],
+      CHIPS[chip].config,
+      debug ? DEBUG_REPORT : [],
       used.flatMap((part) => PIC_PART_CODE[part.kind].globals?.(part) ?? []),
     ],
     types: { whole: 'long', decimal: 'float', boolean: 'bool' },
@@ -66,7 +96,9 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
         ? `ADCON1 = ${value};  // ${listed(analogChannels)} analog, right justified; the rest digital`
         : 'ADCON1 = 0x06;  // PORTA and PORTE digital';
       const partSetup = used.flatMap((part) => PIC_PART_CODE[part.kind].setup?.(part) ?? []);
-      return [adcon1, ...new Set(partSetup), ...outputPins.map((pin) => `${trisBit(pin)} = 0;  // ${pin} is an output`)];
+      const outputs = outputPins.map((pin) => `${trisBit(pin)} = 0;  // ${pin} is an output`);
+      // A chip with an A/D starts with PORTA analog.
+      return [...(CHIPS[chip].adc ? [adcon1] : []), ...new Set(partSetup), ...outputs];
     },
     footer: [MAIN],
     name: (name) => name,
@@ -83,6 +115,7 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
     reading: (part, id) => PIC_PART_CODE[part.kind].readings[id]?.(part),
     writePin: (pin, level) => `${pin} = ${level};`,
     delay: (milliseconds) => `delay(${milliseconds});`,
+    report: (index) => `enki_at(${index})`,
     partAction: (part, id, values, typed) => {
       const types: Record<string, VariableType | 'text'> = {};
       for (const [id, text] of Object.entries(typed)) types[id] = isQuotedText(text) ? 'text' : valueType(text);
@@ -185,11 +218,39 @@ function callsIn(expression: Expression): Extract<Expression, { kind: 'call' }>[
 }
 
 /**
- * What stops a flowchart working on a PIC as it does on an Arduino, by block id: a pin used digitally that the A/D's
- * setting makes analog, and brightness on RC1 alongside a servo, which both need CCP2.
+ * What stops a flowchart working on a PIC as it does on an Arduino, by block id: a part or function the chip has no
+ * peripheral for, a pin used digitally that the A/D's setting makes analog, and brightness on RC1 alongside a servo,
+ * which both need CCP2.
  */
-export function picProblems(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[]): Map<string, string> {
+export function picProblems(
+  chart: Flowchart,
+  parts: readonly PartConfig[],
+  pins: readonly PinInfo[],
+  chip: PicBoardId,
+): Map<string, string> {
   const problems = new Map<string, string>();
+  const { name, timer1, adc, i2c } = CHIPS[chip];
+  const missing = (block: Block): string | undefined => {
+    const kinds = new Set<string>();
+    if (block.type === 'partAction') kinds.add(parts.find((part) => part.id === block.partId)?.kind ?? '');
+    for (const text of expressionsOf(block)) {
+      const parsed = parseExpression(text);
+      if (!parsed.ok) continue;
+      const found = namesIn(parsed.expression);
+      for (const reading of found.names.filter((n) => n.includes('.'))) kinds.add(parts.find((part) => part.name === reading.split('.')[0])?.kind ?? '');
+      for (const call of found.calls) kinds.add(call.name);
+    }
+    if (!timer1 && kinds.has('servo')) return `The ${name} has no Timer1, which servos need`;
+    if (!timer1 && kinds.has('ultrasonic')) return `The ${name} has no Timer1, which distance readings need`;
+    if (!timer1 && kinds.has('millis')) return `The ${name} has no Timer1, which millis() needs`;
+    if (!adc && (kinds.has('potentiometer') || kinds.has('analogRead'))) return `The ${name} has no A/D converter`;
+    if (!i2c && kinds.has('lcd')) return `The ${name} has no I2C, which the LCD needs`;
+    return undefined;
+  };
+  for (const { block } of allBlocks(chart)) {
+    const problem = missing(block);
+    if (problem) problems.set(block.id, problem);
+  }
   const analog = analogUse(chart, parts, pins);
   const partsById = new Map(parts.map((part) => [part.id, part]));
   const partsByName = new Map(parts.map((part) => [part.name, part]));
@@ -210,7 +271,7 @@ export function picProblems(chart: Flowchart, parts: readonly PartConfig[], pins
     if (block.type === 'partAction') {
       const part = partsById.get(block.partId);
       if (part && part.kind !== 'potentiometer') digitalPins.push(...Object.values(part.pins));
-      if (part && block.action === 'brightness' && part.pins.pin === 'RC1' && servo) {
+      if (part && block.action === 'brightness' && part.pins.pin === 'RC1' && servo && !problems.has(block.id)) {
         problems.set(block.id, 'On the PIC, servos and brightness on RC1 both need CCP2. Move the LED to RC2.');
         continue;
       }
@@ -225,7 +286,7 @@ export function picProblems(chart: Flowchart, parts: readonly PartConfig[], pins
       }
     }
     const pin = digitalPins.find(madeAnalog);
-    if (pin) problems.set(block.id, analogProblem(pin));
+    if (pin && !problems.has(block.id)) problems.set(block.id, analogProblem(pin));
   }
   return problems;
 }

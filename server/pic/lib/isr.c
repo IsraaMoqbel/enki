@@ -13,10 +13,15 @@
 /* A pause between one servo's pulse and the next one's. */
 #define SERVO_GAP 50
 
-volatile unsigned int enki_timer1_overflows;
 volatile unsigned char enki_tone_port, enki_tone_mask, enki_tone_overflows, enki_tone_left;
 volatile unsigned char enki_tone_reload, enki_tone_last_reload;
 static volatile unsigned char tone_add;
+
+#ifdef ENKI_HAS_TIMER1
+volatile unsigned int enki_timer1_overflows;
+#endif
+
+#ifdef ENKI_HAS_CCP
 volatile unsigned char enki_servo_ports[SERVOS], enki_servo_masks[SERVOS];
 volatile unsigned char enki_servo_widths_high[SERVOS], enki_servo_widths_low[SERVOS];
 volatile unsigned char enki_servo_count;
@@ -28,8 +33,10 @@ volatile unsigned char enki_servo_count;
 static volatile unsigned char edge_port, edge_mask, edge_high;
 volatile unsigned char enki_servo_step;
 static volatile unsigned int servo_used;
+#endif
 
 void enki_isr(void) __interrupt {
+#ifdef ENKI_HAS_CCP
   unsigned int wait;
   unsigned char servo;
   // Servos first, so other interrupts delay their edges as little as they can.
@@ -70,10 +77,13 @@ void enki_isr(void) __interrupt {
     CCPR2H = wait >> 8;
     CCPR2L = wait;
   }
+#endif
+#ifdef ENKI_HAS_TIMER1
   if (TMR1IF) {
     TMR1IF = 0;
     enki_timer1_overflows++;
   }
+#endif
   if (TMR0IF && TMR0IE) {
     TMR0IF = 0;
     if (--enki_tone_left == 0) {
@@ -92,8 +102,10 @@ void enki_isr(void) __interrupt {
 }
 
 void enki_start(void) {
+#ifdef ENKI_HAS_TIMER1
   T1CON = 0x01;  // Timer1 on: instruction cycles, 1:1
   TMR1IE = 1;
   PEIE = 1;
+#endif
   GIE = 1;
 }

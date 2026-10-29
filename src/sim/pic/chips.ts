@@ -35,6 +35,11 @@ export interface PicChip {
   usart?: { tx: PinName; rx: PinName };
   /** The MSSP module, which is the I2C controller here. */
   mssp?: { sda: PinName; scl: PinName };
+  /**
+   * Three unimplemented data addresses where code made from a flowchart in debug mode reports each block: its number's
+   * low byte, its high byte, then any write to the third to say it's ready. A real chip ignores them.
+   */
+  debugPort: number;
 }
 
 export interface AdcInputs {
@@ -100,4 +105,30 @@ export const PIC16F877A: PicChip = {
   ],
   usart: { tx: 'RC6', rx: 'RC7' },
   mssp: { sda: 'RC4', scl: 'RC3' },
+  debugPort: 0x95,
+};
+
+// PIC16F84A values come from its datasheet (DS35007): Figure 2-2 (register file map), Table 2-1 and section 4.0
+// (I/O ports). Its 68 bytes of RAM appear in both banks; it has no banks 2 and 3, so addresses there reach banks 0
+// and 1. The data EEPROM (EEDATA, EEADR, EECON1) isn't simulated: its registers just hold what's written.
+export const PIC16F84A: PicChip = {
+  programWords: 0x400,
+  mirrors: [
+    ...CORE_REGISTERS.map((register): [number, number, number] => [0x80 + register, 0x80 + register, register]),
+    [0x8c, 0xcf, 0x0c],
+    [0x100, 0x1ff, 0x000],
+  ],
+  unimplemented: [
+    [0x07, 0x07],
+    [0x50, 0x7f],
+    [0x87, 0x87],
+    [0xd0, 0xff],
+  ],
+  peripheralInterrupts: [],
+  ports: [0x1f, 0xff],
+  openDrain: ['RA4'],
+  timer1: false,
+  timer2: false,
+  ccp: [],
+  debugPort: 0x50,
 };
