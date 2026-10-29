@@ -94,6 +94,8 @@ export class Usart implements PicPeripheral {
   }
 
   tick(cycles: number): void {
+    // An idle USART has nothing to do; the register hooks keep its flags up to date.
+    if (this.shifting === null && this.transmitBuffer === null && !this.incoming.length) return;
     const { data } = this.cpu;
     const on = (data[RCSTA] & SPEN) !== 0 && !(data[TXSTA] & SYNC);
     const clocks = cycles * 4;

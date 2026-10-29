@@ -1,10 +1,20 @@
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { BoardId, CompileResponse, Diagnostic, VariableLocation } from '../shared/compileApi.ts';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  BOARD_IDS,
+  PIC_CLOCK_HZ,
+  type BoardId,
+  type CompileResponse,
+  type Diagnostic,
+  type PicBoardId,
+  type VariableLocation,
+} from '../shared/compileApi.ts';
 
-const FQBN: Record<BoardId, string> = {
+/** Arduino boards, by the FQBN arduino-cli compiles for. */
+const FQBN: Record<Exclude<BoardId, PicBoardId>, string> = {
   uno: 'arduino:avr:uno',
   nano: 'arduino:avr:nano:cpu=atmega328',
   mega: 'arduino:avr:mega:cpu=atmega2560',
@@ -14,21 +24,42 @@ const FQBN: Record<BoardId, string> = {
   attiny85: 'ATTinyCore:avr:attinyx5:chip=85,clock=8internal',
 };
 
+/** PIC boards, by the processor SDCC compiles for. */
+const PIC_PROCESSOR: Record<PicBoardId, string> = { pic16f877a: '16f877a' };
+
 const ARDUINO_CLI = process.env.ARDUINO_CLI ?? 'arduino-cli';
 const AVR_NM = process.env.AVR_NM ?? 'avr-nm';
+const SDCC = process.env.SDCC ?? 'sdcc';
+const GPASM = process.env.GPASM ?? 'gpasm';
+const GPLINK = process.env.GPLINK ?? 'gplink';
+/** SDCC's own PIC14 library (libsdcc.lib), for arithmetic the chip has no instructions for. */
+const SDCC_PIC14_LIB = process.env.SDCC_PIC14_LIB ?? '/opt/sdcc/share/sdcc/lib/pic14';
+/** Enki's PIC files: the register header and delays programs include, their runtime, equates and linker scripts. */
+const PIC_DIR = fileURLToPath(new URL('pic/', import.meta.url));
+/** Runtime files compiled and linked with every PIC program. */
+const PIC_RUNTIME = ['delay.c', 'registers.c'].map((file) => join(PIC_DIR, file));
 const TIMEOUT_MS = 60_000;
 // AVR programs put data memory at this address in the compiled file, to tell it apart from program memory.
 const AVR_DATA_OFFSET = 0x800000;
 
 export function isBoardId(value: unknown): value is BoardId {
-  return typeof value === 'string' && Object.hasOwn(FQBN, value);
+  return (BOARD_IDS as readonly unknown[]).includes(value);
 }
 
 /**
- * Compiles an Arduino sketch with arduino-cli. Compile errors are a normal result; it throws only if the compiler
- * can't run. With `symbols`, also returns where global variables are in memory.
+ * Compiles a program for `board`: an Arduino sketch with arduino-cli, or a C program for a PIC with SDCC. Compile
+ * errors are a normal result; it throws only if the compiler can't run. With `symbols`, also returns where an
+ * Arduino sketch's global variables are in memory.
  */
 export async function compileSketch(source: string, board: BoardId, symbols = false): Promise<CompileResponse> {
+  return isPicBoard(board) ? compilePic(source, board) : compileArduino(source, board, symbols);
+}
+
+function isPicBoard(board: BoardId): board is PicBoardId {
+  return Object.hasOwn(PIC_CLOCK_HZ, board);
+}
+
+async function compileArduino(source: string, board: keyof typeof FQBN, symbols: boolean): Promise<CompileResponse> {
   const workDir = await mkdtemp(join(tmpdir(), 'enki-'));
   // arduino-cli requires the .ino file to be named after its folder.
   const sketchDir = join(workDir, 'sketch');
@@ -58,6 +89,64 @@ export function parseSymbols(output: string): Record<string, VariableLocation> {
   return symbols;
 }
 
+/**
+ * Compiles a C program for a PIC with SDCC, together with Enki's runtime (server/pic), then assembles and links it
+ * with gputils.
+ */
+async function compilePic(source: string, board: PicBoardId): Promise<CompileResponse> {
+  const processor = PIC_PROCESSOR[board];
+  const workDir = await mkdtemp(join(tmpdir(), 'enki-'));
+  try {
+    await writeFile(join(workDir, 'sketch.c'), source);
+    // delay.c times its loops by _XTAL_FREQ, the board's crystal.
+    const sdcc = ['-mpic14', `-p${processor}`, '--no-warn-non-free', '-I', join(PIC_DIR, 'include')];
+    sdcc.push(`-D_XTAL_FREQ=${PIC_CLOCK_HZ[board]}`);
+    const compiled = await run(SDCC, [...sdcc, '-S', 'sketch.c'], workDir);
+    const diagnostics = parseSdccDiagnostics(compiled.output);
+    if (compiled.failed) return { ok: false, diagnostics, output: compiled.output };
+    const objects = ['sketch'];
+    for (const file of PIC_RUNTIME) {
+      const name = basename(file, '.c');
+      const runtime = await run(SDCC, [...sdcc, '-S', '-o', `${name}.asm`, file], workDir);
+      if (runtime.failed) throw new Error(`Enki's PIC runtime didn't compile:\n${runtime.output}`);
+      objects.push(name);
+    }
+    // Assembly errors can come from the program's own inline assembly, and link errors from running out of memory.
+    for (const name of objects) {
+      const assembled = await run(GPASM, ['-c', '-I', PIC_DIR, '-o', `${name}.o`, `${name}.asm`], workDir);
+      if (assembled.failed) return { ok: false, diagnostics, output: assembled.output };
+    }
+    const lkr = join(PIC_DIR, `${processor}.lkr`);
+    const objectFiles = objects.map((name) => `${name}.o`);
+    const link = ['-w', '-s', lkr, '-I', SDCC_PIC14_LIB, '-o', 'sketch.hex', ...objectFiles, 'libsdcc.lib'];
+    const linked = await run(GPLINK, link, workDir);
+    if (linked.failed) return { ok: false, diagnostics, output: linked.output };
+    return { ok: true, hex: await readFile(join(workDir, 'sketch.hex'), 'utf8'), diagnostics };
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Extracts SDCC's messages about the program, such as "sketch.c:7: error 20: Undefined identifier 'x'" or
+ * "sketch.c:3: syntax error: token -> 'int' ; column 7". The preprocessor's messages have a column of their own.
+ */
+export function parseSdccDiagnostics(output: string): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  for (const [, line, column, kind, message] of output.matchAll(SDCC_DIAGNOSTIC)) {
+    const syntax = /^(.*?) ; column (\d+)$/.exec(message);
+    diagnostics.push({
+      line: Number(line),
+      column: Number(column ?? syntax?.[2] ?? 1),
+      severity: kind === 'warning' ? 'warning' : 'error',
+      message: kind === 'syntax error' ? `syntax error: ${syntax?.[1] ?? message}` : message,
+    });
+  }
+  return diagnostics;
+}
+
+const SDCC_DIAGNOSTIC = /^sketch\.c:(\d+):(?:(\d+):)? (?:fatal )?(error|warning|syntax error)(?: \d+)?: (.+)$/gm;
+
 const DIAGNOSTIC = /^sketch\/sketch\.ino:(\d+):(\d+): (?:fatal )?(error|warning): (.+)$/gm;
 
 /** Extracts gcc messages about the sketch. Paths in `output` must already be relative to the work folder. */
@@ -73,9 +162,9 @@ export function parseDiagnostics(output: string): Diagnostic[] {
   return diagnostics;
 }
 
-function run(command: string, args: string[]): Promise<{ failed: boolean; output: string }> {
+function run(command: string, args: string[], cwd?: string): Promise<{ failed: boolean; output: string }> {
   return new Promise((resolve, reject) => {
-    execFile(command, args, { timeout: TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile(command, args, { cwd, timeout: TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       // A missing compiler or a timeout is a server problem, not a mistake in the sketch.
       if (error && (error.code === 'ENOENT' || error.killed)) return reject(error);
       resolve({ failed: error !== null, output: stdout + stderr });

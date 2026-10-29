@@ -1,11 +1,16 @@
-import type { BoardId } from '../../shared/compileApi';
+import { PIC_CLOCK_HZ, type BoardId } from '../../shared/compileApi';
 import { AvrBoard, avrPins, pinInfo, type AvrBoardSpec, type AvrPin } from './avr/avrBoard';
 import { ATMEGA2560, ATMEGA328P, ATTINY85 } from './avr/chips';
 import type { Board, PinInfo, PinName } from './board';
+import { PIC16F877A } from './pic/chips';
+import { PicBoard, picPins } from './pic/picBoard';
+import { loadPicHex } from './pic/picHex';
 
 export interface BoardModel {
   id: BoardId;
   name: string;
+  /** What its programs are written in: an Arduino sketch, or C for SDCC (PIC chips). */
+  language: 'arduino' | 'c';
   pins: readonly PinInfo[];
   /** The pins the I2C bus uses, on boards that have one. */
   i2c: { sda: PinName; scl: PinName } | null;
@@ -36,8 +41,8 @@ function chipPin(name: string, code: string, extra: { pwm?: boolean; adc?: [numb
   };
 }
 
-function avrBoard(model: Omit<BoardModel, 'pins' | 'create'>, spec: AvrBoardSpec): BoardModel {
-  return { ...model, pins: spec.pins.map(pinInfo), create: (hex) => new AvrBoard(spec, hex) };
+function avrBoard(model: Omit<BoardModel, 'language' | 'pins' | 'create'>, spec: AvrBoardSpec): BoardModel {
+  return { ...model, language: 'arduino', pins: spec.pins.map(pinInfo), create: (hex) => new AvrBoard(spec, hex) };
 }
 
 export const BOARDS: Record<BoardId, BoardModel> = {
@@ -97,6 +102,27 @@ export const BOARDS: Record<BoardId, BoardModel> = {
       ],
     },
   ),
+  // On a breadboard with a 4 MHz crystal; programs are C for SDCC, with Enki's register header and delays.
+  pic16f877a: {
+    id: 'pic16f877a',
+    name: 'PIC16F877A (bare chip)',
+    language: 'c',
+    pins: picPins(PIC16F877A),
+    i2c: { sda: 'RC4', scl: 'RC3' },
+    chip: {
+      package: 'DIP-40',
+      pins: [
+        'MCLR', 'RA0 AN0', 'RA1 AN1', 'RA2 AN2', 'RA3 AN3', 'RA4 T0CKI', 'RA5 AN4', 'RE0 AN5', 'RE1 AN6', 'RE2 AN7',
+        'VDD', 'VSS', 'OSC1', 'OSC2', 'RC0 T1CKI', 'RC1 CCP2', 'RC2 CCP1', 'RC3 SCL', 'RD0', 'RD1',
+        'RD2', 'RD3', 'RC4 SDA', 'RC5', 'RC6 TX', 'RC7 RX', 'RD4', 'RD5', 'RD6', 'RD7',
+        'VSS', 'VDD', 'RB0 INT', 'RB1', 'RB2', 'RB3', 'RB4', 'RB5', 'RB6', 'RB7',
+      ],
+    },
+    create: (hex) => {
+      const spec = { chip: PIC16F877A, clockHz: PIC_CLOCK_HZ.pic16f877a };
+      return new PicBoard(spec, loadPicHex(hex, PIC16F877A));
+    },
+  },
 };
 
 /** The pin on `to` that Arduino code numbers the same as `name` on `from`, so parts and blocks keep their place. */

@@ -73,6 +73,18 @@ describe('pin tables', () => {
     expect(BOARDS.atmega328p.pins.find((pin) => pin.name === 'PC2')?.analogCode).toBe('A2');
   });
 
+  test('PIC16F877A: RA0–RE2 named by port, AN0–AN7, PWM on CCP1 and CCP2, all on its DIP-40 package', () => {
+    const { pins, chip } = BOARDS.pic16f877a;
+    expect(names('pic16f877a', 'digital')).toHaveLength(33);
+    expect(pins.filter((pin) => pin.analog).map((pin) => `${pin.name} ${pin.analogCode}`)).toEqual(
+      ['RA0 AN0', 'RA1 AN1', 'RA2 AN2', 'RA3 AN3', 'RA5 AN4', 'RE0 AN5', 'RE1 AN6', 'RE2 AN7'],
+    );
+    expect(names('pic16f877a', 'pwm')).toEqual(['RC1', 'RC2']);
+    const onPackage = chip!.pins.map((label) => label.split(' ')[0]);
+    expect(onPackage).toHaveLength(40);
+    for (const pin of pins) expect(onPackage.filter((name) => name === pin.name), pin.name).toHaveLength(1);
+  });
+
   test('ATtiny85: PB0–PB4, ADC on PB2, PB3, PB4', () => {
     expect(names('attiny85', 'digital')).toEqual(['PB0', 'PB1', 'PB2', 'PB3', 'PB4']);
     expect(BOARDS.attiny85.pins.filter((pin) => pin.analog).map((pin) => pin.analogCode)).toEqual(['A1', 'A3', 'A2']);

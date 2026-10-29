@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { BOARD_IDS, type BoardId, type CompileResponse } from '../shared/compileApi.ts';
-import { COUNTER, DISTANCE_FLOWCHART, DISTANCE_METER, STARTER, TRAFFIC_LIGHT } from '../src/examples/examples.ts';
+import { COUNTER, DISTANCE_FLOWCHART, DISTANCE_METER, PIC_STARTER, STARTER, TRAFFIC_LIGHT } from '../src/examples/examples.ts';
 import { generateArduino } from '../src/flowchart/codegen.ts';
 import { changePins, type Flowchart } from '../src/flowchart/model.ts';
 import { validateChart } from '../src/flowchart/validate.ts';
@@ -11,6 +11,7 @@ import { BOARDS, samePin } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
+import { PIC_COUNTER, PIC_DISTANCE_METER, PIC_STARTER_PROJECT } from './picPrograms.ts';
 
 const SERVER = process.env.COMPILE_SERVER_URL ?? 'http://localhost:3001';
 const serverUp = await fetch(`${SERVER}/api/health`).then(
@@ -194,7 +195,100 @@ describe.skipIf(!serverUp)('compile server', () => {
     expect(status).toBe(400);
   });
 
-  describe.each(BOARD_IDS)('on the %s', (boardId) => {
+  describe('on the pic16f877a', () => {
+    const create = async (source: string) => BOARDS.pic16f877a.create(await compile('pic16f877a', source));
+
+    test('the starter program blinks RB0 every 500 ms', async () => {
+      // The first is RB0 going high as the program starts.
+      const toggles = pinToggleTimes(await create(PIC_STARTER), 'RB0', 2.1);
+      expect(toggles).toHaveLength(5);
+      for (let i = 1; i < toggles.length; i++) expect(toggles[i] - toggles[i - 1]).toBeCloseTo(0.5, 3);
+    });
+
+    test('delay_ms and delay_us wait as long as they say, to within 3 µs', async () => {
+      // RB0 goes high and low around each delay, in turn.
+      const delays: [string, number][] = [
+        ['delay_us', 100],
+        ['delay_us', 255],
+        ['delay_us', 256],
+        ['delay_us', 544],
+        ['delay_us', 2400],
+        ['delay_us', 20000],
+        ['delay_ms', 1],
+        ['delay_ms', 250],
+      ];
+      const steps = delays.map(([delay, amount], index) => `    RB0 = ${1 - (index % 2)}; ${delay}(${amount});`);
+      const source = `${PIC_STARTER.split('void main')[0]}void main(void) {\n  TRISB0 = 0;\n${steps.join('\n')}\n  while (1);\n}\n`;
+      const board = await create(source);
+      const changes: number[] = [];
+      board.watch('RB0', () => changes.push(board.timeSeconds));
+      board.run(0.6);
+      // The first change is RB0 becoming an output.
+      const waited = changes.slice(2).map((time, index) => (time - changes[index + 1]) * 1e6);
+      const asked = delays.slice(0, -1).map(([delay, amount]) => (delay === 'delay_ms' ? amount * 1000 : amount));
+      for (const [index, micros] of asked.entries()) {
+        expect(Math.abs(waited[index] - micros), `${delays[index][0]}(${delays[index][1]}) took ${waited[index]} µs`).toBeLessThanOrEqual(3);
+      }
+    });
+
+    test('reports compile errors with their line', async () => {
+      const { result } = await post({ board: 'pic16f877a', source: 'void main(void) {\n  PORTX = 1;\n}\n' });
+      expect(result.ok).toBe(false);
+      expect(result.diagnostics).toContainEqual(
+        expect.objectContaining({ line: 2, severity: 'error', message: expect.stringContaining('PORTX') }),
+      );
+    });
+
+    test('the starter project in C: the knob dims the LED and the button plays 440 Hz', async () => {
+      const circuit = new Circuit(await create(PIC_STARTER_PROJECT.source), PIC_STARTER_PROJECT.parts);
+      const settle = () => {
+        circuit.board.run(0.05);
+        circuit.readOutputs();
+        circuit.board.run(0.05);
+        return circuit.readOutputs();
+      };
+      for (const [knob, brightness] of [[0, 0], [512, 0.5], [1023, 1]]) {
+        circuit.setInput('knob', knob);
+        expect(settle().get('led'), `LED brightness with the knob at ${knob}`).toBeCloseTo(brightness, 1);
+      }
+      expect(settle().get('buzzer')).toBe(0);
+      circuit.setInput('button', 1);
+      expect(settle().get('buzzer')).toBeCloseTo(440, 0);
+      circuit.setInput('button', 0);
+      expect(settle().get('buzzer')).toBe(0);
+    });
+
+    test('the distance meter in C shows the distance on the LCD and turns the servo', async () => {
+      const circuit = new Circuit(await create(PIC_DISTANCE_METER.source), PIC_DISTANCE_METER.parts);
+      circuit.board.run(0.2);
+      for (const [cm, angle] of [[120, 72], [30, 153]]) {
+        circuit.setInput('sensor', cm);
+        circuit.board.run(0.5);
+        const [top, bottom] = lcdText(circuit, 'lcd');
+        expect(top.trim()).toBe('Distance:');
+        const shown = Number(/^(\d+) cm/.exec(bottom)?.[1]);
+        expect(Math.abs(shown - cm), `LCD shows "${bottom}" for ${cm} cm`).toBeLessThanOrEqual(2);
+        const servoAngle = circuit.readOutputs().get('servo') as number;
+        expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
+      }
+    });
+
+    test('the counter in C shows 0, 1, 2 on the seven-segment display', async () => {
+      const board = await create(PIC_COUNTER.source);
+      const circuit = new Circuit(board, PIC_COUNTER.parts);
+      const patterns = [0b0111111, 0b0000110, 0b1011011];
+      for (const [digit, pattern] of patterns.entries()) {
+        board.run(digit + 0.4 - board.timeSeconds);
+        circuit.readOutputs();
+        board.run(0.2);
+        const lit = (circuit.readOutputs().get('display') as number[]).map((share) => share > 0.5);
+        const expected = [...Array(7).keys()].map((segment) => ((pattern >> segment) & 1) === 1);
+        expect(lit, `segments A–G and DP for ${digit}`).toEqual([...expected, false]);
+      }
+    });
+  });
+
+  describe.each(BOARD_IDS.filter((id) => BOARDS[id].language === 'arduino'))('on the %s', (boardId) => {
     // Examples and tests are written for the Uno. On other boards their pins move to the same Arduino numbers, as
     // the app moves them. The ATtiny85 has five pins, so tests that need more are skipped there.
     const uno = BOARDS.uno.pins;

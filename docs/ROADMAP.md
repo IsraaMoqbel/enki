@@ -7,9 +7,9 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 ## Decisions
 
 1. **Programs are stored as a tree and drawn as a flowchart.** Free-form arrow graphs can't be turned into clean code; a tree turns into C++ and C easily.
-2. **Real firmware runs on simulated chips.** User programs are compiled on a server (arduino-cli for AVR, XC8 for PIC) and the resulting HEX runs in the browser.
+2. **Real firmware runs on simulated chips.** User programs are compiled on a server (arduino-cli for AVR, SDCC for PIC) and the resulting HEX runs in the browser.
 3. **AVR simulation uses avr8js. PIC simulation is written here in TypeScript.** gpsim is GPL, so it is not used. The PIC simulator is checked against the free simulator in Microchip's MPLAB X by running the same programs in both (`npm run pic-comparison`). Where MPLAB X and the datasheet disagree, Enki follows the datasheet: MPLAB X drops a ninth return address instead of overwriting the first, reads PORTA as 0 once ADCON1 has made any of its pins analog, and doesn't capture when the program writes the CCP pin as an output. MPLAB X doesn't simulate the timing of the serial port or the I2C controller, so those follow the datasheet alone.
-4. **One flowchart, two code generators:** Arduino C++ for AVR, XC8 C for PIC, with a thin layer so the blocks look the same on both.
+4. **One flowchart, two code generators:** Arduino C++ for AVR, C for SDCC on PIC, with a thin layer so the blocks look the same on both.
 5. **No wire drawing in v1.** Parts get their pins from a dropdown.
 6. **Each part is written once** against a shared pin interface, so it works on every chip.
 7. **The code editor is CodeMirror 6, not Monaco.** It is a fraction of the size and bundles without a CDN, which matters on school laptops.
@@ -18,7 +18,8 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 10. **Parts have names, and flowcharts use them:** a block per part action ("led1: Turn on") and readings in expressions (`knob1.position`, `button1.pressed`, `sensor1.distance`). Each part's actions, readings and generated code live in one table (`src/flowchart/partCode.ts`), which the PIC code generator can mirror in week 14.
 11. **Generated code is plain Arduino a student could have written,** and the Code tab of each flowchart example starts with it. It's one-way: editing the code doesn't change the flowchart.
 12. **Flowcharts always run as a debug build.** Before each block, the code reports the block's number through the AVR's general-purpose I/O registers (GPIOR0–2), which the simulator watches, so it can highlight and pause without changing the program's timing noticeably. Variables are `volatile`, and the compile server returns their addresses from the compiled file (`avr-nm`), so the watch reads them straight from chip memory. Week 15 needs the same two things for PIC.
-13. **Bare chips name pins by port (PB3), as on the datasheet; each pin also records how its Arduino core numbers it** (`PinInfo.code`, plus `analogCode` for `analogRead`). Generated code uses the numbers, and switching boards moves parts and Set pin blocks to the same number. Chips are drawn as DIP packages with each pin's level (`src/ChipView.tsx`), which the PIC chips will reuse. The bare ATmega328P assumes a 16 MHz crystal and compiles as an Uno; the ATtiny85 uses ATTinyCore 1.5.2 on its internal 8 MHz oscillator.
+13. **Bare chips name pins by port (PB3), as on the datasheet; each pin also records how its Arduino core numbers it** (`PinInfo.code`, plus `analogCode` for `analogRead`). Generated code uses the numbers, and switching boards moves parts and Set pin blocks to the same number. Chips are drawn as DIP packages with each pin's level (`src/ChipView.tsx`), the PIC16F877A too. The bare ATmega328P assumes a 16 MHz crystal and compiles as an Uno; the ATtiny85 uses ATTinyCore 1.5.2 on its internal 8 MHz oscillator.
+14. **PIC programs are C for SDCC, without Microchip's files.** XC8's licence doesn't clearly allow hosting it (`docs/pic-compiler.md`), so the compile server builds SDCC 4.5.0 from source with only its PIC14 port and without its non-free PIC headers, which come from Microchip files licensed only for use with Microchip devices. gputils assembles and links, with its Microchip-marked header and linker script folders removed. Enki's own files take their place in `server/pic`: the register header (`pic16f877a.h`, with XC8's bit names such as `RB0` and `TRISB0`), delays (`delay.h`, also as XC8's `__delay_ms`), register equates and a linker script, all from the datasheet. The bare PIC16F877A runs a 4 MHz crystal, which keeps the simulator well ahead of real time on slow laptops.
 
 ## Phase 1: AVR boards (weeks 1–4)
 
@@ -46,13 +47,13 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 | 10 | Automatic comparison with MPLAB X's simulator | 100 test programs match ✅ |
 | 11 | Pins, timers, interrupts, clock/config settings | An LED blinks on time from a timer interrupt ✅ |
 | 12 | ADC, PWM, serial port, I2C | A potentiometer reading shows over serial ✅ |
-| 13 | XC8 compile server, connected to the shared pin interface | The Phase 1 parts work on the PIC |
+| 13 | PIC compile server (SDCC), connected to the shared pin interface | The Phase 1 parts work on the PIC ✅ |
 
 ## Phase 4: PIC flowchart + polish (weeks 14–18)
 
 | Week | Build | Done when |
 |---|---|---|
-| 14 | Flowchart → XC8 C | Same flowchart runs on the Uno and the PIC16F877A |
+| 14 | Flowchart → C for SDCC | Same flowchart runs on the Uno and the PIC16F877A |
 | 15 | Debugging on PIC; PIC16F84A | You can step through a flowchart on PIC |
 | 16 | Serial monitor, errors shown on blocks, save/load, share link | A shared link opens your project |
 | 17 | Example projects for each chip | 3 examples per family |
@@ -80,10 +81,12 @@ Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
 - The ATtiny85 has no I2C here (its USI isn't connected to the I2C bus), so no LCD; the Servo library isn't installed for it; PB5 stays the reset pin. The bare ATmega328P has no option for its internal 8 MHz oscillator.
 - Debugging works for flowcharts, not for code typed in the Code tab. Stepping over a Wait takes as long as the wait, and the watch shows flowchart variables, not part readings.
 - If code made from a flowchart doesn't compile (the flowchart's checks should prevent that), the compiler's message shows as raw output rather than on a block. Week 16 maps errors to blocks.
+- PIC: flowcharts and the examples are Arduino-only until weeks 14 and 17, and `delay_us` can't wait less than its call takes (about 30 µs at 4 MHz).
 - PIC: the program starts at once, without the power-up and oscillator start-up timers' delays, and the watchdog uses the typical 18 ms period (real chips range from 7 to 33 ms). The comparators, the parallel slave port and low-voltage programming's hold on RB3 aren't simulated, and RC0 and RC1 stay port pins while the Timer1 oscillator runs. The serial port's TX pin idles high without showing each bit, and its synchronous mode, SPI and I2C device (slave) mode aren't simulated. The serial port's output reaches only the tests until the serial monitor comes in week 16.
 
 ## Open risks
 
-- XC8 v4.00 is free, but its licence agreement neither allows nor forbids hosting it for other people, and it forbids publishing an image that contains it. Week 13 needs Microchip's OK in writing first; the questions to send them are in `docs/pic-compiler.md`, with SDCC as the fallback.
+- XC8 v4.00 is free, but its licence agreement neither allows nor forbids hosting it for other people, and it forbids publishing an image that contains it, so the compile server uses SDCC. Moving to XC8 later needs Microchip's OK in writing; the questions to send them are in `docs/pic-compiler.md`.
+- SDCC's PIC14 port is little maintained. In week 13 SDCC 4.5.0 crashed on one expression (a 32-bit result passed straight to an 8-bit parameter, in `server/picPrograms.ts`) and miscompiled one shift (in `server/pic/delay.c`); both are worked around. Students can meet such bugs too, and see SDCC's message as it is.
 - ATTinyCore's package index (drazzy.com) has an expired HTTPS certificate, so the compile server installs the 1.5.2 release from GitHub, pinned by SHA-256. A newer version needs its checksum updated in `server/Dockerfile`.
 - The compile server runs gcc on code from users. An `#include` of an absolute path can print another file's contents in an error, so the server's container must never hold secrets. Before it is public, it also needs rate limiting and a read-only file system.

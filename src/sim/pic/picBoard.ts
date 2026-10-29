@@ -11,6 +11,27 @@ import { Timer1 } from './timer1';
 import { Timer2 } from './timer2';
 import { Usart } from './usart';
 
+/** The chip's port pins, named by port (RB0). Analog pins also give their channel (AN0); CCP pins do PWM. */
+export function picPins(chip: PicChip): PinInfo[] {
+  const channels = chip.analogInputs?.channels ?? [];
+  return chip.ports.flatMap((bits, port) =>
+    Array.from({ length: 8 }, (_, bit) => bit)
+      .filter((bit) => bits & (1 << bit))
+      .map((bit) => {
+        const name = `R${'ABCDE'[port]}${bit}`;
+        const channel = channels.indexOf(name);
+        return {
+          name,
+          digital: true,
+          analog: channel >= 0,
+          pwm: chip.ccp.some((module) => module.pin === name),
+          code: name,
+          ...(channel >= 0 && { analogCode: `AN${channel}` }),
+        };
+      }),
+  );
+}
+
 export interface PicBoardSpec {
   chip: PicChip;
   /** The crystal's frequency. One instruction cycle is four of its cycles. */
@@ -51,18 +72,7 @@ export class PicBoard implements Board {
     for (const peripheral of [ports, timer0, timer1, timer2, adc, ...ccps, this.usart, this.mssp]) {
       if (peripheral) cpu.peripherals.push(peripheral);
     }
-    const channels = chip.analogInputs?.channels ?? [];
-    this.pins = ports.pins.map(({ name }) => {
-      const channel = channels.indexOf(name);
-      return {
-        name,
-        digital: true,
-        analog: channel >= 0,
-        pwm: chip.ccp.some((module) => module.pin === name),
-        code: name,
-        ...(channel >= 0 && { analogCode: `AN${channel}` }),
-      };
-    });
+    this.pins = picPins(chip);
   }
 
   get timeSeconds(): number {

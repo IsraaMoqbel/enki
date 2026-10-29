@@ -10,7 +10,8 @@
     "typecheck": "tsc && tsc -p tsconfig.node.json",
     "test": "vitest run",
     "firmware": "sh scripts/build-firmware.sh",
-    "pic-comparison": "node scripts/pic-comparison.ts"
+    "pic-comparison": "node scripts/pic-comparison.ts",
+    "pic-registers": "node scripts/pic-registers.ts"
   },
   "dependencies": {
     "@codemirror/lang-cpp": "6.0.3",

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { parseDiagnostics, parseSymbols } from './compile.ts';
+import { parseDiagnostics, parseSdccDiagnostics, parseSymbols } from './compile.ts';
 
 test('parseSymbols reads data variables and skips code and markers', () => {
   const output = [
@@ -24,5 +24,22 @@ test('parseDiagnostics reads sketch errors and drops duplicates and other files'
   expect(parseDiagnostics(output)).toEqual([
     { line: 2, column: 3, severity: 'error', message: "'pinModee' was not declared in this scope" },
     { line: 1, column: 10, severity: 'error', message: 'Missing.h: No such file or directory' },
+  ]);
+});
+
+test('parseSdccDiagnostics reads SDCC and preprocessor messages, with a column where there is one', () => {
+  const output = [
+    "sketch.c:2: error 20: Undefined identifier 'PORTX'",
+    "sketch.c:5: warning 158: overflow in implicit constant conversion",
+    "sketch.c:7: syntax error: token -> ';' ; column 11",
+    'sketch.c:1:10: fatal error: missing.h: No such file or directory',
+    "/opt/sdcc/share/sdcc/include/pic14/stdio.h:3: warning 1: something in a header",
+  ].join('\n');
+
+  expect(parseSdccDiagnostics(output)).toEqual([
+    { line: 2, column: 1, severity: 'error', message: "Undefined identifier 'PORTX'" },
+    { line: 5, column: 1, severity: 'warning', message: 'overflow in implicit constant conversion' },
+    { line: 7, column: 11, severity: 'error', message: "syntax error: token -> ';'" },
+    { line: 1, column: 10, severity: 'error', message: 'missing.h: No such file or directory' },
   ]);
 });

@@ -210,3 +210,23 @@ export const DISTANCE_FLOWCHART = flowchartExample({
 });
 
 export const EXAMPLES: Example[] = [TRAFFIC_LIGHT, STARTER, DISTANCE_METER, DISTANCE_FLOWCHART, COUNTER];
+
+/** The program the Code tab starts with on a PIC chip: C for SDCC, with Enki's register header and delays. */
+export const PIC_STARTER = `// Blinks an LED on RB0 (pin 33) once a second.
+#include <pic16f877a.h>  // the chip's registers: PORTB, TRISB, RB0 and so on
+#include <delay.h>       // delay_ms and delay_us, timed for the board's 4 MHz crystal
+
+// The configuration word: XT oscillator for the crystal, and the watchdog timer, brown-out reset and
+// low-voltage programming off. Leave it out and the watchdog resets the chip every 2.3 seconds.
+__code unsigned int __at(_CONFIG) config = _XT_OSC & _WDT_OFF & _PWRTE_ON & _BOREN_OFF & _LVP_OFF;
+
+void main(void) {
+  TRISB0 = 0;  // RB0 is an output
+  while (1) {
+    RB0 = 1;
+    delay_ms(500);
+    RB0 = 0;
+    delay_ms(500);
+  }
+}
+`;

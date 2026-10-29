@@ -4,7 +4,7 @@ import { unlockSound } from './audio/sound';
 import { BoardView } from './BoardView';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
-import { EXAMPLES, type Example } from './examples/examples';
+import { EXAMPLES, PIC_STARTER, type Example } from './examples/examples';
 import { generateArduino } from './flowchart/codegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
 import { EMPTY_FLOWCHART, changePins, renameVariable, type Flowchart } from './flowchart/model';
@@ -18,15 +18,19 @@ import { useCircuit, type Program } from './sim/useCircuit';
 
 type Status = 'idle' | 'compiling' | 'running' | 'failed';
 
-// New parts avoid pins 0 and 1, which every Arduino uses for Serial.
-const SERIAL_PINS = ['0', '1'];
+// New parts avoid pins 0 and 1, which every Arduino uses for Serial, and the PIC's serial port pins.
+const SERIAL_PINS = ['0', '1', 'RC6', 'RC7'];
 
 export function App() {
   const [boardId, setBoardId] = useState<BoardId>('uno');
   const [example, setExample] = useState<Example>(EXAMPLES[0]);
   // Changing this reopens the editor with the example's sketch.
   const [editorKey, setEditorKey] = useState(0);
-  const [source, setSource] = useState(EXAMPLES[0].sketch);
+  // The Code tab's program for each language, so switching between an Arduino and a PIC keeps both.
+  const [sources, setSources] = useState<Record<BoardModel['language'], string>>({
+    arduino: EXAMPLES[0].sketch,
+    c: PIC_STARTER,
+  });
   const [view, setView] = useState<'code' | 'flowchart'>(EXAMPLES[0].flowchart ? 'flowchart' : 'code');
   const [flowchart, setFlowchart] = useState<Flowchart>(EXAMPLES[0].flowchart ?? EMPTY_FLOWCHART);
   const [parts, setParts] = useState<PartConfig[]>(EXAMPLES[0].parts);
@@ -40,6 +44,10 @@ export function App() {
   const circuit = useCircuit(program, parts, breakpoints);
   const paused = circuit.debug?.mode === 'paused';
   const board = BOARDS[boardId];
+  const source = sources[board.language];
+  const setSource = (text: string) => setSources((old) => ({ ...old, [board.language]: text }));
+  // Flowcharts and examples are Arduino-only until weeks 14 and 17.
+  const arduino = board.language === 'arduino';
   const pinUsers = countPinUsers(parts, board);
   const sharedPins = new Set([...pinUsers].filter(([, users]) => users > 1).map(([pin]) => pin));
   const chartProblems = useMemo(() => validateChart(flowchart, board.pins, parts), [flowchart, board, parts]);
@@ -88,20 +96,28 @@ export function App() {
     // The running program was compiled for the old board.
     stop();
     setBoardId(id);
-    // Parts and Set pin blocks keep their Arduino pin number where the new board has it: 2 on an Uno is PB2 on an ATtiny85.
+    // Parts and Set pin blocks keep their Arduino pin number where the new board has it: 2 on an Uno is PB2 on an
+    // ATtiny85. Parts with no such pin (moving to or from a PIC) spread over free pins.
     const [from, to] = [board.pins, BOARDS[id].pins];
-    setParts(parts.map((part) => fitPartToBoard(part, to, from)));
+    const taken = new Set(SERIAL_PINS);
+    setParts(parts.map((part) => fitPartToBoard(part, to, from, taken)));
     setFlowchart((chart) => changePins(chart, (pin) => samePin(pin, from, to) ?? pin));
+    if (BOARDS[id].language !== board.language) {
+      // The editor shows the other language's program.
+      setEditorKey((key) => key + 1);
+      setDiagnostics([]);
+      if (BOARDS[id].language !== 'arduino') setView('code');
+    }
   }
 
   function openExample(id: string) {
     const next = EXAMPLES.find((e) => e.id === id);
     if (!next) return;
-    const edited = source !== example.sketch || flowchart !== (example.flowchart ?? EMPTY_FLOWCHART);
+    const edited = sources.arduino !== example.sketch || flowchart !== (example.flowchart ?? EMPTY_FLOWCHART);
     if (edited && !confirm('Replace your sketch, flowchart and parts with this example?')) return;
     stop();
     setExample(next);
-    setSource(next.sketch);
+    setSources((old) => ({ ...old, arduino: next.sketch }));
     // Examples are written for the Uno; on another board their pins move to the same Arduino numbers.
     const uno = BOARDS.uno.pins;
     setFlowchart(changePins(next.flowchart ?? EMPTY_FLOWCHART, (pin) => samePin(pin, uno, board.pins) ?? pin));
@@ -123,7 +139,11 @@ export function App() {
     <main>
       <header>
         <h1>Enki</h1>
-        <p>Build a flowchart or write an Arduino sketch, connect parts, then click Run.</p>
+        <p>
+          {arduino
+            ? 'Build a flowchart or write an Arduino sketch, connect parts, then click Run.'
+            : 'Write a C program for the chip, connect parts, then click Run.'}
+        </p>
       </header>
 
       <div className="toolbar">
@@ -139,7 +159,12 @@ export function App() {
         </label>
         <label>
           Example{' '}
-          <select value={example.id} onChange={(event) => openExample(event.target.value)}>
+          <select
+            value={example.id}
+            onChange={(event) => openExample(event.target.value)}
+            disabled={!arduino}
+            title={arduino ? undefined : 'The examples are Arduino sketches. PIC examples come later.'}
+          >
             {EXAMPLES.map((e) => (
               <option key={e.id} value={e.id}>
                 {e.name}
@@ -178,12 +203,21 @@ export function App() {
         <section className="code">
           <div className="tabs" role="tablist" aria-label="Program">
             {(['code', 'flowchart'] as const).map((tab) => (
-              <button key={tab} role="tab" aria-selected={view === tab} onClick={() => setView(tab)}>
+              <button
+                key={tab}
+                role="tab"
+                aria-selected={view === tab}
+                onClick={() => setView(tab)}
+                disabled={tab === 'flowchart' && !arduino}
+                title={tab === 'flowchart' && !arduino ? 'Flowcharts for PIC chips are on their way. Write C on the Code tab for now.' : undefined}
+              >
                 {tab === 'code' ? 'Code' : 'Flowchart'}
               </button>
             ))}
           </div>
-          <p className="tab-note">Run runs the {view === 'code' ? 'sketch below' : 'flowchart below'}.</p>
+          <p className="tab-note">
+            Run runs the {view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : 'C program'} below.
+          </p>
           {view === 'flowchart' ? (
             <FlowchartEditor
               chart={flowchart}

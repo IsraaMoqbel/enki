@@ -1,10 +1,18 @@
 // Request and response types of the compile server, shared by the server and the app.
 
-export const BOARD_IDS = ['uno', 'nano', 'mega', 'atmega328p', 'attiny85'] as const;
+export const BOARD_IDS = ['uno', 'nano', 'mega', 'atmega328p', 'attiny85', 'pic16f877a'] as const;
 export type BoardId = (typeof BOARD_IDS)[number];
+
+/**
+ * The crystal on each PIC board. The compile server sets _XTAL_FREQ to it, so delays come out right, and the
+ * simulator runs at it.
+ */
+export const PIC_CLOCK_HZ = { pic16f877a: 4_000_000 } as const;
+export type PicBoardId = keyof typeof PIC_CLOCK_HZ;
 
 export interface CompileRequest {
   board: BoardId;
+  /** An Arduino sketch, or a C program for SDCC on PIC boards. */
   source: string;
   /** Also return where the program's global variables are in memory, for the debugger. */
   symbols?: boolean;

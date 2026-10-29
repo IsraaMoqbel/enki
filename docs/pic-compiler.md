@@ -2,6 +2,10 @@
 
 Researched 2026-10-29 for roadmap week 13 (the PIC compile server). Most of it comes from web pages and documents. Later the same day the XC8 v4.00 Linux archive was downloaded **only to read its licence agreement** (section 1); nothing from it was installed or run, and the agreement was not accepted. Source links are in [Sources](#sources); `[S1]` etc. point to them.
 
+## Decision (week 13)
+
+Enki's compile server uses **SDCC** for PIC programs, without its non-free PIC files and without gputils' Microchip-marked header and linker script files; Enki writes its own register header, equates and linker script from the datasheet (`server/pic`, decision 14 in the roadmap). XC8 stays the better compiler if Microchip agrees to hosting; the questions for them are in section 1.
+
 ## Short answer
 
 - **Use Microchip's MPLAB XC8 v4.00 or later**, as the roadmap planned. Since July 2026 it needs no licence key and has no licence checks [S1][S2][S3].

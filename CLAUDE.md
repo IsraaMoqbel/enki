@@ -7,7 +7,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - TypeScript everywhere we write code; React 19 + Vite for the app; Vitest for tests.
 - `avr8js` simulates AVR chips. `@wokwi/elements` provides the board and part visuals (web components).
 - CodeMirror 6 is the code editor.
-- The compile server is plain Node (no framework, no runtime dependencies) running arduino-cli in Docker.
+- The compile server is plain Node (no framework, no runtime dependencies) running arduino-cli in Docker, and SDCC (built from source with only its PIC14 port) with gputils for PIC chips.
 - The PIC simulator will be our own TypeScript code (do not use or port gpsim: GPL).
 
 ## Layout
@@ -23,7 +23,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - `src/examples/examples.ts` — the examples in the app's Example menu, also run by the cross-board tests.
 - `src/editor/` — the CodeMirror editor component.
 - `src/flowchart/` — the flowchart: `model.ts` (the program tree and pure functions that edit it), `expression.ts` (parser for what users type in blocks), `validate.ts` (problems shown on blocks), `partCode.ts` (each part's actions, readings and Arduino code), `codegen.ts` (flowchart → Arduino sketch), and the editor UI (`FlowchartEditor.tsx`, `blocks.tsx`, `useBlockDrag.ts`, `flowchart.css`). The editor's React context lives in `editorContext.ts` so hot reloading `blocks.tsx` doesn't break it.
-- `server/` — compile server (`index.ts` HTTP, `compile.ts` arduino-cli) and its `Dockerfile`.
+- `server/` — compile server (`index.ts` HTTP, `compile.ts` arduino-cli and SDCC) and its `Dockerfile`; `pic/` holds Enki's own PIC files for SDCC (register header and `delay.h` in `include/`, `delay.c`, `registers.c`, gputils equates and linker script), and `picPrograms.ts` C programs that drive each part on the PIC, for the server tests.
 - `shared/` — types used by both the app and the server (the compile API, board ids).
 - `firmware/` — test programs and their compiled `.hex` files (committed, so tests run without a compiler).
 
@@ -34,10 +34,12 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - `npm test` — tests. `server/server.test.ts` (real sketches compiled and run on every board) runs only while the compile server is up; it is skipped otherwise.
 - `npm run typecheck` — checks the app (`tsconfig.json`) and the server (`tsconfig.node.json`)
 - `npm run build`, `npm run firmware`
+- `npm run pic-registers` — writes the PIC16F877A register header, `registers.c` and gputils equates in `server/pic` from the table in `scripts/pic-registers.ts`.
 - `npm run pic-comparison` — runs the PIC comparison programs in MPLAB X's simulator (needs MPLAB X installed) and records how each ends in `firmware/pic-comparison/mplab.json`. Run it after changing a comparison program; the tests then check Enki against that file.
 
 ## Adding things
 
+- **A PIC board:** add its id to `BOARD_IDS` and its crystal to `PIC_CLOCK_HZ` (`shared/compileApi.ts`), its processor to `PIC_PROCESSOR` in `server/compile.ts` with a register table, header and linker script in `server/pic`, its chip to `src/sim/pic/chips.ts`, and its model (`language: 'c'`, a DIP package) to `src/sim/boards.ts`.
 - **A board:** add its id to `BOARD_IDS` (`shared/compileApi.ts`), its model and pin table to `src/sim/boards.ts` (bare chips: pins named by port with the core's `code` and `analogCode`, and a `chip` package for the picture), its FQBN to `server/compile.ts` and the warm-up list in `server/Dockerfile`, and its picture to `src/BoardView.tsx`. A new chip also needs its config in `src/sim/avr/chips.ts`, including `gpior` for the debugger. The cross-board tests then cover it; skip the ones it hasn't the pins for, as the ATtiny85 does.
 - **Test firmware** for the simulator (no Arduino core) goes in `firmware/<name>/<name>.c`, built by `scripts/build-firmware.sh`.
 - **A part:** add its kind to `PartKind` (`src/parts/types.ts`), its behavior in its own file under `src/parts/` registered in `PART_TYPES` (with a `baseName` for new parts' names), its flowchart actions, readings and code to `PART_CODE` in `src/flowchart/partCode.ts`, its visual to `PartCard.tsx`, and register its Wokwi component in `src/wokwi-elements.ts` with JSX types in `src/wokwi-jsx.d.ts`. Add a part block to the "every kind of part block" test in `server/server.test.ts`. A part declares its own pins, an optional live `value` (knob position, distance) and optional `variants` (common anode/cathode, I2C address). Parts that need precise timing use `board.after`; I2C parts use `board.addI2cDevice`.
@@ -52,3 +54,4 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - Node runs the server's TypeScript directly (type stripping), so server code imports with `.ts` extensions, uses `import type` for types, and avoids TypeScript-only syntax such as enums and constructor parameter properties (`erasableSyntaxOnly`). This also applies to `src/sim/` and `src/parts/`, which the server tests import. App code under `src/` imports without extensions.
 - Simulation tests assert on chip time (`board.timeSeconds`), never wall-clock time.
 - Every roadmap week ends with its "Done when" check passing; mark it ✅ in `docs/ROADMAP.md`.
+- No Microchip files go into the repository or the compile server's image: not SDCC's non-free PIC headers, gputils' header or linker scripts, nor anything from XC8 or MPLAB X. Reading MPLAB X's device files to check facts is fine.

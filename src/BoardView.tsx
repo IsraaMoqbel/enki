@@ -21,7 +21,8 @@ export function BoardView({ board, led13, powered, levels }: Props) {
     case 'mega':
       return <wokwi-arduino-mega led13={led13} ledPower={powered} />;
     case 'atmega328p':
-    case 'attiny85': {
+    case 'attiny85':
+    case 'pic16f877a': {
       const model = BOARDS[board];
       return <ChipView name={model.name} chip={model.chip!} levels={levels} />;
     }
