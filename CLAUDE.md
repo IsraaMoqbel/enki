@@ -19,6 +19,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - `src/parts/` — one file per part's behavior (`basic.ts` holds LED, button, potentiometer, buzzer), the registry and pin helpers (`partTypes.ts`), the LCD controller (`hd44780.ts`), and the part cards in the UI (`PartCard.tsx`).
 - `src/examples/examples.ts` — the examples in the app's Example menu, also run by the cross-board tests.
 - `src/editor/` — the CodeMirror editor component.
+- `src/flowchart/` — the flowchart: `model.ts` (the program tree and pure functions that edit it), `expression.ts` (parser for what users type in blocks), `validate.ts` (problems shown on blocks), and the editor UI (`FlowchartEditor.tsx`, `blocks.tsx`, `useBlockDrag.ts`, `flowchart.css`). The editor's React context lives in `editorContext.ts` so hot reloading `blocks.tsx` doesn't break it.
 - `server/` — compile server (`index.ts` HTTP, `compile.ts` arduino-cli) and its `Dockerfile`.
 - `shared/` — types used by both the app and the server (the compile API, board ids).
 - `firmware/` — test programs and their compiled `.hex` files (committed, so tests run without a compiler).
@@ -36,6 +37,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - **A board:** add its id to `BOARD_IDS` (`shared/compileApi.ts`), its model and pin table to `src/sim/boards.ts`, its FQBN to `server/compile.ts` and the warm-up list in `server/Dockerfile`, and its picture to `src/BoardView.tsx`. The cross-board tests then cover it.
 - **A part:** add its kind to `PartKind` (`src/parts/types.ts`), its behavior in its own file under `src/parts/` registered in `PART_TYPES`, its visual to `PartCard.tsx`, and register its Wokwi component in `src/wokwi-elements.ts` with JSX types in `src/wokwi-jsx.d.ts`. A part declares its own pins, an optional live `value` (knob position, distance) and optional `variants` (common anode/cathode, I2C address). Parts that need precise timing use `board.after`; I2C parts use `board.addI2cDevice`.
 - **An Arduino library:** add it with an exact version to `LIBRARIES` in `server/Dockerfile`, then rebuild with `npm run server`.
+- **A flowchart block:** add its type to `Block` in `src/flowchart/model.ts` (with `newBlock`, `childLists` and `mapLists` if it holds other blocks), its checks to `validate.ts`, and its name, summary and fields to `blocks.tsx`.
 - **An example:** add it to `src/examples/examples.ts` with parts on pins every board has, and a test in `server/server.test.ts` that checks what it shows.
 - Take chip register addresses and vector numbers from avr-libc's headers (`iom328p.h`, `iomxx0_1.h`) and pin tables from the Arduino core's `variants/*/pins_arduino.h`, not from memory.
 

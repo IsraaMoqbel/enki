@@ -13,6 +13,8 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 5. **No wire drawing in v1.** Parts get their pins from a dropdown.
 6. **Each part is written once** against a shared pin interface, so it works on every chip.
 7. **The code editor is CodeMirror 6, not Monaco.** It is a fraction of the size and bundles without a CDN, which matters on school laptops.
+8. **Expressions in blocks are typed, in C syntax** (`count < 10`), with `and`, `or` and `not` also accepted. They read the same in the generated code, and mistakes get plain-language messages on the block. Blocks for the parts' readings come in week 6.
+9. **Drag and drop is our own, on pointer events,** so it works with a mouse, a trackpad or a touchscreen. Every drop spot also has a + button, for adding blocks without dragging.
 
 ## Phase 1: AVR boards (weeks 1–4)
 
@@ -27,7 +29,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 
 | Week | Build | Done when |
 |---|---|---|
-| 5 | Flowchart editor: sequence, if, loop, delay, variables | You can drag together a traffic light |
+| 5 | Flowchart editor: sequence, if, loop, delay, variables | You can drag together a traffic light ✅ |
 | 6 | Flowchart → Arduino C++ | Arduino version done |
 | 7 | Debugging: highlight the running block, pause, step, breakpoints, variable watch | You can step through a flowchart |
 | 8 | Bare chips: ATmega328P, ATtiny85 | A flowchart runs on a bare ATtiny85 |
@@ -70,6 +72,8 @@ Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
 - The LCD comes only with an I2C backpack. A parallel-wired LCD (the LiquidCrystal library, 6 pins) isn't offered yet.
 - I2C transfers finish instantly instead of taking bus time.
 - Sketches can only use libraries installed on the compile server: Servo, LiquidCrystal I2C, and those in the Arduino core (Wire, SPI, EEPROM). Users can't add their own yet.
+- Flowcharts can't run until week 6 turns them into code.
+- The flowchart editor has no undo yet, and dragging to the edge of the window doesn't scroll the page.
 
 ## Open risks
 

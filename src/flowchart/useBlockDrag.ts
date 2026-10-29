@@ -1,0 +1,78 @@
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import type { BlockType, ListKey } from './model';
+
+/** What's being dragged: a new block from the palette, or a block already in the flowchart. */
+export type DragPayload = { kind: 'new'; type: BlockType } | { kind: 'move'; id: string };
+
+export interface DragState {
+  payload: DragPayload;
+  label: string;
+  x: number;
+  y: number;
+  /** The drop slot under the pointer, as "<list>#<index>", if dropping is allowed there. */
+  over: string | null;
+}
+
+// The pointer must move this far before a press becomes a drag, so clicks still work.
+const DRAG_THRESHOLD = 6;
+
+/**
+ * Drag and drop with pointer events, so it works with a mouse, a trackpad or a touchscreen. Drop targets are
+ * elements with a data-slot="<list>#<index>" attribute, and blocks with a data-place="<list>#<index>" attribute:
+ * dropping on a block puts the new one before it or after it, whichever half the pointer is in.
+ */
+export function useBlockDrag(
+  canDrop: (payload: DragPayload, list: ListKey) => boolean,
+  onDrop: (payload: DragPayload, list: ListKey, index: number) => void,
+) {
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const latest = useRef({ canDrop, onDrop });
+  useEffect(() => {
+    latest.current = { canDrop, onDrop };
+  });
+
+  const start = useCallback((event: ReactPointerEvent, payload: DragPayload, label: string) => {
+    const control = (event.target as Element).closest('input, select, textarea, button');
+    if (event.button !== 0 || (control && control !== event.currentTarget)) return;
+    const origin = { x: event.clientX, y: event.clientY };
+    let dragging = false;
+
+    const slotAt = (x: number, y: number): string | null => {
+      const element = document.elementFromPoint(x, y);
+      let slot = element?.closest<HTMLElement>('[data-slot]')?.dataset.slot;
+      const block = element?.closest<HTMLElement>('[data-place]');
+      if (!slot && block) {
+        const [list, index] = block.dataset.place!.split('#');
+        const { top, height } = block.getBoundingClientRect();
+        slot = `${list}#${Number(index) + (y > top + height / 2 ? 1 : 0)}`;
+      }
+      return slot && latest.current.canDrop(payload, slot.split('#')[0]) ? slot : null;
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!dragging && Math.hypot(e.clientX - origin.x, e.clientY - origin.y) < DRAG_THRESHOLD) return;
+      dragging = true;
+      setDrag({ payload, label, x: e.clientX, y: e.clientY, over: slotAt(e.clientX, e.clientY) });
+    };
+    const onEnd = (e: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      if (!dragging) return;
+      const slot = e.type === 'pointerup' ? slotAt(e.clientX, e.clientY) : null;
+      setDrag(null);
+      if (slot) {
+        const [list, index] = slot.split('#');
+        latest.current.onDrop(payload, list, Number(index));
+      }
+      // The click that ends a drag shouldn't also select or add a block.
+      const swallow = (click: MouseEvent) => click.stopPropagation();
+      window.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+  }, []);
+
+  return { drag, start };
+}

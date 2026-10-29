@@ -5,6 +5,8 @@ import { BoardView } from './BoardView';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
 import { EXAMPLES, STARTER, type Example } from './examples/examples';
+import { FlowchartEditor } from './flowchart/FlowchartEditor';
+import { EMPTY_FLOWCHART, type Flowchart } from './flowchart/model';
 import { PartCard } from './parts/PartCard';
 import { PART_TYPES, fitPartToBoard, newPart } from './parts/partTypes';
 import type { PartConfig, PartKind } from './parts/types';
@@ -23,6 +25,8 @@ export function App() {
   // Changing this reopens the editor with the example's sketch.
   const [editorKey, setEditorKey] = useState(0);
   const [source, setSource] = useState(STARTER.sketch);
+  const [view, setView] = useState<'code' | 'flowchart'>('code');
+  const [flowchart, setFlowchart] = useState<Flowchart>(EMPTY_FLOWCHART);
   const [parts, setParts] = useState<PartConfig[]>(STARTER.parts);
   const [status, setStatus] = useState<Status>('idle');
   const [program, setProgram] = useState<Program | null>(null);
@@ -135,7 +139,22 @@ export function App() {
 
       <div className="workspace">
         <section className="code">
-          <CodeEditor key={editorKey} initialValue={example.sketch} onChange={setSource} diagnostics={diagnostics} />
+          <div className="tabs" role="tablist" aria-label="Program">
+            {(['code', 'flowchart'] as const).map((tab) => (
+              <button key={tab} role="tab" aria-selected={view === tab} onClick={() => setView(tab)}>
+                {tab === 'code' ? 'Code' : 'Flowchart'}
+              </button>
+            ))}
+          </div>
+          {view === 'flowchart' ? (
+            <>
+              <p className="tab-note">Flowcharts can’t run yet: Run uses the sketch in the Code tab.</p>
+              <FlowchartEditor chart={flowchart} onChange={setFlowchart} pins={board.pins} />
+            </>
+          ) : (
+            // Reopens with the current sketch after the Flowchart tab; editorKey changes when an example loads.
+            <CodeEditor key={editorKey} initialValue={source} onChange={setSource} diagnostics={diagnostics} />
+          )}
           {status === 'failed' && (
             <div className="problems" role="alert">
               {errors.map((d) => (
