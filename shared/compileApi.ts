@@ -1,6 +1,7 @@
 // Request and response types of the compile server, shared by the server and the app.
 
-export type BoardId = 'uno';
+export const BOARD_IDS = ['uno', 'nano', 'mega'] as const;
+export type BoardId = (typeof BOARD_IDS)[number];
 
 export interface CompileRequest {
   board: BoardId;

@@ -6,6 +6,8 @@ import type { BoardId, CompileResponse, Diagnostic } from '../shared/compileApi.
 
 const FQBN: Record<BoardId, string> = {
   uno: 'arduino:avr:uno',
+  nano: 'arduino:avr:nano:cpu=atmega328',
+  mega: 'arduino:avr:mega:cpu=atmega2560',
 };
 
 const ARDUINO_CLI = process.env.ARDUINO_CLI ?? 'arduino-cli';

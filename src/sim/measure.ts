@@ -1,14 +1,14 @@
-import type { Uno } from './uno';
+import type { Board, PinName } from './board';
 
-/** Runs `uno` for `seconds` of chip time, checking `pin` every millisecond, and returns the chip times at which it changed level. */
-export function pinToggleTimes(uno: Uno, pin: number, seconds: number): number[] {
+/** Runs `board` for `seconds` of chip time, checking `pin` every millisecond, and returns the chip times at which it changed level. */
+export function pinToggleTimes(board: Board, pin: PinName, seconds: number): number[] {
   const toggles: number[] = [];
-  let high = uno.isHigh(pin);
+  let high = board.isHigh(pin);
   for (let ms = 0; ms < seconds * 1000; ms++) {
-    uno.run(0.001);
-    if (uno.isHigh(pin) !== high) {
+    board.run(0.001);
+    if (board.isHigh(pin) !== high) {
       high = !high;
-      toggles.push(uno.timeSeconds);
+      toggles.push(board.timeSeconds);
     }
   }
   return toggles;

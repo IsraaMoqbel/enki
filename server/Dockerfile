@@ -31,10 +31,13 @@ RUN arduino-cli core update-index \
 
 USER node
 
-# Compile once while building the image, so the Arduino core is already cached for the first real compile.
+# Compile once per board while building the image, so each Arduino core is already cached for the first real compile.
+# Keep this list in step with FQBN in compile.ts.
 RUN mkdir -p /tmp/warmup/warmup \
  && printf 'void setup() {}\nvoid loop() {}\n' > /tmp/warmup/warmup/warmup.ino \
- && arduino-cli compile --fqbn arduino:avr:uno /tmp/warmup/warmup \
+ && for fqbn in arduino:avr:uno arduino:avr:nano:cpu=atmega328 arduino:avr:mega:cpu=atmega2560; do \
+      arduino-cli compile --fqbn "$fqbn" /tmp/warmup/warmup || exit 1; \
+    done \
  && rm -rf /tmp/warmup
 
 WORKDIR /app
