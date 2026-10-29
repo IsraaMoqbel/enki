@@ -7,7 +7,7 @@ function fakeBoard() {
   const listeners = new Set<(level: PinLevel) => void>();
   let level: PinLevel = 'low';
   const board = {
-    pins: [{ name: '9', digital: true, analog: false, pwm: true }],
+    pins: [{ name: '9', digital: true, analog: false, pwm: true, code: '9' }],
     timeSeconds: 0,
     run: () => false,
     onBlock() {},

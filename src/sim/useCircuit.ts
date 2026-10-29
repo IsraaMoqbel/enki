@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { BoardId } from '../../shared/compileApi';
 import { wiringKey } from '../parts/partTypes';
 import type { PartConfig, PartOutput } from '../parts/types';
+import type { PinLevel } from './board';
 import { BOARDS } from './boards';
 import { Circuit } from './circuit';
 import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue } from './flowchartDebugger';
@@ -28,11 +29,13 @@ interface Frame {
   led13: boolean;
   /** What each part shows, by part id (see ConnectedPart.read). */
   outputs: ReadonlyMap<string, PartOutput>;
+  /** Each digital pin's level, by pin name. */
+  levels: Readonly<Record<string, PinLevel>>;
   /** Present while a program made from a flowchart runs. */
   debug: DebugState | null;
 }
 
-const STOPPED: Frame = { simSeconds: 0, led13: false, outputs: new Map(), debug: null };
+const STOPPED: Frame = { simSeconds: 0, led13: false, outputs: new Map(), levels: {}, debug: null };
 
 /**
  * Runs `program` in real time with `parts` connected, from reset each time a new program object is passed. Null stops it.
@@ -58,6 +61,9 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
     circuit.current = running;
     debuggerRef.current = debug;
 
+    // Arduino boards have an LED on pin 13; bare chips have no pin called 13.
+    const digitalPins = running.board.pins.filter((pin) => pin.digital).map((pin) => pin.name);
+    const hasLed13 = digitalPins.includes('13');
     let last = performance.now();
     let outputs = running.readOutputs();
     let request = requestAnimationFrame(function step(now) {
@@ -71,8 +77,9 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
       if (running.board.timeSeconds > before) outputs = running.readOutputs();
       setFrame({
         simSeconds: running.board.timeSeconds,
-        led13: running.board.isHigh('13'),
+        led13: hasLed13 && running.board.isHigh('13'),
         outputs,
+        levels: Object.fromEntries(digitalPins.map((pin) => [pin, running.board.level(pin)])),
         debug: debug && { mode: debug.mode, current: debug.current, variables: debug.readVariables() },
       });
       request = requestAnimationFrame(step);

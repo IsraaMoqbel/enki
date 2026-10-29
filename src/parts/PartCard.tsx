@@ -35,7 +35,7 @@ export function PartCard(props: Props) {
   // The name when its field got focus: the flowchart follows a rename once the field loses focus.
   const renamingFrom = useRef<string | null>(null);
   const number = typeof output === 'number' ? output : 0;
-  const ownPins = part.kind === 'lcd' ? [board.i2c.sda, board.i2c.scl] : Object.values(part.pins);
+  const ownPins = part.kind === 'lcd' ? (board.i2c ? [board.i2c.sda, board.i2c.scl] : []) : Object.values(part.pins);
   const shared = ownPins.filter((pin) => sharedPins.has(pin));
   const setValue = (value: number) => {
     onChange({ ...part, value });
@@ -100,11 +100,14 @@ export function PartCard(props: Props) {
             ))}
           </div>
         )}
-        {part.kind === 'lcd' && (
-          <span>
-            SDA → {board.i2c.sda} · SCL → {board.i2c.scl}
-          </span>
-        )}
+        {part.kind === 'lcd' &&
+          (board.i2c ? (
+            <span>
+              SDA → {board.i2c.sda} · SCL → {board.i2c.scl}
+            </span>
+          ) : (
+            <p className="notice">This chip has no I2C, so the LCD can’t connect to it.</p>
+          ))}
 
         {type.variants && (
           <select

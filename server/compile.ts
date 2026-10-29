@@ -8,6 +8,10 @@ const FQBN: Record<BoardId, string> = {
   uno: 'arduino:avr:uno',
   nano: 'arduino:avr:nano:cpu=atmega328',
   mega: 'arduino:avr:mega:cpu=atmega2560',
+  // A bare ATmega328P with a 16 MHz crystal runs the same code as an Uno.
+  atmega328p: 'arduino:avr:uno',
+  // ATTinyCore, internal 8 MHz oscillator (see the Dockerfile).
+  attiny85: 'ATTinyCore:avr:attinyx5:chip=85,clock=8internal',
 };
 
 const ARDUINO_CLI = process.env.ARDUINO_CLI ?? 'arduino-cli';

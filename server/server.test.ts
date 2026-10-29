@@ -2,11 +2,12 @@ import { describe, expect, test } from 'vitest';
 import { BOARD_IDS, type BoardId, type CompileResponse } from '../shared/compileApi.ts';
 import { COUNTER, DISTANCE_FLOWCHART, DISTANCE_METER, STARTER, TRAFFIC_LIGHT } from '../src/examples/examples.ts';
 import { generateArduino } from '../src/flowchart/codegen.ts';
-import type { Flowchart } from '../src/flowchart/model.ts';
+import { changePins, type Flowchart } from '../src/flowchart/model.ts';
 import { validateChart } from '../src/flowchart/validate.ts';
 import type { LcdScreen } from '../src/parts/hd44780.ts';
+import { fitPartToBoard } from '../src/parts/partTypes.ts';
 import type { PartConfig } from '../src/parts/types.ts';
-import { BOARDS } from '../src/sim/boards.ts';
+import { BOARDS, samePin } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
@@ -37,12 +38,12 @@ async function compile(board: BoardId, source: string): Promise<string> {
 async function compileFlowchart(board: BoardId, chart: Flowchart, parts: PartConfig[]): Promise<string> {
   const problems = validateChart(chart, BOARDS[board].pins, parts);
   expect([...problems.blocks.values(), ...problems.variables.values(), ...problems.parts.values()]).toEqual([]);
-  return compile(board, generateArduino(chart, parts).code);
+  return compile(board, generateArduino(chart, parts, { pins: BOARDS[board].pins }).code);
 }
 
 /** Compiles a flowchart in debug mode, as the app does, and starts a debugger on it. */
 async function debugFlowchart(board: BoardId, chart: Flowchart, parts: PartConfig[]) {
-  const generated = generateArduino(chart, parts, { debug: true });
+  const generated = generateArduino(chart, parts, { debug: true, pins: BOARDS[board].pins });
   const { result } = await post({ board, source: generated.code, symbols: true });
   if (!result.ok) throw new Error(result.output);
   const circuit = new Circuit(BOARDS[board].create(result.hex), parts);
@@ -148,7 +149,7 @@ void loop() {
 }
 `;
 
-// Toggles pin 13 on each press of a button on pin 2, using an interrupt.
+// Toggles the built-in LED pin (13, or PB1 on the ATtiny85) on each press of a button on pin 2, using an interrupt.
 const BUTTON_INTERRUPT = `
 volatile unsigned int presses = 0;
 
@@ -157,13 +158,13 @@ void onPress() {
 }
 
 void setup() {
-  pinMode(13, OUTPUT);
+  pinMode(LED_BUILTIN, OUTPUT);
   pinMode(2, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(2), onPress, FALLING);
 }
 
 void loop() {
-  digitalWrite(13, presses % 2);
+  digitalWrite(LED_BUILTIN, presses % 2);
 }
 `;
 
@@ -194,8 +195,18 @@ describe.skipIf(!serverUp)('compile server', () => {
   });
 
   describe.each(BOARD_IDS)('on the %s', (boardId) => {
-    test('the starter project: the knob dims the LED and the button plays 440 Hz', async () => {
-      const circuit = new Circuit(BOARDS[boardId].create(await compile(boardId, STARTER.sketch)), STARTER.parts);
+    // Examples and tests are written for the Uno. On other boards their pins move to the same Arduino numbers, as
+    // the app moves them. The ATtiny85 has five pins, so tests that need more are skipped there.
+    const uno = BOARDS.uno.pins;
+    const pins = BOARDS[boardId].pins;
+    const pin = (name: string) => samePin(name, uno, pins) ?? name;
+    const onBoard = (parts: PartConfig[]) => parts.map((part) => fitPartToBoard(part, pins, uno));
+    const chartOnBoard = (chart: Flowchart) => changePins(chart, (name) => samePin(name, uno, pins) ?? name);
+    const tiny = boardId === 'attiny85';
+    const ledBuiltin = tiny ? 'PB1' : pin('13');
+
+    test.skipIf(tiny)('the starter project: the knob dims the LED and the button plays 440 Hz', async () => {
+      const circuit = new Circuit(BOARDS[boardId].create(await compile(boardId, STARTER.sketch)), onBoard(STARTER.parts));
       const settle = () => {
         circuit.board.run(0.05);
         circuit.readOutputs(); // Discard the measurement that spans the change.
@@ -225,7 +236,7 @@ describe.skipIf(!serverUp)('compile server', () => {
       expect(rises).toEqual(digital);
     });
 
-    test('analog pins are numbered like the Arduino core', async () => {
+    test.skipIf(tiny)('analog pins are numbered like the Arduino core', async () => {
       const board = BOARDS[boardId].create(await compile(boardId, ANALOG_TO_DIGITAL));
       const analog = board.pins.filter((pin) => pin.analog).map((pin) => pin.name);
       const firstOutput = boardId === 'mega' ? 22 : 2;
@@ -233,14 +244,15 @@ describe.skipIf(!serverUp)('compile server', () => {
       for (const input of analog) {
         for (const pin of analog) board.setVoltage(pin, pin === input ? 5 : 0);
         board.run(0.01);
-        const outputs = analog.map((_, i) => board.isHigh(String(firstOutput + i)));
+        const outputs = analog.map((_, i) => board.isHigh(pin(String(firstOutput + i))));
         expect(outputs, `with 5 V on ${input}`).toEqual(analog.map((pin) => pin === input));
       }
     });
 
-    test('the distance meter shows the distance on the LCD and turns the servo', async () => {
+    test.skipIf(tiny)('the distance meter shows the distance on the LCD and turns the servo', async () => {
       const board = BOARDS[boardId].create(await compile(boardId, DISTANCE_METER.sketch));
-      const circuit = new Circuit(board, DISTANCE_METER.parts);
+      const parts = onBoard(DISTANCE_METER.parts);
+      const circuit = new Circuit(board, parts);
       const lcdRows = () => {
         const text = String.fromCharCode(...(circuit.readOutputs().get('lcd') as LcdScreen).characters);
         return [text.slice(0, 16), text.slice(16)];
@@ -262,12 +274,12 @@ describe.skipIf(!serverUp)('compile server', () => {
       }
 
       // Adding a part while running leaves the LCD connected, so it keeps its text.
-      circuit.connect([...DISTANCE_METER.parts, { id: 'extra', kind: 'led', name: 'extra', pins: { pin: '13' } }]);
+      circuit.connect([...parts, { id: 'extra', kind: 'led', name: 'extra', pins: { pin: pin('13') } }]);
       expect(lcdRows()[0].trim()).toBe('Distance:');
 
       // At another address the LCD stops getting updates but keeps its text; back at 0x27 it updates again.
       const atAddress = (variant: string) =>
-        DISTANCE_METER.parts.map((part) => (part.kind === 'lcd' ? { ...part, variant } : part));
+        parts.map((part) => (part.kind === 'lcd' ? { ...part, variant } : part));
       const frozen = lcdRows()[1];
       circuit.connect(atAddress('0x3F'));
       circuit.setInput('sensor', 60);
@@ -278,9 +290,9 @@ describe.skipIf(!serverUp)('compile server', () => {
       expect(lcdRows()[1]).toMatch(/^(58|59|60) cm/);
     });
 
-    test('the counter shows 0, 1, 2 on the seven-segment display', async () => {
+    test.skipIf(tiny)('the counter shows 0, 1, 2 on the seven-segment display', async () => {
       const board = BOARDS[boardId].create(await compile(boardId, COUNTER.sketch));
-      const circuit = new Circuit(board, COUNTER.parts);
+      const circuit = new Circuit(board, onBoard(COUNTER.parts));
       const patterns = [0b0111111, 0b0000110, 0b1011011];
 
       for (const [digit, pattern] of patterns.entries()) {
@@ -294,20 +306,22 @@ describe.skipIf(!serverUp)('compile server', () => {
     });
 
     test('the traffic light flowchart: green for 3 s, yellow for 1 s, red for 3 s, then again', async () => {
-      const board = BOARDS[boardId].create(await compileFlowchart(boardId, TRAFFIC_LIGHT.flowchart!, TRAFFIC_LIGHT.parts));
+      const parts = onBoard(TRAFFIC_LIGHT.parts);
+      const board = BOARDS[boardId].create(await compileFlowchart(boardId, chartOnBoard(TRAFFIC_LIGHT.flowchart!), parts));
+      const lights = ['2', '3', '4'].map(pin);
       const litAt = (seconds: number) => {
         board.run(seconds - board.timeSeconds);
-        return ['2', '3', '4'].filter((pin) => board.isHigh(pin));
+        return lights.filter((light) => board.isHigh(light));
       };
-      expect(litAt(1.5)).toEqual(['2']);
-      expect(litAt(3.5)).toEqual(['3']);
-      expect(litAt(5.5)).toEqual(['4']);
-      expect(litAt(8.5)).toEqual(['2']);
+      expect(litAt(1.5)).toEqual([lights[0]]);
+      expect(litAt(3.5)).toEqual([lights[1]]);
+      expect(litAt(5.5)).toEqual([lights[2]]);
+      expect(litAt(8.5)).toEqual([lights[0]]);
     }, 30_000);
 
-    test('the distance meter flowchart shows the distance and turns the servo', async () => {
-      const { flowchart, parts } = DISTANCE_FLOWCHART;
-      const board = BOARDS[boardId].create(await compileFlowchart(boardId, flowchart!, parts));
+    test.skipIf(tiny)('the distance meter flowchart shows the distance and turns the servo', async () => {
+      const parts = onBoard(DISTANCE_FLOWCHART.parts);
+      const board = BOARDS[boardId].create(await compileFlowchart(boardId, DISTANCE_FLOWCHART.flowchart!, parts));
       const circuit = new Circuit(board, parts);
       board.run(1.2);
 
@@ -323,9 +337,9 @@ describe.skipIf(!serverUp)('compile server', () => {
       }
     });
 
-    test('every kind of part block and reading works', async () => {
-      const { chart, parts } = ALL_PART_BLOCKS;
-      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, chart, parts)), parts);
+    test.skipIf(tiny)('every kind of part block and reading works', async () => {
+      const parts = onBoard(ALL_PART_BLOCKS.parts);
+      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, ALL_PART_BLOCKS.chart, parts)), parts);
       const settle = () => {
         circuit.board.run(0.05);
         circuit.readOutputs();
@@ -348,11 +362,36 @@ describe.skipIf(!serverUp)('compile server', () => {
       expect(settle().get('buzzer')).toBe(0);
     });
 
+    test.runIf(tiny)('a knob, LED, button and buzzer flowchart fits in five pins', async () => {
+      const parts: PartConfig[] = [
+        { id: 'led', kind: 'led', name: 'lamp', pins: { pin: 'PB0' } },
+        { id: 'button', kind: 'button', name: 'button1', pins: { pin: 'PB2' } },
+        { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'PB3' }, value: 0 },
+        { id: 'buzzer', kind: 'buzzer', name: 'beeper', pins: { pin: 'PB4' } },
+      ];
+      const chart: Flowchart = { ...ALL_PART_BLOCKS.chart, loop: ALL_PART_BLOCKS.chart.loop.filter((block) => block.id !== 'show') };
+      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, chart, parts)), parts);
+      const settle = () => {
+        circuit.board.run(0.05);
+        circuit.readOutputs();
+        circuit.board.run(0.05);
+        return circuit.readOutputs();
+      };
+
+      circuit.setInput('knob', 512);
+      expect(settle().get('led')).toBeCloseTo(0.5, 1);
+      circuit.setInput('button', 1);
+      expect(settle().get('buzzer')).toBeCloseTo(440, -1);
+      circuit.setInput('button', 0);
+      expect(settle().get('buzzer')).toBe(0);
+    });
+
     test('debugging: a breakpoint pauses before its block, and Step runs one block at a time', async () => {
-      const { flowchart, parts } = TRAFFIC_LIGHT;
-      const { circuit, debug } = await debugFlowchart(boardId, flowchart!, parts);
+      const flowchart = chartOnBoard(TRAFFIC_LIGHT.flowchart!);
+      const { circuit, debug } = await debugFlowchart(boardId, flowchart, onBoard(TRAFFIC_LIGHT.parts));
+      const lights = ['2', '3', '4'].map(pin);
       // Green on, wait, green off, yellow on, wait, yellow off, …
-      const [, , , yellowOn, waitYellow, yellowOff] = flowchart!.loop.map((block) => block.id);
+      const [, , , yellowOn, waitYellow, yellowOff] = flowchart.loop.map((block) => block.id);
       debug.breakpoints = new Set([yellowOn]);
 
       // Runs green for 3 s, then pauses before turning yellow on: green is already off.
@@ -360,7 +399,7 @@ describe.skipIf(!serverUp)('compile server', () => {
       expect(debug.mode).toBe('paused');
       expect(debug.current).toBe(yellowOn);
       expect(circuit.board.timeSeconds).toBeCloseTo(3, 1);
-      expect(['2', '3', '4'].filter((pin) => circuit.board.isHigh(pin))).toEqual([]);
+      expect(lights.filter((light) => circuit.board.isHigh(light))).toEqual([]);
 
       // While paused, no chip time passes.
       const pausedAt = circuit.board.timeSeconds;
@@ -374,7 +413,7 @@ describe.skipIf(!serverUp)('compile server', () => {
         return debug.current;
       };
       expect(stepToNextBlock()).toBe(waitYellow);
-      expect(circuit.board.isHigh('3')).toBe(true);
+      expect(circuit.board.isHigh(lights[1])).toBe(true);
       expect(stepToNextBlock()).toBe(yellowOff);
       expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(1, 1);
 
@@ -405,14 +444,14 @@ describe.skipIf(!serverUp)('compile server', () => {
     test('attachInterrupt on pin 2 sees button presses', async () => {
       const board = BOARDS[boardId].create(await compile(boardId, BUTTON_INTERRUPT));
       board.run(0.01);
-      expect(board.isHigh('13')).toBe(false);
+      expect(board.isHigh(ledBuiltin)).toBe(false);
 
       for (const expected of [true, false, true]) {
-        board.drive('2', false);
+        board.drive(pin('2'), false);
         board.run(0.01);
-        board.drive('2', null);
+        board.drive(pin('2'), null);
         board.run(0.01);
-        expect(board.isHigh('13')).toBe(expected);
+        expect(board.isHigh(ledBuiltin)).toBe(expected);
       }
     });
   });

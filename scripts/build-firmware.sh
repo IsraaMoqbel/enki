@@ -1,12 +1,20 @@
 #!/bin/sh
 # Builds the test firmware in firmware/ with the AVR compiler that ships with the Arduino IDE.
-# The compile server (roadmap week 2) replaces this for user programs.
+# The compile server builds user programs; these small programs let simulator tests run without it.
 set -eu
 
 AVR_BIN="${AVR_BIN:-$HOME/Library/Arduino15/packages/arduino/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7/bin}"
+FIRMWARE="$(dirname "$0")/../firmware"
 
-cd "$(dirname "$0")/../firmware/blink"
-"$AVR_BIN/avr-gcc" -mmcu=atmega328p -DF_CPU=16000000UL -Os -o blink.elf blink.c
-"$AVR_BIN/avr-objcopy" -O ihex -R .eeprom blink.elf blink.hex
-rm blink.elf
-echo "Built firmware/blink/blink.hex"
+# build <folder> <chip> <clock Hz>
+build() {
+  cd "$FIRMWARE/$1"
+  "$AVR_BIN/avr-gcc" -mmcu="$2" -DF_CPU="$3"UL -Os -o "$1.elf" "$1.c"
+  "$AVR_BIN/avr-objcopy" -O ihex -R .eeprom "$1.elf" "$1.hex"
+  rm "$1.elf"
+  echo "Built firmware/$1/$1.hex"
+  cd - > /dev/null
+}
+
+build blink atmega328p 16000000
+build attiny85-check attiny85 8000000

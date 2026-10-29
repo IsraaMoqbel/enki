@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { PartConfig } from '../parts/types';
+import { BOARDS } from '../sim/boards';
 import { generateArduino } from './codegen';
 import type { Block, Flowchart } from './model';
 
@@ -186,6 +187,24 @@ test('debug mode reports every block before it runs, and every loop check', () =
   ]);
   // Without debug mode the code is clean.
   expect(generateArduino(chart([{ id: 'x', type: 'delay', milliseconds: '1' }]), []).code).not.toContain('enkiAt');
+});
+
+test('on a bare chip, pins become the numbers its Arduino core uses', () => {
+  const parts: PartConfig[] = [
+    { id: 'led', kind: 'led', name: 'lamp', pins: { pin: 'PB0' } },
+    { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'PB3' } },
+  ];
+  const { code } = generateArduino(
+    chart([
+      { id: 'a', type: 'writePin', pin: 'PB4', level: 'HIGH' },
+      { id: 'b', type: 'partAction', partId: 'led', action: 'brightness', settings: { level: 'knob1.position / 4' } },
+      { id: 'c', type: 'delay', milliseconds: 'analogRead(PB2) + digitalRead(PB2)' },
+    ]),
+    parts,
+    { pins: BOARDS.attiny85.pins },
+  );
+  expect(code).toContain('void setup() {\n  pinMode(0, OUTPUT);\n  pinMode(4, OUTPUT);\n}');
+  expect(loopBody(code)).toEqual(['digitalWrite(4, HIGH);', 'analogWrite(0, analogRead(A3) / 4);', 'delay(analogRead(A1) + digitalRead(2));']);
 });
 
 test('helpers are written once however many parts need them', () => {

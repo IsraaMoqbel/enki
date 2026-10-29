@@ -12,6 +12,13 @@ export interface PinInfo {
   analog: boolean;
   /** analogWrite makes a PWM signal on it. */
   pwm: boolean;
+  /**
+   * How Arduino code refers to the pin in digitalWrite and the like: the name itself on Arduino boards ("13", "A0"),
+   * the core's pin number on bare chips (PB3 is 3 on the ATtiny85).
+   */
+  code: string;
+  /** How Arduino code refers to the pin in analogRead, on analog pins (PB3 is A3 on the ATtiny85). */
+  analogCode?: string;
 }
 
 /** A device on a board's I2C bus, such as an LCD backpack. Transfers complete instantly. */
@@ -52,6 +59,6 @@ export interface Board {
   setVoltage(pin: PinName, volts: number): void;
   /** Calls `callback` once `seconds` more of chip time have run. */
   after(seconds: number, callback: () => void): void;
-  /** Puts `device` on the I2C bus at a 7-bit address. Returns a function that removes it. */
+  /** Puts `device` on the I2C bus at a 7-bit address. Returns a function that removes it. Does nothing on a chip without I2C. */
   addI2cDevice(address: number, device: I2cDevice): () => void;
 }

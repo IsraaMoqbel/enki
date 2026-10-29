@@ -337,3 +337,102 @@ select {
   color: var(--text);
   cursor: pointer;
 }
+
+/* Bare chips (ChipView) */
+
+.chip {
+  margin: 0;
+  --chip-body: #2b2f36;
+  --chip-text: #e6e8eb;
+  --chip-leg: #a8adb5;
+  --chip-high: #e5534b;
+  --chip-low: #3b6fd4;
+  --chip-input: #8b919a;
+}
+
+@media (prefers-color-scheme: dark) {
+  .chip {
+    --chip-body: #0d1014;
+    --chip-leg: #8b919a;
+    --chip-high: #ff7b72;
+    --chip-low: #6cb6ff;
+    --chip-input: #6e7681;
+  }
+}
+
+.chip svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.chip-body {
+  fill: var(--chip-body);
+}
+
+.chip-notch {
+  fill: var(--bg);
+}
+
+.chip-name {
+  fill: var(--chip-text);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.chip-leg {
+  fill: var(--chip-leg);
+}
+
+.chip-pin.high .chip-leg {
+  fill: var(--chip-high);
+}
+
+.chip-pin.low .chip-leg {
+  fill: var(--chip-low);
+}
+
+.chip-pin.input .chip-leg {
+  fill: var(--chip-input);
+}
+
+.chip-number {
+  fill: var(--chip-text);
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.chip-label {
+  fill: var(--text);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 12px;
+}
+
+.chip figcaption {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.chip-key::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 4px;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+
+.chip-key.high::before {
+  background: var(--chip-high);
+}
+
+.chip-key.low::before {
+  background: var(--chip-low);
+}
+
+.chip-key.input::before {
+  background: var(--chip-input);
+}

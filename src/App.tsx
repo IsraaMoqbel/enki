@@ -7,13 +7,13 @@ import { CodeEditor } from './editor/CodeEditor';
 import { EXAMPLES, type Example } from './examples/examples';
 import { generateArduino } from './flowchart/codegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
-import { EMPTY_FLOWCHART, renameVariable, type Flowchart } from './flowchart/model';
+import { EMPTY_FLOWCHART, changePins, renameVariable, type Flowchart } from './flowchart/model';
 import { problemCount, validateChart } from './flowchart/validate';
 import { PartCard } from './parts/PartCard';
 import { PART_TYPES, fitPartToBoard, newPart } from './parts/partTypes';
 import type { PartConfig, PartKind } from './parts/types';
 import type { PinName } from './sim/board';
-import { BOARDS, type BoardModel } from './sim/boards';
+import { BOARDS, samePin, type BoardModel } from './sim/boards';
 import { useCircuit, type Program } from './sim/useCircuit';
 
 type Status = 'idle' | 'compiling' | 'running' | 'failed';
@@ -43,7 +43,7 @@ export function App() {
   const pinUsers = countPinUsers(parts, board);
   const sharedPins = new Set([...pinUsers].filter(([, users]) => users > 1).map(([pin]) => pin));
   const chartProblems = useMemo(() => validateChart(flowchart, board.pins, parts), [flowchart, board, parts]);
-  const generated = useMemo(() => generateArduino(flowchart, parts), [flowchart, parts]);
+  const generated = useMemo(() => generateArduino(flowchart, parts, { pins: board.pins }), [flowchart, parts, board]);
 
   /** Compiles and runs what's in the open tab: the sketch, or the code made from the flowchart. */
   async function run() {
@@ -58,7 +58,7 @@ export function App() {
     }
     setStatus('compiling');
     // A flowchart runs in debug mode, so its running block shows and it can pause, step and stop at breakpoints.
-    const debugCode = view === 'flowchart' ? generateArduino(flowchart, parts, { debug: true }) : null;
+    const debugCode = view === 'flowchart' ? generateArduino(flowchart, parts, { debug: true, pins: board.pins }) : null;
     try {
       const result = await compileSketch(debugCode?.code ?? source, boardId, debugCode !== null);
       setDiagnostics(result.diagnostics);
@@ -88,7 +88,10 @@ export function App() {
     // The running program was compiled for the old board.
     stop();
     setBoardId(id);
-    setParts(parts.map((part) => fitPartToBoard(part, BOARDS[id].pins)));
+    // Parts and Set pin blocks keep their Arduino pin number where the new board has it: 2 on an Uno is PB2 on an ATtiny85.
+    const [from, to] = [board.pins, BOARDS[id].pins];
+    setParts(parts.map((part) => fitPartToBoard(part, to, from)));
+    setFlowchart((chart) => changePins(chart, (pin) => samePin(pin, from, to) ?? pin));
   }
 
   function openExample(id: string) {
@@ -99,10 +102,12 @@ export function App() {
     stop();
     setExample(next);
     setSource(next.sketch);
-    setFlowchart(next.flowchart ?? EMPTY_FLOWCHART);
+    // Examples are written for the Uno; on another board their pins move to the same Arduino numbers.
+    const uno = BOARDS.uno.pins;
+    setFlowchart(changePins(next.flowchart ?? EMPTY_FLOWCHART, (pin) => samePin(pin, uno, board.pins) ?? pin));
     setBreakpoints(new Set());
     setView(next.flowchart ? 'flowchart' : 'code');
-    setParts(next.parts.map((part) => fitPartToBoard(part, board.pins)));
+    setParts(next.parts.map((part) => fitPartToBoard(part, board.pins, uno)));
     setDiagnostics([]);
     setEditorKey((key) => key + 1);
   }
@@ -217,7 +222,7 @@ export function App() {
 
         <section className="bench">
           <div className="board">
-            <BoardView board={boardId} led13={circuit.led13} powered={program !== null} />
+            <BoardView board={boardId} led13={circuit.led13} powered={program !== null} levels={circuit.levels} />
           </div>
 
           <div className="parts">
@@ -240,11 +245,19 @@ export function App() {
 
           <div className="add-part">
             <span>Add</span>
-            {Object.values(PART_TYPES).map((type) => (
-              <button key={type.kind} onClick={() => addPart(type.kind)}>
-                + {type.name}
-              </button>
-            ))}
+            {Object.values(PART_TYPES).map((type) => {
+              const noI2c = type.kind === 'lcd' && !board.i2c;
+              return (
+                <button
+                  key={type.kind}
+                  onClick={() => addPart(type.kind)}
+                  disabled={noI2c}
+                  title={noI2c ? `${board.name} has no I2C, which the LCD needs` : undefined}
+                >
+                  + {type.name}
+                </button>
+              );
+            })}
           </div>
         </section>
       </div>
@@ -262,7 +275,7 @@ const STATUS_TEXT: Record<Exclude<Status, 'running'>, string> = {
 function countPinUsers(parts: readonly PartConfig[], board: BoardModel): Map<PinName, number> {
   const users = new Map<PinName, number>();
   for (const part of parts) {
-    const pins = part.kind === 'lcd' ? [board.i2c.sda, board.i2c.scl] : Object.values(part.pins);
+    const pins = part.kind === 'lcd' ? (board.i2c ? [board.i2c.sda, board.i2c.scl] : []) : Object.values(part.pins);
     for (const pin of new Set(pins)) users.set(pin, (users.get(pin) ?? 0) + 1);
   }
   return users;

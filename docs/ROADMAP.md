@@ -18,6 +18,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 10. **Parts have names, and flowcharts use them:** a block per part action ("led1: Turn on") and readings in expressions (`knob1.position`, `button1.pressed`, `sensor1.distance`). Each part's actions, readings and generated code live in one table (`src/flowchart/partCode.ts`), which the PIC code generator can mirror in week 14.
 11. **Generated code is plain Arduino a student could have written,** and the Code tab of each flowchart example starts with it. It's one-way: editing the code doesn't change the flowchart.
 12. **Flowcharts always run as a debug build.** Before each block, the code reports the block's number through the AVR's general-purpose I/O registers (GPIOR0–2), which the simulator watches, so it can highlight and pause without changing the program's timing noticeably. Variables are `volatile`, and the compile server returns their addresses from the compiled file (`avr-nm`), so the watch reads them straight from chip memory. Week 15 needs the same two things for PIC.
+13. **Bare chips name pins by port (PB3), as on the datasheet; each pin also records how its Arduino core numbers it** (`PinInfo.code`, plus `analogCode` for `analogRead`). Generated code uses the numbers, and switching boards moves parts and Set pin blocks to the same number. Chips are drawn as DIP packages with each pin's level (`src/ChipView.tsx`), which the PIC chips will reuse. The bare ATmega328P assumes a 16 MHz crystal and compiles as an Uno; the ATtiny85 uses ATTinyCore 1.5.2 on its internal 8 MHz oscillator.
 
 ## Phase 1: AVR boards (weeks 1–4)
 
@@ -35,7 +36,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 | 5 | Flowchart editor: sequence, if, loop, delay, variables | You can drag together a traffic light ✅ |
 | 6 | Flowchart → Arduino C++ | Arduino version done ✅ |
 | 7 | Debugging: highlight the running block, pause, step, breakpoints, variable watch | You can step through a flowchart ✅ |
-| 8 | Bare chips: ATmega328P, ATtiny85 | A flowchart runs on a bare ATtiny85 |
+| 8 | Bare chips: ATmega328P, ATtiny85 | A flowchart runs on a bare ATtiny85 ✅ |
 
 ## Phase 3: PIC simulator (weeks 9–13)
 
@@ -76,10 +77,12 @@ Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
 - I2C transfers finish instantly instead of taking bus time.
 - Sketches can only use libraries installed on the compile server: Servo, LiquidCrystal I2C, and those in the Arduino core (Wire, SPI, EEPROM). Users can't add their own yet.
 - The flowchart editor has no undo yet, and dragging to the edge of the window doesn't scroll the page.
+- The ATtiny85 has no I2C here (its USI isn't connected to the I2C bus), so no LCD; the Servo library isn't installed for it; PB5 stays the reset pin. The bare ATmega328P has no option for its internal 8 MHz oscillator.
 - Debugging works for flowcharts, not for code typed in the Code tab. Stepping over a Wait takes as long as the wait, and the watch shows flowchart variables, not part readings.
 - If code made from a flowchart doesn't compile (the flowchart's checks should prevent that), the compiler's message shows as raw output rather than on a block. Week 16 maps errors to blocks.
 
 ## Open risks
 
 - XC8 is free, but its license may not allow hosting it on a server for other people. Check before week 13.
+- ATTinyCore's package index (drazzy.com) has an expired HTTPS certificate, so the compile server installs the 1.5.2 release from GitHub, pinned by SHA-256. A newer version needs its checksum updated in `server/Dockerfile`.
 - The compile server runs gcc on code from users. An `#include` of an absolute path can print another file's contents in an error, so the server's container must never hold secrets. Before it is public, it also needs rate limiting and a read-only file system.

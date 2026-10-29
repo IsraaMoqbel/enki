@@ -1,0 +1,66 @@
+import type { PinLevel } from './sim/board';
+
+interface Props {
+  name: string;
+  /** The package, such as "DIP-8", and each physical pin's label from pin 1 ("PB3", "VCC", "PB5 RESET"). */
+  chip: { package: string; pins: string[] };
+  /** The level of each pin the program can use, by pin name; other pins (power, reset, crystal) show no level. */
+  levels: Readonly<Record<string, PinLevel>>;
+}
+
+const PITCH = 24;
+const BODY_WIDTH = 120;
+const LEG = 14;
+const LABEL_WIDTH = 92;
+const MARGIN = 14;
+
+const LEVEL_TEXT: Record<PinLevel, string> = { high: 'HIGH', low: 'LOW', input: 'input' };
+
+/**
+ * A chip in a dual in-line package seen from above: pin 1 at the top left, numbering down the left side and back up
+ * the right. Each pin's leg is coloured by its level while a program runs.
+ */
+export function ChipView({ name, chip, levels }: Props) {
+  const perSide = chip.pins.length / 2;
+  const bodyHeight = perSide * PITCH + MARGIN;
+  const width = 2 * (LABEL_WIDTH + LEG) + BODY_WIDTH;
+  const height = bodyHeight + 2 * MARGIN;
+  const bodyLeft = LABEL_WIDTH + LEG;
+
+  return (
+    <figure className="chip">
+      <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} role="img" aria-label={`${name}, ${chip.package}`}>
+        <rect className="chip-body" x={bodyLeft} y={MARGIN} width={BODY_WIDTH} height={bodyHeight} rx={4} />
+        {/* The notch marks the end with pin 1. */}
+        <path className="chip-notch" d={`M ${bodyLeft + BODY_WIDTH / 2 - 10} ${MARGIN} a 10 10 0 0 0 20 0`} />
+        <text className="chip-name" x={bodyLeft + BODY_WIDTH / 2} y={MARGIN + bodyHeight / 2} textAnchor="middle">
+          {name.split(' ')[0]}
+        </text>
+        {chip.pins.map((label, index) => {
+          const left = index < perSide;
+          const row = left ? index : chip.pins.length - 1 - index;
+          const y = MARGIN + MARGIN / 2 + row * PITCH + PITCH / 2;
+          const pinName = label.split(' ')[0];
+          const level = levels[pinName];
+          const legX = left ? bodyLeft - LEG : bodyLeft + BODY_WIDTH;
+          return (
+            <g key={index} className={level ? `chip-pin ${level}` : 'chip-pin'}>
+              <title>{`Pin ${index + 1}: ${label}${level ? `, ${LEVEL_TEXT[level]}` : ''}`}</title>
+              <rect className="chip-leg" x={legX} y={y - 4} width={LEG} height={8} rx={1} />
+              <text className="chip-number" x={left ? bodyLeft + 6 : bodyLeft + BODY_WIDTH - 6} y={y + 4} textAnchor={left ? 'start' : 'end'}>
+                {index + 1}
+              </text>
+              <text className="chip-label" x={left ? legX - 6 : legX + LEG + 6} y={y + 4} textAnchor={left ? 'end' : 'start'}>
+                {label}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+      <figcaption>
+        {name} · <span className="chip-key high">HIGH</span> <span className="chip-key low">LOW</span>{' '}
+        <span className="chip-key input">input</span>
+      </figcaption>
+    </figure>
+  );
+}

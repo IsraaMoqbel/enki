@@ -1,7 +1,8 @@
 import type { PartConfig } from '../parts/types';
+import type { PinInfo } from '../sim/board';
 import { namesIn, parseExpression, type BinaryOperator, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart, type Variable } from './model';
-import { PART_CODE, isQuotedText } from './partCode';
+import { PART_CODE, isQuotedText, type CodePart } from './partCode';
 
 export interface GeneratedCode {
   code: string;
@@ -42,11 +43,27 @@ const COUNTER_NAMES = ['i', 'j', 'k', 'm', 'n'];
 
 /**
  * Turns a flowchart into an Arduino sketch. Expects a chart without problems (see validateChart); anything it can't
- * read is written out as typed, so the compiler reports it. `debug` adds block reports for the debugger.
+ * read is written out as typed, so the compiler reports it. `debug` adds block reports for the debugger. `pins` are
+ * the board's, for boards whose code numbers pins differently from their names (bare chips); without them, pin
+ * names are used as they are, which suits Arduino boards.
  */
-export function generateArduino(chart: Flowchart, parts: readonly PartConfig[], { debug = false } = {}): GeneratedCode {
-  const partsById = new Map(parts.map((part) => [part.id, part]));
-  const partsByName = new Map(parts.map((part) => [part.name, part]));
+export function generateArduino(
+  chart: Flowchart,
+  parts: readonly PartConfig[],
+  { debug = false, pins = [] as readonly PinInfo[] } = {},
+): GeneratedCode {
+  // Pins are named as Arduino code refers to them on this board: PB3 is 3 on the ATtiny85, and A3 in analogRead.
+  const pinsByName = new Map(pins.map((pin) => [pin.name, pin]));
+  const pinCode = (name: string) => pinsByName.get(name)?.code ?? name;
+  const analogCode = (name: string) => pinsByName.get(name)?.analogCode ?? pinCode(name);
+  const toCodePart = (part: PartConfig): CodePart => ({
+    ...part,
+    pins: mapValues(part.pins, pinCode),
+    analogPins: mapValues(part.pins, analogCode),
+  });
+
+  const partsById = new Map(parts.map((part) => [part.id, toCodePart(part)]));
+  const partsByName = new Map([...partsById.values()].map((part) => [part.name, part]));
   const variableNames = new Set(chart.variables.map((variable) => variable.name));
   const counters = COUNTER_NAMES.filter((name) => !variableNames.has(name));
 
@@ -63,7 +80,7 @@ export function generateArduino(chart: Flowchart, parts: readonly PartConfig[], 
       }
     }
   }
-  const used = parts.filter((part) => usedIds.has(part.id));
+  const used = [...partsById.values()].filter((part) => usedIds.has(part.id));
 
   const expression = (text: string): string => {
     const parsed = parseExpression(text);
@@ -76,7 +93,7 @@ export function generateArduino(chart: Flowchart, parts: readonly PartConfig[], 
       case 'boolean':
         return String(e.value);
       case 'name': {
-        if (!e.name.includes('.')) return e.name;
+        if (!e.name.includes('.')) return pinCode(e.name);
         const [partName, readingId] = e.name.split('.');
         const part = partsByName.get(partName);
         const reading = part && PART_CODE[part.kind].readings.find((r) => r.id === readingId);
@@ -84,8 +101,14 @@ export function generateArduino(chart: Flowchart, parts: readonly PartConfig[], 
         const code = reading.code(part);
         return reading.precedence !== undefined && reading.precedence < outer ? `(${code})` : code;
       }
-      case 'call':
+      case 'call': {
+        // A pin in analogRead takes its analog name.
+        const [first] = e.args;
+        if (e.name === 'analogRead' && e.args.length === 1 && first.kind === 'name' && pinsByName.has(first.name)) {
+          return `analogRead(${analogCode(first.name)})`;
+        }
         return `${e.name}(${e.args.map((arg) => print(arg, 0)).join(', ')})`;
+      }
       case 'unary': {
         const operand = print(e.operand, UNARY_PRECEDENCE);
         // "- -x" must not become "--x".
@@ -123,7 +146,7 @@ export function generateArduino(chart: Flowchart, parts: readonly PartConfig[], 
   const writeBlock = (block: Block, depth: number, repeatDepth: number, loopReport: string) => {
     switch (block.type) {
       case 'writePin':
-        return write(depth, `digitalWrite(${block.pin}, ${block.level});`);
+        return write(depth, `digitalWrite(${pinCode(block.pin)}, ${block.level});`);
       case 'delay':
         return write(depth, `delay(${expression(block.milliseconds)});`);
       case 'setVariable':
@@ -194,7 +217,7 @@ export function generateArduino(chart: Flowchart, parts: readonly PartConfig[], 
   write(0, '');
   write(0, 'void setup() {');
   for (const part of used) for (const line of PART_CODE[part.kind].setup?.(part) ?? []) write(1, line);
-  for (const pin of outputPins) write(1, `pinMode(${pin}, OUTPUT);`);
+  for (const pin of outputPins) write(1, `pinMode(${pinCode(pin)}, OUTPUT);`);
   writeBlocks(chart.setup, 1, 0);
   write(0, '}');
   write(0, '');
@@ -222,4 +245,8 @@ function expressionsOf(block: Block): string[] {
     case 'writePin':
       return [];
   }
+}
+
+function mapValues(record: Record<string, string>, change: (value: string) => string): Record<string, string> {
+  return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, change(value)]));
 }

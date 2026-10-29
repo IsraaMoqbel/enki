@@ -208,6 +208,13 @@ export function renameVariable(chart: Flowchart, from: string, to: string): Flow
   );
 }
 
+/** Changes the pin of every Set pin block, as when the board changes. */
+export function changePins(chart: Flowchart, change: (pin: PinName) => PinName): Flowchart {
+  return mapLists(chart, (_key, blocks) =>
+    blocks.map((block) => (block.type === 'writePin' ? { ...block, pin: change(block.pin) } : block)),
+  );
+}
+
 /** Moves block `id` so that it ends up at `index` in `list`, as counted before the move. */
 export function moveBlock(chart: Flowchart, id: string, list: ListKey, index: number): Flowchart {
   const from = findBlock(chart, id);

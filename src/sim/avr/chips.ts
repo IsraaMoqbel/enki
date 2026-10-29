@@ -21,8 +21,10 @@ import {
   timer1Config,
   timer2Config,
   twiConfig,
+  attinyTimer1Config,
   type ADCConfig,
   type ADCMuxConfiguration,
+  type ATtinyTimer1Config,
   type AVRExternalInterrupt,
   type AVRPortConfig,
   type AVRTimerConfig,
@@ -37,9 +39,13 @@ export interface AvrChip {
   /** Ports by letter. */
   ports: Record<string, AVRPortConfig>;
   timers: AVRTimerConfig[];
+  /** The ATtiny25/45/85's own Timer1, which works differently from the ATmega timers. */
+  attinyTimer1?: ATtinyTimer1Config;
   adc: ADCConfig;
-  /** The I2C controller ("two-wire interface"). */
-  twi: TWIConfig;
+  /** The I2C controller ("two-wire interface"), on chips that have one. */
+  twi?: TWIConfig;
+  /** Data addresses of GPIOR0, GPIOR1 and GPIOR2, which the flowchart debugger uses (see avrBoard.ts). */
+  gpior: [number, number, number];
 }
 
 /** avr8js's built-in configurations are for the ATmega328P. */
@@ -50,6 +56,81 @@ export const ATMEGA328P: AvrChip = {
   timers: [timer0Config, timer1Config, timer2Config],
   adc: adcConfig,
   twi: twiConfig,
+  gpior: [0x3e, 0x4a, 0x4b],
+};
+
+// ATtiny85 values come from avr-libc's iotnx5.h and the datasheet. Its I/O registers sit at I/O address + 0x20 in
+// data memory, and with only 8 KB of flash each interrupt vector is one word, so avr8js's interrupt address is
+// simply the vector number.
+const GIMSK = 0x5b;
+const GIFR = 0x5a;
+
+export const ATTINY85: AvrChip = {
+  flashBytes: 0x2000,
+  sramBytes: 0x160,
+  ports: {
+    B: {
+      PIN: 0x36,
+      DDR: 0x37,
+      PORT: 0x38,
+      // INT0 is on PB2: sense bits in MCUCR, enable and flag bit 6 of GIMSK and GIFR.
+      externalInterrupts: [null, null, { EICR: 0x55, EIMSK: GIMSK, EIFR: GIFR, iscOffset: 0, index: 6, interrupt: 1 }],
+      pinChange: { PCIE: 5, PCICR: GIMSK, PCIFR: GIFR, PCMSK: 0x35, pinChangeInterrupt: 2, mask: 0x3f, offset: 0 },
+    },
+  },
+  timers: [
+    {
+      ...timer0Config,
+      TCCRA: 0x4a,
+      TCCRB: 0x53,
+      TCNT: 0x52,
+      OCRA: 0x49,
+      OCRB: 0x48,
+      TIMSK: 0x59,
+      TIFR: 0x58,
+      // Timer 0's bits in TIMSK and TIFR, which it shares with timer 1.
+      TOV: 1 << 1,
+      OCFB: 1 << 3,
+      OCFA: 1 << 4,
+      TOIE: 1 << 1,
+      OCIEB: 1 << 3,
+      OCIEA: 1 << 4,
+      ovfInterrupt: 5,
+      compAInterrupt: 10,
+      compBInterrupt: 11,
+      compPortA: 0x38,
+      compPinA: 0,
+      compPortB: 0x38,
+      compPinB: 1,
+      externalClockPort: 0x38,
+      externalClockPin: 2,
+    },
+  ],
+  attinyTimer1: attinyTimer1Config,
+  adc: {
+    ...adcConfig,
+    ADMUX: 0x27,
+    ADCSRA: 0x26,
+    ADCSRB: 0x23,
+    ADCL: 0x24,
+    ADCH: 0x25,
+    DIDR0: 0x34,
+    adcInterrupt: 8,
+    numChannels: 4,
+    // ADMUX bit 4 is REFS2 on this chip, so only the low 4 bits pick the input.
+    muxInputMask: 0x0f,
+    muxChannels: {
+      0: { type: ADCMuxInputType.SingleEnded, channel: 0 },
+      1: { type: ADCMuxInputType.SingleEnded, channel: 1 },
+      2: { type: ADCMuxInputType.SingleEnded, channel: 2 },
+      3: { type: ADCMuxInputType.SingleEnded, channel: 3 },
+      0x0c: { type: ADCMuxInputType.Constant, voltage: 1.1 },
+      0x0d: { type: ADCMuxInputType.Constant, voltage: 0 },
+    },
+    // REFS1:REFS0 = 00 is VCC on this chip (AVCC on the ATmega).
+    adcReferences: [ADCReference.AVCC, ADCReference.AREF, ADCReference.Internal1V1, ADCReference.Internal2V56],
+  },
+  gpior: [0x31, 0x32, 0x33],
 };
 
 // ATmega2560 values come from avr-libc's iomxx0_1.h and the datasheet.
@@ -178,4 +259,5 @@ export const ATMEGA2560: AvrChip = {
   },
   // Same registers as the ATmega328P; only the interrupt vector differs.
   twi: { ...twiConfig, twiInterrupt: vector(39) },
+  gpior: [0x3e, 0x4a, 0x4b],
 };

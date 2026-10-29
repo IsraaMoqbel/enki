@@ -1,4 +1,5 @@
 import type { PinInfo, PinName } from '../sim/board';
+import { samePin } from '../sim/boards';
 import { button, buzzer, led, potentiometer } from './basic';
 import { lcd } from './lcd';
 import { servo } from './servo';
@@ -54,12 +55,18 @@ export function newPart(
   };
 }
 
-/** Keeps each of the part's pins if the board has it and it fits, else moves it to the first pin that fits. */
-export function fitPartToBoard(part: PartConfig, boardPins: readonly PinInfo[]): PartConfig {
+/**
+ * Keeps each of the part's pins if the board has it and it fits. Otherwise moves it to the pin with the same Arduino
+ * number on the board it came from (`from`), so PD2 on a bare ATmega328P becomes 2 on an Uno, or else to the first
+ * pin that fits.
+ */
+export function fitPartToBoard(part: PartConfig, boardPins: readonly PinInfo[], from: readonly PinInfo[] = []): PartConfig {
   const pins = { ...part.pins };
   for (const partPin of PART_TYPES[part.kind].pins) {
-    if (boardPins.some((pin) => pin.name === pins[partPin.id] && partPin.fits(pin))) continue;
-    pins[partPin.id] = boardPins.find(partPin.fits)!.name;
+    const fits = (name: PinName | undefined) => boardPins.some((pin) => pin.name === name && partPin.fits(pin));
+    if (fits(pins[partPin.id])) continue;
+    const same = samePin(pins[partPin.id], from, boardPins);
+    pins[partPin.id] = fits(same) ? same! : boardPins.find(partPin.fits)!.name;
   }
   return { ...part, pins };
 }

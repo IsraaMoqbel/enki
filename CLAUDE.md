@@ -14,7 +14,8 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 
 - `src/sim/board.ts` — the `Board` interface every chip implements; parts only ever talk to this.
 - `src/sim/avr/` — AVR boards on avr8js: `chips.ts` (ATmega328P, ATmega2560 configs), `avrBoard.ts`.
-- `src/sim/boards.ts` — the boards users pick (Uno, Nano, Mega) with their pin tables.
+- `src/sim/boards.ts` — the boards users pick (Uno, Nano, Mega, bare ATmega328P, bare ATtiny85) with their pin tables, and `samePin` for moving pins between boards by Arduino number.
+- `src/ChipView.tsx` — draws a bare chip as a DIP package with each pin's level; `BoardView.tsx` picks it or a Wokwi board.
 - `src/sim/circuit.ts` — a board plus connected parts; `useCircuit.ts` runs one in real time for React.
 - `src/sim/flowchartDebugger.ts` — pause, step, breakpoints and the variable watch, for flowcharts compiled with `generateArduino(…, { debug: true })`. It relies on `Board.onBlock` and `Board.readMemory`.
 - `src/parts/` — one file per part's behavior (`basic.ts` holds LED, button, potentiometer, buzzer), the registry and pin helpers (`partTypes.ts`), the LCD controller (`hd44780.ts`), and the part cards in the UI (`PartCard.tsx`).
@@ -35,7 +36,8 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 
 ## Adding things
 
-- **A board:** add its id to `BOARD_IDS` (`shared/compileApi.ts`), its model and pin table to `src/sim/boards.ts`, its FQBN to `server/compile.ts` and the warm-up list in `server/Dockerfile`, and its picture to `src/BoardView.tsx`. The cross-board tests then cover it.
+- **A board:** add its id to `BOARD_IDS` (`shared/compileApi.ts`), its model and pin table to `src/sim/boards.ts` (bare chips: pins named by port with the core's `code` and `analogCode`, and a `chip` package for the picture), its FQBN to `server/compile.ts` and the warm-up list in `server/Dockerfile`, and its picture to `src/BoardView.tsx`. A new chip also needs its config in `src/sim/avr/chips.ts`, including `gpior` for the debugger. The cross-board tests then cover it; skip the ones it hasn't the pins for, as the ATtiny85 does.
+- **Test firmware** for the simulator (no Arduino core) goes in `firmware/<name>/<name>.c`, built by `scripts/build-firmware.sh`.
 - **A part:** add its kind to `PartKind` (`src/parts/types.ts`), its behavior in its own file under `src/parts/` registered in `PART_TYPES` (with a `baseName` for new parts' names), its flowchart actions, readings and code to `PART_CODE` in `src/flowchart/partCode.ts`, its visual to `PartCard.tsx`, and register its Wokwi component in `src/wokwi-elements.ts` with JSX types in `src/wokwi-jsx.d.ts`. Add a part block to the "every kind of part block" test in `server/server.test.ts`. A part declares its own pins, an optional live `value` (knob position, distance) and optional `variants` (common anode/cathode, I2C address). Parts that need precise timing use `board.after`; I2C parts use `board.addI2cDevice`.
 - **An Arduino library:** add it with an exact version to `LIBRARIES` in `server/Dockerfile`, then rebuild with `npm run server`.
 - **A flowchart block:** add its type to `Block` in `src/flowchart/model.ts` (with `newBlock`, `childLists` and `mapLists` if it holds other blocks), its checks to `validate.ts`, and its name, summary and fields to `blocks.tsx`.

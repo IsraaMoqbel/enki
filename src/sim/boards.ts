@@ -1,14 +1,16 @@
 import type { BoardId } from '../../shared/compileApi';
-import { AvrBoard, avrPins, pinInfo, type AvrBoardSpec } from './avr/avrBoard';
-import { ATMEGA2560, ATMEGA328P } from './avr/chips';
+import { AvrBoard, avrPins, pinInfo, type AvrBoardSpec, type AvrPin } from './avr/avrBoard';
+import { ATMEGA2560, ATMEGA328P, ATTINY85 } from './avr/chips';
 import type { Board, PinInfo, PinName } from './board';
 
 export interface BoardModel {
   id: BoardId;
   name: string;
   pins: readonly PinInfo[];
-  /** The pins the I2C bus uses. */
-  i2c: { sda: PinName; scl: PinName };
+  /** The pins the I2C bus uses, on boards that have one. */
+  i2c: { sda: PinName; scl: PinName } | null;
+  /** For a bare chip: its package and each physical pin's label, from pin 1. A label that starts with a pin's name shows that pin's level. */
+  chip?: { package: string; pins: string[] };
   /** Starts a simulated board running a compiled program. */
   create(hex: string): Board;
 }
@@ -18,6 +20,21 @@ const ATMEGA328P_DIGITAL = 'D0 D1 D2 D3~ D4 D5~ D6~ D7 B0 B1~ B2~ B3~ B4 B5';
 const MEGA_DIGITAL =
   'E0 E1 E4~ E5~ G5~ E3~ H3~ H4~ H5~ H6~ B4~ B5~ B6~ B7~ J1 J0 H1 H0 D3 D2 D1 D0 ' +
   'A0 A1 A2 A3 A4 A5 A6 A7 C7 C6 C5 C4 C3 C2 C1 C0 D7 G2 G1 G0 L7 L6 L5~ L4~ L3~ L2 L1 L0 B3 B2 B1 B0';
+
+/**
+ * A bare chip's pin, named by port and bit ("PB3"). `code` is how its Arduino core numbers it, and analog pins
+ * give their ADC channel and analogRead name.
+ */
+function chipPin(name: string, code: string, extra: { pwm?: boolean; adc?: [number, string] } = {}): AvrPin {
+  return {
+    name,
+    port: name[1],
+    bit: Number(name[2]),
+    pwm: extra.pwm ?? false,
+    code,
+    ...(extra.adc && { adcChannel: extra.adc[0], analogCode: extra.adc[1] }),
+  };
+}
 
 function avrBoard(model: Omit<BoardModel, 'pins' | 'create'>, spec: AvrBoardSpec): BoardModel {
   return { ...model, pins: spec.pins.map(pinInfo), create: (hex) => new AvrBoard(spec, hex) };
@@ -36,4 +53,54 @@ export const BOARDS: Record<BoardId, BoardModel> = {
     { id: 'mega', name: 'Arduino Mega 2560', i2c: { sda: '20', scl: '21' } },
     { chip: ATMEGA2560, clockHz: 16_000_000, pins: avrPins(MEGA_DIGITAL, 'F0 F1 F2 F3 F4 F5 F6 F7 K0 K1 K2 K3 K4 K5 K6 K7') },
   ),
+  // On a breadboard with a 16 MHz crystal, so it runs Uno code; PB6 and PB7 hold the crystal and PC6 is reset.
+  atmega328p: avrBoard(
+    {
+      id: 'atmega328p',
+      name: 'ATmega328P (bare chip)',
+      i2c: { sda: 'PC4', scl: 'PC5' },
+      chip: {
+        package: 'DIP-28',
+        pins: [
+          'PC6 RESET', 'PD0', 'PD1', 'PD2', 'PD3', 'PD4', 'VCC', 'GND', 'PB6 XTAL1', 'PB7 XTAL2', 'PD5', 'PD6', 'PD7', 'PB0',
+          'PB1', 'PB2', 'PB3', 'PB4', 'PB5', 'AVCC', 'AREF', 'GND', 'PC0', 'PC1', 'PC2', 'PC3', 'PC4', 'PC5',
+        ],
+      },
+    },
+    {
+      chip: ATMEGA328P,
+      clockHz: 16_000_000,
+      pins: [
+        ...[0, 1, 2, 3, 4, 5, 6, 7].map((bit) => chipPin(`PD${bit}`, String(bit), { pwm: [3, 5, 6].includes(bit) })),
+        ...[0, 1, 2, 3, 4, 5].map((bit) => chipPin(`PB${bit}`, String(8 + bit), { pwm: [1, 2, 3].includes(bit) })),
+        ...[0, 1, 2, 3, 4, 5].map((bit) => chipPin(`PC${bit}`, `A${bit}`, { adc: [bit, `A${bit}`] })),
+      ],
+    },
+  ),
+  // ATTinyCore's numbering, running on the internal 8 MHz oscillator. PB5 is left as the reset pin.
+  attiny85: avrBoard(
+    {
+      id: 'attiny85',
+      name: 'ATtiny85 (bare chip)',
+      i2c: null,
+      chip: { package: 'DIP-8', pins: ['PB5 RESET', 'PB3', 'PB4', 'GND', 'PB0', 'PB1', 'PB2', 'VCC'] },
+    },
+    {
+      chip: ATTINY85,
+      clockHz: 8_000_000,
+      pins: [
+        chipPin('PB0', '0', { pwm: true }),
+        chipPin('PB1', '1', { pwm: true }),
+        chipPin('PB2', '2', { adc: [1, 'A1'] }),
+        chipPin('PB3', '3', { adc: [3, 'A3'] }),
+        chipPin('PB4', '4', { pwm: true, adc: [2, 'A2'] }),
+      ],
+    },
+  ),
 };
+
+/** The pin on `to` that Arduino code numbers the same as `name` on `from`, so parts and blocks keep their place. */
+export function samePin(name: PinName, from: readonly PinInfo[], to: readonly PinInfo[]): PinName | undefined {
+  const code = from.find((pin) => pin.name === name)?.code;
+  return code === undefined ? undefined : to.find((pin) => pin.code === code)?.name;
+}

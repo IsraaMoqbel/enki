@@ -3,6 +3,12 @@ import type { PartConfig, PartKind } from '../parts/types';
 
 // What each kind of part can do in a flowchart, and the Arduino code that does it.
 
+/** A part as the code generator sees it: its pins named the way Arduino code refers to them (see PinInfo.code). */
+export interface CodePart extends PartConfig {
+  /** How analogRead refers to each of the part's analog pins. */
+  analogPins: Record<string, string>;
+}
+
 export interface ActionSetting {
   id: string;
   label: string;
@@ -19,7 +25,7 @@ export interface PartAction {
   label: string;
   settings: ActionSetting[];
   /** C++ statements for the action, given each setting already turned into C++ ('' when left empty). */
-  code(part: PartConfig, values: Record<string, string>): string[];
+  code(part: CodePart, values: Record<string, string>): string[];
   /** How the block reads in the flowchart, given the settings as typed. Defaults to the label and settings in order. */
   summary?(typed: Record<string, string>): string;
   /** Why the action can't be used with this part as wired, if it can't. */
@@ -30,7 +36,7 @@ export interface PartAction {
 export interface PartReading {
   id: string;
   description: string;
-  code(part: PartConfig): string;
+  code(part: CodePart): string;
   /** How tightly the code's top operator binds (see codegen.ts), if it has one; a function call needs no parentheses. */
   precedence?: number;
 }
@@ -40,9 +46,9 @@ export interface PartCode {
   readings: PartReading[];
   includes?: string[];
   /** Global declarations, such as a Servo object. */
-  globals?(part: PartConfig): string[];
+  globals?(part: CodePart): string[];
   /** Lines for setup(), before the flowchart's own Setup blocks. */
-  setup?(part: PartConfig): string[];
+  setup?(part: CodePart): string[];
   /** Functions the generated code needs, by name, so each is written once. */
   helpers?: Record<string, string>;
 }
@@ -115,7 +121,7 @@ export const PART_CODE: Record<PartKind, PartCode> = {
   },
   potentiometer: {
     actions: [],
-    readings: [{ id: 'position', description: '0 to 1023', code: (part) => `analogRead(${pin(part)})` }],
+    readings: [{ id: 'position', description: '0 to 1023', code: (part) => `analogRead(${part.analogPins.pin})` }],
   },
   buzzer: {
     // Flowcharts often start a tone on every pass through Loop. Calling tone() again restarts the note, which makes

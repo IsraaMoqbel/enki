@@ -1,14 +1,17 @@
-import { AVRADC, AVRIOPort, AVRTimer, AVRTWI, CPU, PinState, avrInstruction, type TWIEventHandler } from 'avr8js';
+import {
+  ATtinyTimer1,
+  AVRADC,
+  AVRIOPort,
+  AVRTimer,
+  AVRTWI,
+  CPU,
+  PinState,
+  avrInstruction,
+  type TWIEventHandler,
+} from 'avr8js';
 import type { Board, I2cDevice, PinInfo, PinLevel, PinName } from '../board';
 import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
-
-// Code made from a flowchart in debug mode reports each block it reaches through the general-purpose I/O registers,
-// which the Arduino core leaves alone: the block number goes in GPIOR1 (low byte) and GPIOR2 (high byte), then a write
-// to GPIOR0 says it's ready (see codegen.ts). Same addresses on the ATmega328P and ATmega2560.
-const GPIOR0 = 0x3e;
-const GPIOR1 = 0x4a;
-const GPIOR2 = 0x4b;
 
 const LEVELS: Record<PinState, PinLevel> = {
   [PinState.High]: 'high',
@@ -24,6 +27,9 @@ export interface AvrPin {
   bit?: number;
   adcChannel?: number;
   pwm: boolean;
+  /** How Arduino code refers to the pin, if not by its name (see PinInfo). */
+  code?: string;
+  analogCode?: string;
 }
 
 export interface AvrBoardSpec {
@@ -52,7 +58,15 @@ export function avrPins(digital: string, analog: string): AvrPin[] {
 }
 
 export function pinInfo(pin: AvrPin): PinInfo {
-  return { name: pin.name, digital: pin.port !== undefined, analog: pin.adcChannel !== undefined, pwm: pin.pwm };
+  const analog = pin.adcChannel !== undefined;
+  return {
+    name: pin.name,
+    digital: pin.port !== undefined,
+    analog,
+    pwm: pin.pwm,
+    code: pin.code ?? pin.name,
+    ...(analog && { analogCode: pin.analogCode ?? pin.name }),
+  };
 }
 
 /** A board with an AVR chip, simulated by avr8js. */
@@ -61,7 +75,8 @@ export class AvrBoard implements Board {
   private readonly cpu: CPU;
   private readonly clockHz: number;
   private readonly adc: AVRADC;
-  private readonly i2c: AvrI2cBus;
+  /** Absent on chips without an I2C controller, such as the ATtiny85. */
+  private readonly i2c: AvrI2cBus | null;
   private readonly ports = new Map<string, AVRIOPort>();
   private readonly pinTable = new Map<PinName, AvrPin>();
   private readonly pinsByPort = new Map<string, AvrPin[]>();
@@ -84,10 +99,15 @@ export class AvrBoard implements Board {
 
     // Peripherals hook into the CPU when constructed. Arduino's millis() and delay() need timer 0.
     for (const config of chip.timers) new AVRTimer(this.cpu, config);
+    if (chip.attinyTimer1) new ATtinyTimer1(this.cpu, chip.attinyTimer1);
     this.adc = new AVRADC(this.cpu, chip.adc);
-    const twi = new AVRTWI(this.cpu, chip.twi, spec.clockHz);
-    this.i2c = new AvrI2cBus(twi);
-    twi.eventHandler = this.i2c;
+    if (chip.twi) {
+      const twi = new AVRTWI(this.cpu, chip.twi, spec.clockHz);
+      this.i2c = new AvrI2cBus(twi);
+      twi.eventHandler = this.i2c;
+    } else {
+      this.i2c = null;
+    }
     for (const [letter, config] of Object.entries(chip.ports)) {
       const port = new AVRIOPort(this.cpu, config);
       // A write to PORT can switch a pull-up on or off.
@@ -95,6 +115,10 @@ export class AvrBoard implements Board {
       this.ports.set(letter, port);
     }
 
+    // Code made from a flowchart in debug mode reports each block it reaches through the general-purpose I/O
+    // registers, which Arduino cores leave alone: the block number goes in GPIOR1 (low byte) and GPIOR2 (high byte),
+    // then a write to GPIOR0 says it's ready (see codegen.ts).
+    const [GPIOR0, GPIOR1, GPIOR2] = chip.gpior;
     this.cpu.writeHooks[GPIOR0] = () => {
       const index = this.cpu.data[GPIOR1] | (this.cpu.data[GPIOR2] << 8);
       if (this.blockListener?.(index)) this.pauseRequested = true;
@@ -165,9 +189,11 @@ export class AvrBoard implements Board {
   }
 
   addI2cDevice(address: number, device: I2cDevice): () => void {
-    this.i2c.devices.set(address, device);
+    const bus = this.i2c;
+    if (!bus) return () => {};
+    bus.devices.set(address, device);
     return () => {
-      if (this.i2c.devices.get(address) === device) this.i2c.devices.delete(address);
+      if (bus.devices.get(address) === device) bus.devices.delete(address);
     };
   }
 
