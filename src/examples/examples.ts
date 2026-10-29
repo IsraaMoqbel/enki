@@ -1,23 +1,57 @@
-import type { PicBoardId } from '../../shared/compileApi';
+import { BOARD_IDS, type BoardId, type PicBoardId } from '../../shared/compileApi';
 import { generateArduino } from '../flowchart/codegen';
-import type { Block, Flowchart } from '../flowchart/model';
+import { EMPTY_FLOWCHART, changePins, type Block, type Flowchart } from '../flowchart/model';
+import { generatePic } from '../flowchart/picCodegen';
+import { fitPartToBoard } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
+import { BOARDS, samePin, serialPins, type BoardModel } from '../sim/boards';
+
+// The examples in the app's Example menu. A flowchart example runs on boards of both families, its Code tab made
+// from the flowchart for the board; a code example is an Arduino sketch or a C program for the PICs. An example and
+// its version for the other family share an id, so the example stays open when the board changes.
 
 export interface Example {
   id: string;
   name: string;
-  sketch: string;
-  /** Examples with a flowchart open on the Flowchart tab. */
-  flowchart?: Flowchart;
-  /** Parts on pins that every board has. */
+  /** The boards it runs on. Its parts are on the first one's pins, and move to the others' by Arduino number. */
+  boards: readonly BoardId[];
   parts: PartConfig[];
+  /** A flowchart example's flowchart. */
+  flowchart?: Flowchart;
+  /** A code example's program for a board it runs on: an Arduino sketch, or C on a PIC. */
+  code?(board: BoardId): string;
+}
+
+/** The ATmega boards, which have the pins and peripherals of an Arduino Uno or more. */
+const ATMEGA_BOARDS: BoardId[] = ['uno', 'nano', 'mega', 'atmega328p'];
+
+/** `example` on `board`: its flowchart and parts on the board's pins, and the program its Code tab starts with. */
+export function exampleOn(example: Example, board: BoardModel): { flowchart: Flowchart; parts: PartConfig[]; code: string } {
+  const home = BOARDS[example.boards[0]].pins;
+  // Parts that move to free pins keep off the serial port's and each other's.
+  const taken = new Set(serialPins(board));
+  const parts = example.parts.map((part) => fitPartToBoard(part, board.pins, home, taken));
+  const flowchart = changePins(example.flowchart ?? EMPTY_FLOWCHART, (pin) => samePin(pin, home, board.pins) ?? pin);
+  const code =
+    example.code?.(board.id) ??
+    (board.language === 'c'
+      ? generatePic(flowchart, parts, { pins: board.pins, chip: board.id as PicBoardId }).code
+      : generateArduino(flowchart, parts, { pins: board.pins }).code);
+  return { flowchart, parts, code };
+}
+
+/** The examples that run on `board`, flowcharts first. */
+export function examplesFor(board: BoardId): Example[] {
+  const runs = EXAMPLES.filter((example) => example.boards.includes(board));
+  return [...runs.filter((example) => example.flowchart), ...runs.filter((example) => !example.flowchart)];
 }
 
 /** A knob dims an LED and a button plays a note. */
 export const STARTER: Example = {
   id: 'starter',
   name: 'Knob, LED and button',
-  sketch: `// Turn the knob to dim the LED. Hold the button to play a note.
+  boards: ATMEGA_BOARDS,
+  code: () => `// Turn the knob to dim the LED. Hold the button to play a note.
 const int LED_PIN = 5;      // a ~ (PWM) pin, so analogWrite can dim it
 const int BUTTON_PIN = 2;
 const int KNOB_PIN = A0;
@@ -52,7 +86,8 @@ void loop() {
 export const DISTANCE_METER: Example = {
   id: 'distance',
   name: 'Distance meter',
-  sketch: `// Measures distance with an ultrasonic sensor and shows it on the LCD.
+  boards: ATMEGA_BOARDS,
+  code: () => `// Measures distance with an ultrasonic sensor and shows it on the LCD.
 // The servo turns further the closer something is.
 #include <LiquidCrystal_I2C.h>
 #include <Servo.h>
@@ -107,7 +142,8 @@ void loop() {
 export const COUNTER: Example = {
   id: 'counter',
   name: 'Seven-segment counter',
-  sketch: `// Counts from 0 to 9 on a seven-segment display, one step per second.
+  boards: ATMEGA_BOARDS,
+  code: () => `// Counts from 0 to 9 on a seven-segment display, one step per second.
 
 // Board pins for segments A, B, C, D, E, F, G.
 const int SEGMENT_PINS[7] = {2, 3, 4, 5, 6, 7, 8};
@@ -150,7 +186,7 @@ void loop() {
   ],
 };
 
-// Flowchart examples. Their Code tab starts with the code made from the flowchart.
+// Flowchart examples. Their Code tab starts with the code made from the flowchart for the board.
 
 /** Any kind of block, without its id. */
 type BlockFields = Block extends infer B ? (B extends Block ? Omit<B, 'id'> : never) : never;
@@ -160,15 +196,14 @@ const block = (fields: BlockFields) => ({ id: `example-${++lastId}`, ...fields }
 const act = (partId: string, action: string, settings: Record<string, string> = {}) =>
   block({ type: 'partAction', partId, action, settings });
 const wait = (milliseconds: string) => block({ type: 'delay', milliseconds });
-
-function flowchartExample(fields: Omit<Example, 'sketch'> & { flowchart: Flowchart }): Example {
-  return { ...fields, sketch: generateArduino(fields.flowchart, fields.parts).code };
-}
+const set = (variable: string, value: string) => block({ type: 'setVariable', variable, value });
+const print = (text: string, newLine = true) => block({ type: 'print', text, newLine });
 
 /** Green, yellow, red, again and again. */
-export const TRAFFIC_LIGHT = flowchartExample({
+export const TRAFFIC_LIGHT: Example = {
   id: 'traffic-light',
   name: 'Traffic light (flowchart)',
+  boards: BOARD_IDS,
   parts: [
     { id: 'red', kind: 'led', name: 'red', pins: { pin: '4' }, variant: 'red' },
     { id: 'yellow', kind: 'led', name: 'yellow', pins: { pin: '3' }, variant: 'yellow' },
@@ -189,18 +224,156 @@ export const TRAFFIC_LIGHT = flowchartExample({
       act('red', 'off'),
     ],
   },
-});
+};
+
+/**
+ * Pressing the button rings a two-note bell and lights the porch lamp. Enki's tone() and the pin functions it uses
+ * need more program memory and RAM than the PIC16F84A has.
+ */
+export const DOORBELL: Example = {
+  id: 'doorbell',
+  name: 'Doorbell (flowchart)',
+  boards: BOARD_IDS.filter((id) => id !== 'pic16f84a'),
+  parts: [
+    { id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } },
+    { id: 'bell', kind: 'buzzer', name: 'bell', pins: { pin: '3' } },
+    { id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: '4' }, variant: 'yellow' },
+  ],
+  flowchart: {
+    variables: [],
+    setup: [],
+    loop: [
+      block({
+        type: 'if',
+        condition: 'button.pressed',
+        then: [
+          act('lamp', 'on'),
+          act('bell', 'note', { frequency: '880', milliseconds: '300' }),
+          act('bell', 'note', { frequency: '660', milliseconds: '500' }),
+          act('lamp', 'off'),
+        ],
+        else: [],
+      }),
+    ],
+  },
+};
+
+/** Each press of the button switches the lamp on or off, as a light switch does. */
+export const LIGHT_SWITCH: Example = {
+  id: 'light-switch',
+  name: 'Light switch (flowchart)',
+  boards: BOARD_IDS,
+  parts: [
+    { id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } },
+    { id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: '4' }, variant: 'yellow' },
+  ],
+  flowchart: {
+    variables: [
+      { name: 'lampOn', type: 'boolean', initial: 'false' },
+      { name: 'wasPressed', type: 'boolean', initial: 'false' },
+    ],
+    setup: [],
+    loop: [
+      // Switches when the button goes down, not every time round while it's held.
+      block({ type: 'if', condition: 'button.pressed and not wasPressed', then: [set('lampOn', 'not lampOn')], else: [] }),
+      set('wasPressed', 'button.pressed'),
+      block({ type: 'if', condition: 'lampOn', then: [act('lamp', 'on')], else: [act('lamp', 'off')] }),
+      // A real button bounces for a few milliseconds, which would switch it more than once.
+      wait('20'),
+    ],
+  },
+};
+
+/** The knob sets the LED's brightness. Needs an A/D converter and PWM, which the PIC16F84A hasn't got. */
+export const DIMMER: Example = {
+  id: 'dimmer',
+  name: 'Dimmer (flowchart)',
+  boards: BOARD_IDS.filter((id) => id !== 'pic16f84a'),
+  // The LED comes first, so on the ATtiny85, where neither pin has a place by number, it gets the first PWM pin.
+  parts: [
+    { id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: '5' }, variant: 'white' },
+    { id: 'knob', kind: 'potentiometer', name: 'knob', pins: { pin: 'A0' }, value: 512 },
+  ],
+  flowchart: {
+    variables: [],
+    setup: [],
+    // position is 0 to 1023 and brightness 0 to 255.
+    loop: [act('lamp', 'brightness', { level: 'knob.position / 4' })],
+  },
+};
+
+/**
+ * Hold the button to roll: the face counts 1 to 6 over and over, too fast to pick, and stops where it is when you let
+ * go. The ATtiny85 hasn't the pins, and the PIC16F84A hasn't the RAM for Enki's seven-segment function.
+ */
+export const DICE: Example = {
+  id: 'dice',
+  name: 'Dice (flowchart)',
+  boards: BOARD_IDS.filter((id) => id !== 'attiny85' && id !== 'pic16f84a'),
+  parts: [
+    { id: 'roll', kind: 'button', name: 'roll', pins: { pin: '2' } },
+    {
+      id: 'die',
+      kind: 'sevenSegment',
+      name: 'die',
+      pins: { a: '3', b: '4', c: '5', d: '6', e: '7', f: '8', g: '9', dp: '10' },
+      variant: 'cathode',
+    },
+  ],
+  flowchart: {
+    variables: [{ name: 'face', type: 'whole', initial: '1' }],
+    setup: [],
+    loop: [
+      block({
+        type: 'if',
+        condition: 'roll.pressed',
+        then: [set('face', 'face + 1'), block({ type: 'if', condition: 'face > 6', then: [set('face', '1')], else: [] })],
+        else: [],
+      }),
+      act('die', 'show', { digit: 'face' }),
+      wait('20'),
+    ],
+  },
+};
+
+/** Counts button presses and prints the count in the serial monitor. */
+export const BUTTON_COUNTER: Example = {
+  id: 'presses',
+  name: 'Button counter (flowchart)',
+  boards: BOARD_IDS.filter((id) => BOARDS[id].serial),
+  parts: [{ id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } }],
+  flowchart: {
+    variables: [
+      { name: 'presses', type: 'whole', initial: '0' },
+      { name: 'wasPressed', type: 'boolean', initial: 'false' },
+    ],
+    setup: [print('"Press the button."')],
+    loop: [
+      // Counts when the button goes down, not every time round while it's held.
+      block({
+        type: 'if',
+        condition: 'button.pressed and not wasPressed',
+        then: [set('presses', 'presses + 1'), print('"Presses: "', false), print('presses')],
+        else: [],
+      }),
+      set('wasPressed', 'button.pressed'),
+      // A real button bounces for a few milliseconds, which would count as more presses.
+      wait('20'),
+    ],
+  },
+};
 
 /** The distance meter again, built from blocks. */
-export const DISTANCE_FLOWCHART = flowchartExample({
+export const DISTANCE_FLOWCHART: Example = {
   id: 'distance-flowchart',
   name: 'Distance meter (flowchart)',
+  boards: [...ATMEGA_BOARDS, 'pic16f877a'],
   parts: DISTANCE_METER.parts,
   flowchart: {
     variables: [{ name: 'cm', type: 'whole', initial: '0' }],
     setup: [act('lcd', 'print', { text: '"Distance:"', column: '0', row: '0' })],
     loop: [
-      block({ type: 'setVariable', variable: 'cm', value: 'sensor.distance' }),
+      set('cm', 'sensor.distance'),
       act('lcd', 'print', { text: 'cm', column: '0', row: '1' }),
       // Spaces wipe out digits left over from a longer number.
       act('lcd', 'print', { text: '" cm    "', column: '', row: '' }),
@@ -208,33 +381,37 @@ export const DISTANCE_FLOWCHART = flowchartExample({
       wait('100'),
     ],
   },
-});
+};
 
-export const EXAMPLES: Example[] = [TRAFFIC_LIGHT, STARTER, DISTANCE_METER, DISTANCE_FLOWCHART, COUNTER];
+// The code examples in C for the PICs, written straight to the chip's registers as in a PIC course: Enki's library
+// (enki.h), which code made from flowcharts uses, is left out.
 
-/** The program the Code tab starts with on a PIC chip: C for SDCC, with Enki's register header and delays. */
-export function picStarter(board: PicBoardId): string {
-  const [header, pin, settings, config] =
+/** The start of a C program for a PIC: the chip's register header, delays, and its configuration word. */
+export function picHeader(board: PicBoardId): string {
+  const [header, settings, config] =
     board === 'pic16f84a'
       ? [
           'pic16f84a.h',
-          '6',
           'and the watchdog timer off. Leave it out and the\n// watchdog resets the chip every 2.3 seconds.',
           '_XT_OSC & _WDT_OFF & _PWRTE_ON',
         ]
       : [
           'pic16f877a.h',
-          '33',
           'and the watchdog timer, brown-out reset and\n// low-voltage programming off. Leave it out and the watchdog resets the chip every 2.3 seconds.',
           '_XT_OSC & _WDT_OFF & _PWRTE_ON & _BOREN_OFF & _LVP_OFF',
         ];
-  return `// Blinks an LED on RB0 (pin ${pin}) once a second.
-#include <${header}>${' '.repeat(Math.max(1, 14 - header.length))}// the chip's registers: PORTB, TRISB, RB0 and so on
+  return `#include <${header}>${' '.repeat(Math.max(1, 14 - header.length))}// the chip's registers: PORTB, TRISB, RB0 and so on
 #include <delay.h>       // delay_ms and delay_us, timed for the board's 4 MHz crystal
 
 // The configuration word: XT oscillator for the crystal, ${settings}
 __code unsigned int __at(_CONFIG) config = ${config};
+`;
+}
 
+/** The program the Code tab starts with on a PIC chip. */
+export function picStarter(board: PicBoardId): string {
+  return `// Blinks an LED on RB0 (pin ${board === 'pic16f84a' ? 6 : 33}) once a second.
+${picHeader(board)}
 void main(void) {
   TRISB0 = 0;  // RB0 is an output
   while (1) {
@@ -247,4 +424,227 @@ void main(void) {
 `;
 }
 
-export const PIC_STARTER = picStarter('pic16f877a');
+/**
+ * The starter project in C: the knob on AN0 dims the LED on RC2 (CCP1's PWM), and holding the button on RB0 plays
+ * 440 Hz on the buzzer on RC1 (CCP2's PWM). Both PWMs run at Timer2's 440 Hz: PR2 = 141 with a 1:16 prescaler.
+ */
+export const PIC_STARTER: Example = {
+  id: 'starter',
+  name: 'Knob, LED and button',
+  boards: ['pic16f877a'],
+  code: (board) => `// Turn the knob to dim the LED. Hold the button to play a note.
+// The A/D converter reads the knob; the CCP modules make PWM for the LED and the buzzer.
+${picHeader(board as PicBoardId)}
+void main(void) {
+  unsigned int knob, duty;
+  nRBPU = 0;           // PORTB's pull-ups, for the button
+  TRISC1 = 0;
+  TRISC2 = 0;
+  PR2 = 141;
+  T2CON = 0x06;        // Timer2 on, prescaler 1:16
+  CCP1CON = 0x0C;      // PWM
+  CCP2CON = 0x0C;
+  ADCON1 = 0x8E;       // right justified, AN0 analog
+  ADCON0 = 0x41;       // FOSC/8, AN0, A/D on
+  while (1) {
+    GO_DONE = 1;
+    while (GO_DONE);
+    knob = (ADRESH << 8) | ADRESL;
+    // A full period is (PR2 + 1) × 4 = 568 steps of the duty cycle.
+    duty = (unsigned long)knob * 568 / 1023;
+    CCPR1L = duty >> 2;
+    CCP1CON = 0x0C | ((duty & 3) << 4);
+    CCPR2L = RB0 ? 0 : 71;  // the button reads 0 while pressed: half of 568 / 4
+  }
+}
+`,
+  parts: [
+    { id: 'led', kind: 'led', name: 'led', pins: { pin: 'RC2' } },
+    { id: 'button', kind: 'button', name: 'button', pins: { pin: 'RB0' } },
+    { id: 'knob', kind: 'potentiometer', name: 'knob', pins: { pin: 'RA0' }, value: 512 },
+    { id: 'buzzer', kind: 'buzzer', name: 'buzzer', pins: { pin: 'RC1' } },
+  ],
+};
+
+/** I2C through the MSSP module, and an LCD on a PCF8574 backpack at 0x27, as LiquidCrystal_I2C drives it. */
+const PIC_LCD = `
+#define LCD_ADDRESS 0x27
+#define BACKLIGHT 0x08
+#define ENABLE 0x04
+#define RS 0x01
+
+static void i2c_wait(void) {
+  while ((SSPCON2 & 0x1F) || R_nW);
+}
+
+/** Writes one byte to the backpack's outputs: a whole I2C transfer. */
+static void expander(unsigned char value) {
+  i2c_wait();
+  SEN = 1;
+  i2c_wait();
+  SSPBUF = LCD_ADDRESS << 1;
+  i2c_wait();
+  SSPBUF = value | BACKLIGHT;
+  i2c_wait();
+  PEN = 1;
+}
+
+/** Sends the high four bits of value to D4–D7, latched by a pulse on E. */
+static void nibble(unsigned char value) {
+  expander(value | ENABLE);
+  expander(value & ~ENABLE);
+}
+
+static void lcd_send(unsigned char value, unsigned char mode) {
+  nibble((value & 0xF0) | mode);
+  nibble((value << 4) | mode);
+}
+
+static void lcd_init(void) {
+  SSPCON = 0x28;  // I2C master
+  SSPADD = 9;     // 100 kHz at 4 MHz
+  delay_ms(50);
+  nibble(0x30);
+  delay_ms(5);
+  nibble(0x30);
+  delay_us(150);
+  nibble(0x30);
+  nibble(0x20);       // 4-bit mode
+  lcd_send(0x28, 0);  // two lines
+  lcd_send(0x0C, 0);  // display on
+  lcd_send(0x01, 0);  // clear
+  delay_ms(2);
+  lcd_send(0x06, 0);  // left to right
+}
+
+static void lcd_print(const char *text) {
+  while (*text) lcd_send(*text++, RS);
+}
+
+static void lcd_number(unsigned int number) {
+  char digits[5];
+  unsigned char count = 0;
+  do {
+    digits[count++] = '0' + number % 10;
+    number /= 10;
+  } while (number);
+  while (count) lcd_send(digits[--count], RS);
+}
+`;
+
+/**
+ * The distance meter in C: the ultrasonic sensor (TRIG on RB4, ECHO on RB5) measures with Timer1, which counts
+ * microseconds at 4 MHz; the LCD shows the distance, and the servo on RB3 turns further the closer something is.
+ */
+export const PIC_DISTANCE_METER: Example = {
+  id: 'distance',
+  name: 'Distance meter',
+  boards: ['pic16f877a'],
+  code: (board) => `// Measures distance with an ultrasonic sensor and shows it on the LCD.
+// The servo turns further the closer something is.
+${picHeader(board as PicBoardId)}${PIC_LCD}
+static unsigned int distance_cm(void) {
+  RB4 = 1;
+  delay_us(10);
+  RB4 = 0;
+  while (!RB5);
+  TMR1H = 0;
+  TMR1L = 0;
+  TMR1ON = 1;
+  while (RB5);
+  TMR1ON = 0;
+  return ((TMR1H << 8) | TMR1L) / 58;  // 58 µs per centimetre
+}
+
+/** One pulse to the servo: 544 µs is 0°, 2400 µs is 180°, as in Arduino's Servo library. */
+static void servo_pulse(unsigned char angle) {
+  unsigned int micros = 544 + (unsigned long)angle * 1856 / 180;
+  RB3 = 1;
+  delay_us(micros);
+  RB3 = 0;
+}
+
+void main(void) {
+  unsigned int cm;
+  unsigned char angle;
+  TRISB3 = 0;
+  TRISB4 = 0;
+  lcd_init();
+  lcd_print("Distance:");
+  while (1) {
+    cm = distance_cm();
+    if (cm > 200) cm = 200;
+    lcd_send(0xC0, 0);  // the second line
+    lcd_number(cm);
+    lcd_print(" cm    ");
+    // In a variable of its own: SDCC 4.5.0 crashes on this expression as an argument.
+    angle = (200 - cm) * 9 / 10;
+    servo_pulse(angle);
+    delay_ms(20);
+  }
+}
+`,
+  parts: [
+    { id: 'sensor', kind: 'ultrasonic', name: 'sensor', pins: { trig: 'RB4', echo: 'RB5' }, value: 120 },
+    { id: 'servo', kind: 'servo', name: 'pointer', pins: { signal: 'RB3' } },
+    { id: 'lcd', kind: 'lcd', name: 'lcd', pins: {}, variant: '0x27' },
+  ],
+};
+
+/** The counter in C: 0 to 9 on a seven-segment display on PORTB, one digit a second. Both PICs have PORTB. */
+export const PIC_COUNTER: Example = {
+  id: 'counter',
+  name: 'Seven-segment counter',
+  boards: ['pic16f877a', 'pic16f84a'],
+  code: (board) => `// Counts from 0 to 9 on a seven-segment display, one step per second.
+${picHeader(board as PicBoardId)}
+// Which segments light for each digit: bit 0 is A on RB0, bit 1 is B on RB1, and so on.
+static __code const unsigned char DIGITS[10] = {
+  0b0111111,  // 0
+  0b0000110,  // 1
+  0b1011011,  // 2
+  0b1001111,  // 3
+  0b1100110,  // 4
+  0b1101101,  // 5
+  0b1111101,  // 6
+  0b0000111,  // 7
+  0b1111111,  // 8
+  0b1101111,  // 9
+};
+
+void main(void) {
+  unsigned char digit = 0;
+  TRISB = 0;  // all of PORTB is outputs
+  while (1) {
+    PORTB = DIGITS[digit];  // one write sets all seven segments
+    delay_ms(1000);
+    digit = digit == 9 ? 0 : digit + 1;
+  }
+}
+`,
+  parts: [
+    {
+      id: 'display',
+      kind: 'sevenSegment',
+      name: 'display',
+      pins: { a: 'RB0', b: 'RB1', c: 'RB2', d: 'RB3', e: 'RB4', f: 'RB5', g: 'RB6', dp: 'RB7' },
+      variant: 'cathode',
+    },
+  ],
+};
+
+export const EXAMPLES: Example[] = [
+  TRAFFIC_LIGHT,
+  LIGHT_SWITCH,
+  DOORBELL,
+  DIMMER,
+  DICE,
+  BUTTON_COUNTER,
+  DISTANCE_FLOWCHART,
+  STARTER,
+  DISTANCE_METER,
+  COUNTER,
+  PIC_STARTER,
+  PIC_DISTANCE_METER,
+  PIC_COUNTER,
+];

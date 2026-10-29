@@ -5,11 +5,11 @@ import { BoardView } from './BoardView';
 import { ProjectMenu } from './ProjectMenu';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
-import { EXAMPLES, picStarter, type Example } from './examples/examples';
+import { EXAMPLES, exampleOn, examplesFor, picStarter, type Example } from './examples/examples';
 import { generateArduino } from './flowchart/codegen';
 import { generatePic } from './flowchart/picCodegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
-import { EMPTY_FLOWCHART, changePins, renameVariable, type Flowchart } from './flowchart/model';
+import { changePins, renameVariable, type Flowchart } from './flowchart/model';
 import { mergeProblems, placeCompileErrors, problemCount, validateChart, type ChartProblems } from './flowchart/validate';
 import { PartCard } from './parts/PartCard';
 import { PART_TYPES, fitPartToBoard, newPart } from './parts/partTypes';
@@ -22,19 +22,26 @@ import type { Project } from './project';
 
 type Status = 'idle' | 'compiling' | 'running' | 'failed';
 
+/** An example as it was opened, so the app can tell whether it has been changed since. */
+interface OpenedExample extends ReturnType<typeof exampleOn> {
+  example: Example;
+}
+
+const FIRST: OpenedExample = { example: EXAMPLES[0], ...exampleOn(EXAMPLES[0], BOARDS.uno) };
+
 export function App() {
   const [boardId, setBoardId] = useState<BoardId>('uno');
-  // The example last opened, while it's the project; null after opening a project of your own.
-  const [example, setExample] = useState<Example | null>(EXAMPLES[0]);
+  // The example last opened; null after opening a project of your own, or moving to a board the example isn't for.
+  const [opened, setOpened] = useState<OpenedExample | null>(FIRST);
   // What Save calls the project's file.
-  const [projectName, setProjectName] = useState(EXAMPLES[0].name);
+  const [projectName, setProjectName] = useState(FIRST.example.name);
   // Changing this reopens the editor with the example's sketch.
   const [editorKey, setEditorKey] = useState(0);
   // The Code tab's program for the Arduino boards and for each PIC chip, so switching boards keeps them all.
-  const [sources, setSources] = useState<Record<string, string>>({ arduino: EXAMPLES[0].sketch });
-  const [view, setView] = useState<'code' | 'flowchart'>(EXAMPLES[0].flowchart ? 'flowchart' : 'code');
-  const [flowchart, setFlowchart] = useState<Flowchart>(EXAMPLES[0].flowchart ?? EMPTY_FLOWCHART);
-  const [parts, setParts] = useState<PartConfig[]>(EXAMPLES[0].parts);
+  const [sources, setSources] = useState<Record<string, string>>({ arduino: FIRST.code });
+  const [view, setView] = useState<'code' | 'flowchart'>(FIRST.example.flowchart ? 'flowchart' : 'code');
+  const [flowchart, setFlowchart] = useState<Flowchart>(FIRST.flowchart);
+  const [parts, setParts] = useState<PartConfig[]>(FIRST.parts);
   const [status, setStatus] = useState<Status>('idle');
   const [program, setProgram] = useState<Program | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
@@ -47,12 +54,13 @@ export function App() {
   const circuit = useCircuit(program, parts, breakpoints);
   const paused = circuit.debug?.mode === 'paused';
   const board = BOARDS[boardId];
-  // The examples are Arduino sketches; PIC examples come in week 17.
   const arduino = board.language === 'arduino';
   const pic = arduino ? undefined : (boardId as PicBoardId);
   const sourceKey = pic ?? 'arduino';
   const source = sources[sourceKey] ?? (pic ? picStarter(pic) : '');
   const setSource = (text: string) => setSources((old) => ({ ...old, [sourceKey]: text }));
+  const examples = examplesFor(boardId);
+  const edited = !opened || flowchart !== opened.flowchart || parts !== opened.parts || source !== opened.code;
   // A flowchart runs in debug mode, so its running block shows and it can pause, step and stop at breakpoints.
   const debugCode = () =>
     pic
@@ -126,35 +134,45 @@ export function App() {
     // The running program was compiled for the old board.
     stop();
     setBoardId(id);
-    // Parts and Set pin blocks keep their Arduino pin number where the new board has it: 2 on an Uno is PB2 on an
-    // ATtiny85. Parts with no such pin (moving to or from a PIC) spread over free pins.
-    const [from, to] = [board.pins, BOARDS[id].pins];
-    // New places for parts avoid the serial port's pins.
-    const taken = new Set(serialPins(BOARDS[id]));
-    setParts(parts.map((part) => fitPartToBoard(part, to, from, taken)));
-    setFlowchart((chart) => changePins(chart, (pin) => samePin(pin, from, to) ?? pin));
-    if (BOARDS[id].language !== 'arduino' || !arduino) {
+    const to = BOARDS[id];
+    // An example that hasn't been changed opens again for the new board, in its version for it if it has one.
+    const same = opened && !edited ? examplesFor(id).find((e) => e.id === opened.example.id) : undefined;
+    if (same) {
+      loadExample(same, to);
+    } else {
+      // Parts and Set pin blocks keep their Arduino pin number where the new board has it: 2 on an Uno is PB2 on an
+      // ATtiny85. Parts with no such pin (moving to or from a PIC) spread over free pins, away from the serial port's.
+      const taken = new Set(serialPins(to));
+      setParts(parts.map((part) => fitPartToBoard(part, to.pins, board.pins, taken)));
+      setFlowchart((chart) => changePins(chart, (pin) => samePin(pin, board.pins, to.pins) ?? pin));
+      setOpened(null);
+    }
+    if (same || to.language !== 'arduino' || !arduino) {
       // The editor shows the new board's program.
       setEditorKey((key) => key + 1);
       setDiagnostics([]);
     }
   }
 
-  function openExample(id: string) {
-    const next = EXAMPLES.find((e) => e.id === id);
-    if (!next) return;
-    const edited = !example || sources.arduino !== example.sketch || flowchart !== (example.flowchart ?? EMPTY_FLOWCHART);
-    if (edited && !confirm('Replace your sketch, flowchart and parts with this example?')) return;
-    stop();
-    setExample(next);
-    setProjectName(next.name);
-    setSources((old) => ({ ...old, arduino: next.sketch }));
-    // Examples are written for the Uno; on another board their pins move to the same Arduino numbers.
-    const uno = BOARDS.uno.pins;
-    setFlowchart(changePins(next.flowchart ?? EMPTY_FLOWCHART, (pin) => samePin(pin, uno, board.pins) ?? pin));
+  /** Makes `example` the project, on `to`. */
+  function loadExample(example: Example, to: BoardModel) {
+    const loaded = exampleOn(example, to);
+    setOpened({ example, ...loaded });
+    setFlowchart(loaded.flowchart);
+    setParts(loaded.parts);
+    setSources((old) => ({ ...old, [to.language === 'c' ? to.id : 'arduino']: loaded.code }));
     setBreakpoints(new Set());
+    setCompileErrors(null);
+    setProjectName(example.name);
+  }
+
+  function openExample(id: string) {
+    const next = examples.find((e) => e.id === id);
+    if (!next) return;
+    if (edited && !confirm('Replace your program, flowchart and parts with this example?')) return;
+    stop();
+    loadExample(next, board);
     setView(next.flowchart ? 'flowchart' : 'code');
-    setParts(next.parts.map((part) => fitPartToBoard(part, board.pins, uno)));
     setDiagnostics([]);
     setEditorKey((key) => key + 1);
   }
@@ -170,7 +188,7 @@ export function App() {
     setBreakpoints(new Set());
     setDiagnostics([]);
     setCompileErrors(null);
-    setExample(null);
+    setOpened(null);
     setProjectName(name);
     setEditorKey((key) => key + 1);
   }
@@ -206,21 +224,23 @@ export function App() {
         </label>
         <label>
           Example{' '}
-          <select
-            value={example?.id ?? ''}
-            onChange={(event) => openExample(event.target.value)}
-            disabled={!arduino}
-            title={arduino ? undefined : 'The examples are Arduino sketches. PIC examples come later.'}
-          >
-            {!example && (
+          <select value={opened?.example.id ?? ''} onChange={(event) => openExample(event.target.value)}>
+            {!opened && (
               <option value="" disabled>
                 Choose…
               </option>
             )}
-            {EXAMPLES.map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.name}
-              </option>
+            {[
+              ['Flowcharts', examples.filter((e) => e.flowchart)] as const,
+              [arduino ? 'Arduino sketches' : 'C programs', examples.filter((e) => !e.flowchart)] as const,
+            ].map(([label, group]) => (
+              <optgroup key={label} label={label}>
+                {group.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </label>

@@ -1,6 +1,24 @@
 import { describe, expect, test } from 'vitest';
 import { BOARD_IDS, type BoardId, type CompileResponse, PIC_CLOCK_HZ, type PicBoardId } from '../shared/compileApi.ts';
-import { COUNTER, DISTANCE_FLOWCHART, DISTANCE_METER, picStarter, STARTER, TRAFFIC_LIGHT } from '../src/examples/examples.ts';
+import {
+  BUTTON_COUNTER,
+  COUNTER,
+  DICE,
+  DIMMER,
+  DISTANCE_FLOWCHART,
+  DISTANCE_METER,
+  DOORBELL,
+  exampleOn,
+  LIGHT_SWITCH,
+  PIC_COUNTER,
+  PIC_DISTANCE_METER,
+  PIC_STARTER,
+  picHeader,
+  picStarter,
+  STARTER,
+  TRAFFIC_LIGHT,
+  type Example,
+} from '../src/examples/examples.ts';
 import { generateArduino } from '../src/flowchart/codegen.ts';
 import { generatePic } from '../src/flowchart/picCodegen.ts';
 import { changePins, type Flowchart } from '../src/flowchart/model.ts';
@@ -13,7 +31,6 @@ import { BOARDS, samePin, serialPins } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
-import { PIC_COUNTER, PIC_DISTANCE_METER, PIC_STARTER_PROJECT } from './picPrograms.ts';
 
 const SERVER = process.env.COMPILE_SERVER_URL ?? 'http://localhost:3001';
 const serverUp = await fetch(`${SERVER}/api/health`).then(
@@ -50,6 +67,31 @@ async function compileFlowchart(board: BoardId, chart: Flowchart, parts: PartCon
   const problems = validateChart(chart, BOARDS[board], parts);
   expect([...problems.blocks.values(), ...problems.variables.values(), ...problems.parts.values()]).toEqual([]);
   return compile(board, generateFor(board, chart, parts).code);
+}
+
+/** `example` compiled for the board and running with its parts, as the app opens it there. */
+async function runExample(boardId: BoardId, example: Example): Promise<Circuit> {
+  const { flowchart, parts, code } = exampleOn(example, BOARDS[boardId]);
+  const hex = example.flowchart ? await compileFlowchart(boardId, flowchart, parts) : await compile(boardId, code);
+  return new Circuit(BOARDS[boardId].create(hex), parts);
+}
+
+/** What the parts show after `seconds` more, measured over the second half so a change in the first doesn't blur it. */
+function settle(circuit: Circuit, seconds = 0.1) {
+  circuit.board.run(seconds / 2);
+  circuit.readOutputs();
+  circuit.board.run(seconds / 2);
+  return circuit.readOutputs();
+}
+
+// Which segments light for each digit on a seven-segment display: bit 0 is A.
+const SEGMENTS = [0b0111111, 0b0000110, 0b1011011, 0b1001111, 0b1100110, 0b1101101, 0b1111101, 0b0000111, 0b1111111, 0b1101111];
+
+/** The digit a seven-segment display shows, or undefined for none. */
+function digitShown(shares: number[]): number | undefined {
+  const lit = shares.slice(0, 7).reduce((bits, share, segment) => bits | (share > 0.5 ? 1 << segment : 0), 0);
+  const digit = SEGMENTS.indexOf(lit);
+  return digit < 0 ? undefined : digit;
 }
 
 /**
@@ -270,6 +312,14 @@ describe.skipIf(!serverUp)('compile server', () => {
       for (let i = 1; i < toggles.length; i++) expect(toggles[i] - toggles[i - 1]).toBeCloseTo(0.5, 3);
     });
 
+    test.runIf(PIC_COUNTER.boards.includes(boardId))('the counter in C shows 0, 1, 2 on the seven-segment display', async () => {
+      const circuit = await runExample(boardId, PIC_COUNTER);
+      for (const digit of [0, 1, 2]) {
+        circuit.board.run(digit + 0.4 - circuit.board.timeSeconds);
+        expect(digitShown(settle(circuit, 0.4).get('display') as number[])).toBe(digit);
+      }
+    });
+
     test('delay_ms and delay_us wait as long as they say, to within 3 µs', async () => {
       // RB0 goes high and low around each delay, in turn.
       const delays: [string, number][] = [
@@ -283,7 +333,7 @@ describe.skipIf(!serverUp)('compile server', () => {
         ['delay_ms', 250],
       ];
       const steps = delays.map(([delay, amount], index) => `    RB0 = ${1 - (index % 2)}; ${delay}(${amount});`);
-      const source = `${picStarter(boardId).split('void main')[0]}void main(void) {\n  TRISB0 = 0;\n${steps.join('\n')}\n  while (1);\n}\n`;
+      const source = `${picHeader(boardId)}void main(void) {\n  TRISB0 = 0;\n${steps.join('\n')}\n  while (1);\n}\n`;
       const board = await create(source);
       const changes: number[] = [];
       board.watch('RB0', () => changes.push(board.timeSeconds));
@@ -298,8 +348,6 @@ describe.skipIf(!serverUp)('compile server', () => {
   });
 
   describe('on the pic16f877a', () => {
-    const create = async (source: string) => BOARDS.pic16f877a.create(await compile('pic16f877a', source));
-
     test('reports compile errors with their line', async () => {
       const { result } = await post({ board: 'pic16f877a', source: 'void main(void) {\n  PORTX = 1;\n}\n' });
       expect(result.ok).toBe(false);
@@ -314,7 +362,7 @@ describe.skipIf(!serverUp)('compile server', () => {
       const values = ['0.0', '0.5', '3.14159', '-2.5', '123.456', '9999.994', '0.126', '-0.004', '42.0'];
       const sketch = `void setup() {\n  Serial.begin(9600);\n${values.map((v) => `  Serial.println(${v});`).join('\n')}\n}\nvoid loop() {}\n`;
       const lines = values.map((v) => `  serial_print_decimal(${v});\n  serial_new_line();`).join('\n');
-      const program = `${picStarter('pic16f877a').split('void main')[0]}#include <enki.h>\nvoid main(void) {\n  serial_begin(9600);\n${lines}\n  while (1);\n}\n`;
+      const program = `${picHeader('pic16f877a')}#include <enki.h>\nvoid main(void) {\n  serial_begin(9600);\n${lines}\n  while (1);\n}\n`;
       const printed = async (board: BoardId, source: string) => {
         const running = BOARDS[board].create(await compile(board, source));
         const text = serialText(running);
@@ -327,26 +375,20 @@ describe.skipIf(!serverUp)('compile server', () => {
     });
 
     test('the starter project in C: the knob dims the LED and the button plays 440 Hz', async () => {
-      const circuit = new Circuit(await create(PIC_STARTER_PROJECT.source), PIC_STARTER_PROJECT.parts);
-      const settle = () => {
-        circuit.board.run(0.05);
-        circuit.readOutputs();
-        circuit.board.run(0.05);
-        return circuit.readOutputs();
-      };
+      const circuit = await runExample('pic16f877a', PIC_STARTER);
       for (const [knob, brightness] of [[0, 0], [512, 0.5], [1023, 1]]) {
         circuit.setInput('knob', knob);
-        expect(settle().get('led'), `LED brightness with the knob at ${knob}`).toBeCloseTo(brightness, 1);
+        expect(settle(circuit).get('led'), `LED brightness with the knob at ${knob}`).toBeCloseTo(brightness, 1);
       }
-      expect(settle().get('buzzer')).toBe(0);
+      expect(settle(circuit).get('buzzer')).toBe(0);
       circuit.setInput('button', 1);
-      expect(settle().get('buzzer')).toBeCloseTo(440, 0);
+      expect(settle(circuit).get('buzzer')).toBeCloseTo(440, 0);
       circuit.setInput('button', 0);
-      expect(settle().get('buzzer')).toBe(0);
+      expect(settle(circuit).get('buzzer')).toBe(0);
     });
 
     test('the distance meter in C shows the distance on the LCD and turns the servo', async () => {
-      const circuit = new Circuit(await create(PIC_DISTANCE_METER.source), PIC_DISTANCE_METER.parts);
+      const circuit = await runExample('pic16f877a', PIC_DISTANCE_METER);
       circuit.board.run(0.2);
       for (const [cm, angle] of [[120, 72], [30, 153]]) {
         circuit.setInput('sensor', cm);
@@ -359,25 +401,11 @@ describe.skipIf(!serverUp)('compile server', () => {
         expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
       }
     });
-
-    test('the counter in C shows 0, 1, 2 on the seven-segment display', async () => {
-      const board = await create(PIC_COUNTER.source);
-      const circuit = new Circuit(board, PIC_COUNTER.parts);
-      const patterns = [0b0111111, 0b0000110, 0b1011011];
-      for (const [digit, pattern] of patterns.entries()) {
-        board.run(digit + 0.4 - board.timeSeconds);
-        circuit.readOutputs();
-        board.run(0.2);
-        const lit = (circuit.readOutputs().get('display') as number[]).map((share) => share > 0.5);
-        const expected = [...Array(7).keys()].map((segment) => ((pattern >> segment) & 1) === 1);
-        expect(lit, `segments A–G and DP for ${digit}`).toEqual([...expected, false]);
-      }
-    });
   });
 
   describe.each(BOARD_IDS.filter((id) => BOARDS[id].serial))('the serial monitor on the %s', (boardId) => {
     test('shows what the program sends, and sends it text', async () => {
-      const source = BOARDS[boardId].language === 'c' ? `${picStarter(boardId as PicBoardId).split('void main')[0]}${PIC_ECHO}` : ARDUINO_ECHO;
+      const source = BOARDS[boardId].language === 'c' ? `${picHeader(boardId as PicBoardId)}${PIC_ECHO}` : ARDUINO_ECHO;
       const board = BOARDS[boardId].create(await compile(boardId, source));
       const text = serialText(board);
       board.run(0.1);
@@ -441,8 +469,7 @@ describe.skipIf(!serverUp)('compile server', () => {
     });
 
     test('the traffic light flowchart: green for 3 s, yellow for 1 s, red for 3 s, then again', async () => {
-      const parts = onBoard(TRAFFIC_LIGHT.parts);
-      const board = BOARDS[boardId].create(await compileFlowchart(boardId, chartOnBoard(TRAFFIC_LIGHT.flowchart!), parts));
+      const { board } = await runExample(boardId, TRAFFIC_LIGHT);
       const lights = ['2', '3', '4'].map(pin);
       const litAt = (seconds: number) => {
         board.run(seconds - board.timeSeconds);
@@ -454,10 +481,74 @@ describe.skipIf(!serverUp)('compile server', () => {
       expect(litAt(8.5)).toEqual([lights[0]]);
     }, 30_000);
 
-    test.skipIf(tiny || bare)('the distance meter flowchart shows the distance and turns the servo', async () => {
-      const parts = onBoard(DISTANCE_FLOWCHART.parts);
-      const board = BOARDS[boardId].create(await compileFlowchart(boardId, DISTANCE_FLOWCHART.flowchart!, parts));
-      const circuit = new Circuit(board, parts);
+    test('the light switch: each press turns the lamp on or off', async () => {
+      const circuit = await runExample(boardId, LIGHT_SWITCH);
+      const lamp = () => settle(circuit).get('lamp');
+      expect(lamp()).toBe(0);
+      for (const [state, expected] of [[1, 1], [0, 1], [1, 0], [0, 0], [1, 1]] as const) {
+        circuit.setInput('button', state);
+        expect(lamp(), `button ${state ? 'down' : 'up'}`).toBeCloseTo(expected, 1);
+      }
+    });
+
+    test.runIf(DOORBELL.boards.includes(boardId))('the doorbell rings two notes and lights the lamp when the button is pressed', async () => {
+      const circuit = await runExample(boardId, DOORBELL);
+      const near = (hz: number) => (measured: unknown) => Math.abs((measured as number) - hz) <= hz * 0.02;
+      expect(settle(circuit).get('bell')).toBe(0);
+      // Pressed for a moment: the whole ring plays, 880 Hz for 300 ms, then 660 Hz for 500 ms.
+      circuit.setInput('button', 1);
+      let outputs = settle(circuit, 0.2);
+      expect(outputs.get('bell'), `${outputs.get('bell')} Hz`).toSatisfy(near(880));
+      expect(outputs.get('lamp')).toBeCloseTo(1, 1);
+      circuit.setInput('button', 0);
+      circuit.board.run(0.2);
+      outputs = settle(circuit, 0.2);
+      expect(outputs.get('bell'), `${outputs.get('bell')} Hz`).toSatisfy(near(660));
+      expect(outputs.get('lamp')).toBeCloseTo(1, 1);
+      circuit.board.run(0.3);
+      outputs = settle(circuit);
+      expect([outputs.get('bell'), outputs.get('lamp')]).toEqual([0, 0]);
+    }, 30_000);
+
+    test.runIf(DIMMER.boards.includes(boardId))('the dimmer: the knob sets the lamp’s brightness', async () => {
+      const circuit = await runExample(boardId, DIMMER);
+      for (const [knob, brightness] of [[0, 0], [512, 0.5], [1023, 1]]) {
+        circuit.setInput('knob', knob);
+        expect(settle(circuit).get('lamp'), `brightness with the knob at ${knob}`).toBeCloseTo(brightness, 1);
+      }
+    });
+
+    test.runIf(DICE.boards.includes(boardId))('the dice rolls while the button is held and stops on 1 to 6', async () => {
+      const circuit = await runExample(boardId, DICE);
+      const face = () => digitShown(settle(circuit, 0.04).get('die') as number[]);
+      expect(face()).toBe(1);
+      circuit.setInput('roll', 1);
+      const rolled = new Set(Array.from({ length: 12 }, () => face()));
+      expect(rolled.size, `faces while rolling: ${[...rolled]}`).toBeGreaterThan(1);
+      circuit.setInput('roll', 0);
+      circuit.board.run(0.05);
+      const stopped = face();
+      expect([1, 2, 3, 4, 5, 6]).toContain(stopped);
+      circuit.board.run(0.5);
+      expect(face()).toBe(stopped);
+    });
+
+    test.runIf(BUTTON_COUNTER.boards.includes(boardId))('the button counter prints each press', async () => {
+      const circuit = await runExample(boardId, BUTTON_COUNTER);
+      const text = serialText(circuit.board);
+      circuit.board.run(0.1);
+      for (let press = 0; press < 3; press++) {
+        circuit.setInput('button', 1);
+        circuit.board.run(0.1);
+        circuit.setInput('button', 0);
+        circuit.board.run(0.1);
+      }
+      expect(text()).toBe('Press the button.\r\nPresses: 1\r\nPresses: 2\r\nPresses: 3\r\n');
+    });
+
+    test.runIf(DISTANCE_FLOWCHART.boards.includes(boardId))('the distance meter flowchart shows the distance and turns the servo', async () => {
+      const circuit = await runExample(boardId, DISTANCE_FLOWCHART);
+      const { board } = circuit;
       board.run(1.2);
 
       for (const [cm, angle] of [[120, 72], [30, 153]]) {
@@ -580,11 +671,11 @@ describe.skipIf(!serverUp)('compile server', () => {
   });
 
   describe.each(BOARD_IDS.filter((id) => BOARDS[id].language === 'arduino'))('on the %s', (boardId) => {
-    const { pin, onBoard, tiny } = onBoardOf(boardId);
+    const { pin, tiny } = onBoardOf(boardId);
     const ledBuiltin = tiny ? 'PB1' : pin('13');
 
-    test.skipIf(tiny)('the starter project: the knob dims the LED and the button plays 440 Hz', async () => {
-      const circuit = new Circuit(BOARDS[boardId].create(await compile(boardId, STARTER.sketch)), onBoard(STARTER.parts));
+    test.runIf(STARTER.boards.includes(boardId))('the starter project: the knob dims the LED and the button plays 440 Hz', async () => {
+      const circuit = await runExample(boardId, STARTER);
       const settle = () => {
         circuit.board.run(0.05);
         circuit.readOutputs(); // Discard the measurement that spans the change.
@@ -627,9 +718,9 @@ describe.skipIf(!serverUp)('compile server', () => {
       }
     });
 
-    test.skipIf(tiny)('the distance meter shows the distance on the LCD and turns the servo', async () => {
-      const board = BOARDS[boardId].create(await compile(boardId, DISTANCE_METER.sketch));
-      const parts = onBoard(DISTANCE_METER.parts);
+    test.runIf(DISTANCE_METER.boards.includes(boardId))('the distance meter shows the distance on the LCD and turns the servo', async () => {
+      const { parts, code } = exampleOn(DISTANCE_METER, BOARDS[boardId]);
+      const board = BOARDS[boardId].create(await compile(boardId, code));
       const circuit = new Circuit(board, parts);
       const lcdRows = () => {
         const text = String.fromCharCode(...(circuit.readOutputs().get('lcd') as LcdScreen).characters);
@@ -668,9 +759,9 @@ describe.skipIf(!serverUp)('compile server', () => {
       expect(lcdRows()[1]).toMatch(/^(58|59|60) cm/);
     });
 
-    test.skipIf(tiny)('the counter shows 0, 1, 2 on the seven-segment display', async () => {
-      const board = BOARDS[boardId].create(await compile(boardId, COUNTER.sketch));
-      const circuit = new Circuit(board, onBoard(COUNTER.parts));
+    test.runIf(COUNTER.boards.includes(boardId))('the counter shows 0, 1, 2 on the seven-segment display', async () => {
+      const circuit = await runExample(boardId, COUNTER);
+      const { board } = circuit;
       const patterns = [0b0111111, 0b0000110, 0b1011011];
 
       for (const [digit, pattern] of patterns.entries()) {

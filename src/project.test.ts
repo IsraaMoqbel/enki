@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { EXAMPLES } from './examples/examples';
+import { STARTER } from './examples/examples';
 import { projectFromHash, projectFromJson, projectLink, projectToJson, type Project } from './project';
 
 const project: Project = {
@@ -29,7 +29,7 @@ const project: Project = {
     { id: 'k', kind: 'potentiometer', name: 'knob1', pins: { pin: 'RA0' }, value: 300 },
     { id: 'd', kind: 'sevenSegment', name: 'digit', pins: { a: 'RD0', b: 'RD1', c: 'RD2', d: 'RD3', e: 'RD4', f: 'RD5', g: 'RD6', dp: 'RD7' }, variant: 'anode' },
   ],
-  code: { arduino: EXAMPLES[0].sketch, pic16f877a: '#include <enki.h>\nvoid main(void) {}\n' },
+  code: { arduino: STARTER.code!('uno'), pic16f877a: '#include <enki.h>\nvoid main(void) {}\n' },
 };
 
 /** The project's JSON with `change` made to it. */
