@@ -1,11 +1,15 @@
-import type { Board, PinInfo, PinLevel, PinName } from '../board';
+import type { Board, I2cDevice, PinInfo, PinLevel, PinName } from '../board';
+import { Adc } from './adc';
+import { Ccp } from './ccp';
 import type { PicChip } from './chips';
+import { Mssp } from './mssp';
 import { PicCpu } from './picCpu';
 import type { PicProgram } from './picHex';
 import { PicPorts } from './picPorts';
 import { Timer0 } from './timer0';
 import { Timer1 } from './timer1';
 import { Timer2 } from './timer2';
+import { Usart } from './usart';
 
 export interface PicBoardSpec {
   chip: PicChip;
@@ -14,16 +18,19 @@ export interface PicBoardSpec {
 }
 
 /**
- * A PIC chip on a breadboard with a crystal, running a program, as parts see it. Pins are named by port (RB0).
+ * A PIC chip on a breadboard with a crystal, running a program, as parts see it. Pins are named by port (RB0), and
+ * analog pins also by channel (AN0).
  *
- * Not simulated yet: the ADC, PWM, the serial port and I2C (week 12), and debugging flowcharts (week 15). The program
- * starts at once, without the power-up timer's or oscillator start-up timer's delay.
+ * Not simulated yet: debugging flowcharts (week 15). The program starts at once, without the power-up timer's or
+ * oscillator start-up timer's delay.
  */
 export class PicBoard implements Board {
   readonly pins: readonly PinInfo[];
   readonly cpu: PicCpu;
   private readonly clockHz: number;
   private readonly ports: PicPorts;
+  private readonly usart: Usart | null;
+  private readonly mssp: Mssp | null;
   /** Callbacks waiting for a time, in oscillator cycles, soonest first. */
   private readonly events: { at: number; callback: () => void }[] = [];
 
@@ -31,11 +38,31 @@ export class PicBoard implements Board {
     const { chip, clockHz } = spec;
     this.cpu = new PicCpu(chip, program);
     this.clockHz = clockHz;
-    this.ports = new PicPorts(this.cpu, chip);
-    this.cpu.peripherals.push(this.ports, new Timer0(this.cpu, clockHz, this.ports));
-    if (chip.timer1) this.cpu.peripherals.push(new Timer1(this.cpu, clockHz, this.ports));
-    if (chip.timer2) this.cpu.peripherals.push(new Timer2(this.cpu));
-    this.pins = this.ports.pins.map(({ name }) => ({ name, digital: true, analog: false, pwm: false, code: name }));
+    const cpu = this.cpu;
+    const ports = (this.ports = new PicPorts(cpu, chip));
+    const timer1 = chip.timer1 ? new Timer1(cpu, clockHz, ports) : null;
+    const timer2 = chip.timer2 ? new Timer2(cpu) : null;
+    const adc = chip.analogInputs ? new Adc(cpu, clockHz, ports, chip.analogInputs) : null;
+    const ccps = timer1 && timer2 ? chip.ccp.map((module) => new Ccp(cpu, ports, [timer1, timer2], module, adc)) : [];
+    this.usart = chip.usart ? new Usart(cpu, ports, chip.usart) : null;
+    this.mssp = chip.mssp ? new Mssp(cpu) : null;
+    // Peripherals tick in this order: the CCP modules after the timers they follow.
+    const timer0 = new Timer0(cpu, clockHz, ports);
+    for (const peripheral of [ports, timer0, timer1, timer2, adc, ...ccps, this.usart, this.mssp]) {
+      if (peripheral) cpu.peripherals.push(peripheral);
+    }
+    const channels = chip.analogInputs?.channels ?? [];
+    this.pins = ports.pins.map(({ name }) => {
+      const channel = channels.indexOf(name);
+      return {
+        name,
+        digital: true,
+        analog: channel >= 0,
+        pwm: chip.ccp.some((module) => module.pin === name),
+        code: name,
+        ...(channel >= 0 && { analogCode: `AN${channel}` }),
+      };
+    });
   }
 
   get timeSeconds(): number {
@@ -74,8 +101,9 @@ export class PicBoard implements Board {
     this.ports.drive(pin, level);
   }
 
-  setVoltage(pin: PinName): void {
-    throw new RangeError(`Pin ${pin} is not an analog input`);
+  setVoltage(pin: PinName, volts: number): void {
+    if (!this.pins.find((info) => info.name === pin)?.analog) throw new RangeError(`Pin ${pin} is not an analog input`);
+    this.ports.setVoltage(pin, volts);
   }
 
   after(seconds: number, callback: () => void): void {
@@ -84,8 +112,25 @@ export class PicBoard implements Board {
     this.events.splice(index === -1 ? this.events.length : index, 0, { at, callback });
   }
 
-  /** The I2C bus comes in week 12. */
-  addI2cDevice(): () => void {
-    return () => {};
+  addI2cDevice(address: number, device: I2cDevice): () => void {
+    const devices = this.mssp?.devices;
+    if (!devices) return () => {};
+    devices.set(address, device);
+    return () => {
+      if (devices.get(address) === device) devices.delete(address);
+    };
+  }
+
+  /**
+   * Calls `listener` with each byte the program sends from its serial port (USART). Returns a function that stops it.
+   * Week 16's serial monitor moves this into Board.
+   */
+  onSerialOutput(listener: (byte: number) => void): () => void {
+    return this.usart?.onTransmit(listener) ?? (() => {});
+  }
+
+  /** Sends `text` to the program's serial port, as a serial monitor would, one byte per character. */
+  sendSerial(text: string): void {
+    for (const character of text) this.usart?.receive(character.charCodeAt(0) & 0xff);
   }
 }

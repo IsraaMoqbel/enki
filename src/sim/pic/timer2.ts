@@ -15,7 +15,7 @@ const PRESCALES = [1, 4, 16, 16];
 
 /**
  * Timer2: an 8-bit timer that counts instruction cycles up to PR2, then starts again from 0. Each time it starts again
- * it clocks the postscaler, which sets TMR2IF. PWM and the serial port's baud rate use it in week 12.
+ * it clocks the postscaler, which sets TMR2IF, and starts a PWM period for the CCP modules.
  */
 export class Timer2 implements PicPeripheral {
   private readonly cpu: PicCpu;
@@ -23,6 +23,7 @@ export class Timer2 implements PicPeripheral {
   private postscaler = 0;
   /** Set by a write to TMR2 or T2CON: the cycle that writes doesn't count, as in MPLAB X. */
   private written = false;
+  private readonly periodListeners: (() => void)[] = [];
 
   constructor(cpu: PicCpu) {
     this.cpu = cpu;
@@ -50,10 +51,21 @@ export class Timer2 implements PicPeripheral {
         continue;
       }
       data[TMR2] = 0;
+      for (const listener of this.periodListeners) listener();
       if (++this.postscaler <= (t2con & TOUTPS) >> 3) continue;
       this.postscaler = 0;
       data[PIR1] |= TMR2IF;
     }
+  }
+
+  /** Calls `listener` each time TMR2 starts again from 0 after matching PR2: the start of a PWM period. */
+  onPeriod(listener: () => void): void {
+    this.periodListeners.push(listener);
+  }
+
+  /** Oscillator cycles per count of TMR2: 4 times the prescaler. */
+  get clocksPerCount(): number {
+    return 4 * PRESCALES[this.cpu.data[T2CON] & T2CKPS];
   }
 
   /** Table 14-6: TMR2 and T2CON clear and PR2 goes to FFh on every reset. */

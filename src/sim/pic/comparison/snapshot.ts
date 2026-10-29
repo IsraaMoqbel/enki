@@ -25,11 +25,20 @@ const REGISTER_NAMES: Record<number, string> = {
   0x0a: 'PCLATH',
   0x0b: 'INTCON',
   0x0c: 'PIR1',
+  0x0d: 'PIR2',
   0x0e: 'TMR1L',
   0x0f: 'TMR1H',
   0x10: 'T1CON',
   0x11: 'TMR2',
   0x12: 'T2CON',
+  0x15: 'CCPR1L',
+  0x16: 'CCPR1H',
+  0x17: 'CCP1CON',
+  0x1b: 'CCPR2L',
+  0x1c: 'CCPR2H',
+  0x1d: 'CCP2CON',
+  0x1e: 'ADRESH',
+  0x1f: 'ADCON0',
   0x81: 'OPTION_REG',
   0x85: 'TRISA',
   0x86: 'TRISB',
@@ -37,14 +46,16 @@ const REGISTER_NAMES: Record<number, string> = {
   0x88: 'TRISD',
   0x89: 'TRISE',
   0x8c: 'PIE1',
+  0x8d: 'PIE2',
   0x92: 'PR2',
+  0x9e: 'ADRESL',
   0x9f: 'ADCON1',
   0x7f: 'W (saved at 0x7F)',
 };
 
 /**
- * The data addresses compared when a program ends: the core, interrupt, port and timer registers, and every general
- * purpose register in the 4 banks (common RAM once).
+ * The data addresses compared when a program ends: the core, interrupt, port, timer, CCP and A/D registers, and every
+ * general purpose register in the 4 banks (common RAM once).
  */
 export const COMPARED_ADDRESSES = [
   ...Object.keys(REGISTER_NAMES)

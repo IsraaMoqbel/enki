@@ -8,7 +8,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 
 1. **Programs are stored as a tree and drawn as a flowchart.** Free-form arrow graphs can't be turned into clean code; a tree turns into C++ and C easily.
 2. **Real firmware runs on simulated chips.** User programs are compiled on a server (arduino-cli for AVR, XC8 for PIC) and the resulting HEX runs in the browser.
-3. **AVR simulation uses avr8js. PIC simulation is written here in TypeScript.** gpsim is GPL, so it is not used. The PIC simulator is checked against the free simulator in Microchip's MPLAB X by running the same programs in both (`npm run pic-comparison`). Where MPLAB X and the datasheet disagree, Enki follows the datasheet: MPLAB X drops a ninth return address instead of overwriting the first, and reads PORTA as 0 once ADCON1 has made any of its pins analog.
+3. **AVR simulation uses avr8js. PIC simulation is written here in TypeScript.** gpsim is GPL, so it is not used. The PIC simulator is checked against the free simulator in Microchip's MPLAB X by running the same programs in both (`npm run pic-comparison`). Where MPLAB X and the datasheet disagree, Enki follows the datasheet: MPLAB X drops a ninth return address instead of overwriting the first, reads PORTA as 0 once ADCON1 has made any of its pins analog, and doesn't capture when the program writes the CCP pin as an output. MPLAB X doesn't simulate the timing of the serial port or the I2C controller, so those follow the datasheet alone.
 4. **One flowchart, two code generators:** Arduino C++ for AVR, XC8 C for PIC, with a thin layer so the blocks look the same on both.
 5. **No wire drawing in v1.** Parts get their pins from a dropdown.
 6. **Each part is written once** against a shared pin interface, so it works on every chip.
@@ -45,7 +45,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 | 9 | PIC16F877A core: 35 instructions, memory banks, stack | Hand-written test programs pass ✅ |
 | 10 | Automatic comparison with MPLAB X's simulator | 100 test programs match ✅ |
 | 11 | Pins, timers, interrupts, clock/config settings | An LED blinks on time from a timer interrupt ✅ |
-| 12 | ADC, PWM, serial port, I2C | A potentiometer reading shows over serial |
+| 12 | ADC, PWM, serial port, I2C | A potentiometer reading shows over serial ✅ |
 | 13 | XC8 compile server, connected to the shared pin interface | The Phase 1 parts work on the PIC |
 
 ## Phase 4: PIC flowchart + polish (weeks 14–18)
@@ -74,13 +74,13 @@ Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
 - digitalRead on an analog pin ignores a potentiometer's voltage.
 - The Mega's extra serial ports (Serial1–3) and SPI aren't set up yet.
 - The LCD comes only with an I2C backpack. A parallel-wired LCD (the LiquidCrystal library, 6 pins) isn't offered yet.
-- I2C transfers finish instantly instead of taking bus time.
+- On the AVR boards, I2C transfers finish instantly instead of taking bus time.
 - Sketches can only use libraries installed on the compile server: Servo, LiquidCrystal I2C, and those in the Arduino core (Wire, SPI, EEPROM). Users can't add their own yet.
 - The flowchart editor has no undo yet, and dragging to the edge of the window doesn't scroll the page.
 - The ATtiny85 has no I2C here (its USI isn't connected to the I2C bus), so no LCD; the Servo library isn't installed for it; PB5 stays the reset pin. The bare ATmega328P has no option for its internal 8 MHz oscillator.
 - Debugging works for flowcharts, not for code typed in the Code tab. Stepping over a Wait takes as long as the wait, and the watch shows flowchart variables, not part readings.
 - If code made from a flowchart doesn't compile (the flowchart's checks should prevent that), the compiler's message shows as raw output rather than on a block. Week 16 maps errors to blocks.
-- PIC: the program starts at once, without the power-up and oscillator start-up timers' delays, and the watchdog uses the typical 18 ms period (real chips range from 7 to 33 ms). The comparators, the parallel slave port and low-voltage programming's hold on RB3 aren't simulated, and RC0 and RC1 stay port pins while the Timer1 oscillator runs.
+- PIC: the program starts at once, without the power-up and oscillator start-up timers' delays, and the watchdog uses the typical 18 ms period (real chips range from 7 to 33 ms). The comparators, the parallel slave port and low-voltage programming's hold on RB3 aren't simulated, and RC0 and RC1 stay port pins while the Timer1 oscillator runs. The serial port's TX pin idles high without showing each bit, and its synchronous mode, SPI and I2C device (slave) mode aren't simulated. The serial port's output reaches only the tests until the serial monitor comes in week 16.
 
 ## Open risks
 

@@ -1,61 +1,17 @@
 import { describe, expect, test } from 'vitest';
 import { Circuit } from '../circuit';
-import { PIC16F877A } from './chips';
-import { PicBoard } from './picBoard';
 import { ERASED } from './picHex';
 import { INTCON, STATUS } from './picCpu';
+import { changes, intervals, pic, withInterrupts } from './testBoard';
 import { TMR0 } from './timer0';
-import { assemble } from './testAssembler';
 
 // Section numbers are from the PIC16F87XA datasheet (DS39582B). Timing tests run a 4 MHz crystal, so an instruction
 // cycle is 1 µs, unless they say otherwise.
 
-/** HS oscillator, with the watchdog timer, brown-out reset and low-voltage programming off. */
-const CONFIG = 0x3f3a;
 const PORTB = 0x06;
 const RBIF = 0x01;
 const TO = 0x10;
 const PD = 0x08;
-
-function pic(source: string, { clockHz = 4_000_000, config = CONFIG } = {}) {
-  const { words } = assemble(source);
-  return new PicBoard({ chip: PIC16F877A, clockHz }, { words, config });
-}
-
-/** A program whose interrupt routine saves and restores W and STATUS around `routine`, which may `goto restore`. */
-function withInterrupts(main: string, routine: string): string {
-  return `
-    org 0
-    goto main
-    org 4
-    movwf 0x7d
-    swapf status, w
-    movwf 0x7c
-    ${routine}
-  restore:
-    swapf 0x7c, w
-    movwf status
-    swapf 0x7d, f
-    swapf 0x7d, w
-    retfie
-  main:
-    ${main}
-  loop:
-    goto loop`;
-}
-
-/** Runs `board` for `seconds` and returns the chip times at which `pin` changed level. */
-function changes(board: PicBoard, pin: string, seconds: number): number[] {
-  const times: number[] = [];
-  const stop = board.watch(pin, () => times.push(board.timeSeconds));
-  board.run(seconds);
-  stop();
-  return times;
-}
-
-function intervals(times: number[]): number[] {
-  return times.slice(1).map((time, index) => time - times[index]);
-}
 
 // Timer2 counts 250 × 16 instruction cycles (PR2 = 249, prescaler 1:16) five times (postscaler 1:5) between
 // interrupts: 20 ms. Every 25th interrupt toggles RB0.

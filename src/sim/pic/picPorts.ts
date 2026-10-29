@@ -38,6 +38,10 @@ export class PicPorts implements PicPeripheral {
   private readonly byPort: PortPin[][];
   /** Levels that parts apply to pins from outside. */
   private readonly driven = new Map<PinName, boolean>();
+  /** Voltages that parts apply to analog pins. */
+  private readonly voltages = new Map<PinName, number>();
+  /** Pins a peripheral drives in place of the port latch (see setPeripheralOutput). */
+  private readonly peripheralOutputs = new Map<PinName, { high: boolean; overridesTris: boolean }>();
   /** What each port's pins are at, as the input buffers see them (before analog pins are masked off). */
   private readonly inputs: number[];
   /** Pins configured as analog by ADCON1, by port: they read as 0. */
@@ -141,6 +145,31 @@ export class PicPorts implements PicPeripheral {
     this.update(pin.port);
   }
 
+  /** Applies a voltage to an analog pin, for the ADC. */
+  setVoltage(name: PinName, volts: number): void {
+    this.pin(name);
+    this.voltages.set(name, volts);
+  }
+
+  /** The voltage at `name`: what a part applies, else 5 V or 0 V as the pin is high or low. */
+  voltage(name: PinName): number {
+    const pin = this.pin(name);
+    return this.voltages.get(name) ?? (this.inputs[pin.port] & (1 << pin.bit) ? 5 : 0);
+  }
+
+  /**
+   * Lets a peripheral drive `name` high or low in place of the port latch, such as CCP1 in PWM mode, or gives the pin
+   * back to the port (null). The pin is an output only while its TRIS bit is clear, unless `overridesTris`.
+   */
+  setPeripheralOutput(name: PinName, high: boolean | null, overridesTris = false): void {
+    const pin = this.pin(name);
+    const before = this.peripheralOutputs.get(name);
+    if (high === null ? !before : before?.high === high && before.overridesTris === overridesTris) return;
+    if (high === null) this.peripheralOutputs.delete(name);
+    else this.peripheralOutputs.set(name, { high, overridesTris });
+    this.update(pin.port);
+  }
+
   private pin(name: PinName): PortPin {
     const pin = this.byName.get(name);
     if (!pin) throw new RangeError(`Pin ${name} is not a digital pin on this chip`);
@@ -167,8 +196,10 @@ export class PicPorts implements PicPeripheral {
     const changed: [PortPin, PinLevel][] = [];
     for (const pin of this.byPort[port]) {
       const bit = 1 << pin.bit;
-      const output = !(tris & bit) && !(pin.openDrain && latch & bit);
-      const level: PinLevel = output ? (latch & bit ? 'high' : 'low') : 'input';
+      const peripheral = this.peripheralOutputs.get(pin.name);
+      const outputHigh = peripheral ? peripheral.high : (latch & bit) !== 0;
+      const output = (peripheral?.overridesTris || !(tris & bit)) && !(pin.openDrain && outputHigh);
+      const level: PinLevel = output ? (outputHigh ? 'high' : 'low') : 'input';
       const high = output ? level === 'high' : (this.driven.get(pin.name) ?? (pullUps & bit) !== 0);
       if (high) inputs |= bit;
       if (this.levels.get(pin.name) !== level) {

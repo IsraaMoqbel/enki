@@ -806,6 +806,116 @@ const PERIPHERALS = [
   ),
 ];
 
+// ADCON1 = 0000 1110: left justified, AN0 the only analog pin, ADCS2 clear.
+const AN0_ONLY = bank1('movlw 0x0e', 'movwf adcon1');
+// CCPR1 = 5 in special event mode, with Timer1 on at 1:2^prescale.
+const specialEvent = (prescale: number) => [
+  [' movlw 5', ' movwf ccpr1l', ' clrf ccpr1h', ' movlw 0x0b', ' movwf ccp1con'],
+  [` movlw ${hex(0x01 | (prescale << 4))}`, ' movwf t1con'],
+];
+// CCPR1 = 6 in compare mode: RC2 an output, Timer1 on at 1:1.
+const COMPARE_SETUP = [bank1('bcf trisc, 2'), [' movlw 6', ' movwf ccpr1l', ' clrf ccpr1h', ' movlw 0x01', ' movwf t1con']];
+const RESTART_COMPARE = [' clrf ccp1con', ' movlw 0x08', ' movwf ccp1con'];
+const RESTART_TIMER1 = [' clrf tmr1h', ' clrf tmr1l'];
+
+// Sections 8.0 and 11.0: the A/D converter and the CCP modules. (MPLAB X doesn't simulate the USART's or the I2C
+// controller's timing: it sends serial bytes at once, and never finishes an I2C start.)
+const ANALOG_AND_CCP = [
+  program(
+    'GO clears 12 TAD after it is set, with TAD = 2 TOSC',
+    lines(AN0_ONLY, [' movlw 0x01', ' movwf adcon0'], cycleByCycle([' bsf adcon0, go'], 'adcon0', 10)),
+  ),
+  program(
+    'ADIF is set when a conversion ends',
+    lines(AN0_ONLY, [' movlw 0x01', ' movwf adcon0'], cycleByCycle([' bcf pir1, adif', ' bsf adcon0, go'], 'pir1', 10)),
+  ),
+  program(
+    'conversion times for each A/D clock',
+    lines(
+      // ADCS2 (ADCON1) and ADCS1:ADCS0 (ADCON0) for TOSC × 8, 32, 4, 16 and 64.
+      [1, 2, 4, 5, 6].map((adcs, index) => [
+        bank1(`movlw ${hex(0x0e | ((adcs & 4) << 4))}`, 'movwf adcon1'),
+        [` movlw ${hex(0x01 | ((adcs & 3) << 6))}`, ' movwf adcon0', ' bsf adcon0, go'],
+        [`wait${index}:`, ` incf ${hex(0x20 + index)}, f`, ' btfsc adcon0, go', ` goto wait${index}`],
+      ]),
+    ),
+  ),
+  timerInterrupts(
+    'A/D interrupts, with a new conversion started by the routine',
+    [
+      bank1('movlw 0x0e', 'movwf adcon1', 'bsf pie1, adie'),
+      [' movlw 0x81', ' movwf adcon0', ' movlw 0xc0', ' movwf intcon', ' bsf adcon0, go'],
+    ],
+    'pir1.adif',
+    ['0x20'],
+    { routine: [' bsf adcon0, go'] },
+  ),
+  // PWM with PR2 = 7 and no prescaler: an 8-cycle period, 3 of them high (duty 12). PORTC is read every other cycle,
+  // starting on an even cycle and then on an odd one.
+  ...[0, 1].map((offset) =>
+    program(
+      `PWM on RC2, read from PORTC from cycle ${offset}`,
+      lines(
+        bank1('bcf trisc, 2', 'movlw 7', 'movwf pr2'),
+        [' movlw 3', ' movwf ccpr1l', ' movlw 0x0c', ' movwf ccp1con', ' movlw 0x04', ' movwf t2con'],
+        range(offset).map(() => ' nop'),
+        range(16).map((index) => [' movf portc, w', ` movwf ${hex(0x20 + index)}`]),
+      ),
+    ),
+  ),
+  program(
+    'a new PWM duty cycle starts with the next period',
+    lines(
+      bank1('bcf trisc, 2', 'movlw 7', 'movwf pr2'),
+      [' movlw 1', ' movwf ccpr1l', ' movlw 0x0c', ' movwf ccp1con', ' movlw 0x04', ' movwf t2con'],
+      [' movlw 6', ' movwf ccpr1l'],
+      range(12).map((index) => [' movf ccpr1h, w', ` movwf ${hex(0x20 + index)}`]),
+    ),
+  ),
+  program(
+    'compare mode sets RC2 when TMR1 reaches CCPR1',
+    lines(COMPARE_SETUP, cycleByCycle([...RESTART_COMPARE, ...RESTART_TIMER1], 'portc', 10)),
+  ),
+  program(
+    'compare mode sets CCP1IF when TMR1 reaches CCPR1',
+    lines(COMPARE_SETUP, cycleByCycle([...RESTART_COMPARE, ' bcf pir1, ccp1if', ...RESTART_TIMER1], 'pir1', 10)),
+  ),
+  ...[0, 1].map((prescale) =>
+    program(
+      `a special event trigger resets TMR1 after CCPR1, with a 1:${1 << prescale} prescaler`,
+      lines(specialEvent(prescale), cycleByCycle(RESTART_TIMER1, 'tmr1l', 12)),
+    ),
+  ),
+  program(
+    'a special event trigger sets CCP1IF',
+    lines(specialEvent(0), cycleByCycle([...RESTART_TIMER1, ' bcf pir1, ccp1if'], 'pir1', 10)),
+  ),
+  ...(['adcon0', 'pir1'] as const).map((register) =>
+    program(
+      `CCP2’s special event trigger starts a conversion (${register === 'adcon0' ? 'GO' : 'ADIF'})`,
+      lines(
+        AN0_ONLY,
+        [' movlw 0x01', ' movwf adcon0', ' movlw 5', ' movwf ccpr2l', ' clrf ccpr2h', ' movlw 0x0b', ' movwf ccp2con'],
+        [' movlw 0x01', ' movwf t1con'],
+        cycleByCycle([...(register === 'pir1' ? [' bcf pir1, adif'] : []), ...RESTART_TIMER1], register, 12),
+      ),
+    ),
+  ),
+  {
+    ...program(
+      'capture mode captures when the program writes RC2 as an output',
+      lines(
+        bank1('bcf trisc, 2'),
+        [' bcf portc, 2', ' movlw 0x05', ' movwf ccp1con', ' movlw 0x01', ' movwf t1con', ' nop', ' nop', ' bsf portc, 2'],
+        [' movf ccpr1l, w', ' movwf 0x20', ' movf ccpr1h, w', ' movwf 0x21'],
+      ),
+    ),
+    mplabDiffers:
+      'The datasheet says that with RC2 an output, a write to the port can cause a capture (section 8.1). MPLAB X ' +
+      'v6.35 captures only edges that come from outside.',
+  },
+];
+
 export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...INSTRUCTIONS,
   ...STATUS_DESTINATION,
@@ -814,5 +924,6 @@ export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...PROGRAM_FLOW,
   ...INTERRUPTS,
   ...PERIPHERALS,
+  ...ANALOG_AND_CCP,
   ...range(44).map((index) => randomProgram(index + 1)),
 ];

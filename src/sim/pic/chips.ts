@@ -22,13 +22,29 @@ export interface PicChip {
   trisBits?: Record<number, number>;
   /** Pins whose output can only pull low. Written high, they float. */
   openDrain: PinName[];
-  /**
-   * The ADC's input pins by channel, and for each value of ADCON1's PCFG bits, which channels are analog (bit n for
-   * channel n). Analog pins read as 0 from their port.
-   */
-  analogInputs?: { channels: PinName[]; byPcfg: number[] };
+  /** The A/D converter's inputs, on chips that have one. Analog pins read as 0 from their port. */
+  analogInputs?: AdcInputs;
   timer1: boolean;
   timer2: boolean;
+  /**
+   * CCP modules: each one's CCPxCON address (CCPRxL and CCPRxH are just below it), pin, and interrupt flag register
+   * and bit, and whether its special event trigger also starts an A/D conversion.
+   */
+  ccp: { con: number; pin: PinName; flags: number; flag: number; startsAdc: boolean }[];
+  /** The USART, as TX and RX pins. */
+  usart?: { tx: PinName; rx: PinName };
+  /** The MSSP module, which is the I2C controller here. */
+  mssp?: { sda: PinName; scl: PinName };
+}
+
+export interface AdcInputs {
+  /** The pin on each channel, from AN0. */
+  channels: PinName[];
+  /** For each value of ADCON1's PCFG bits, which channels are analog (bit n for channel n). */
+  byPcfg: number[];
+  /** PCFG values that take VREF+ from AN3, and VREF− from AN2, instead of VDD and VSS. */
+  vrefPlus: number[];
+  vrefMinus: number[];
 }
 
 // PIC16F877A values come from its datasheet (DS39582B): Figure 2-3 (register file map), Table 2-1 (special function
@@ -73,7 +89,15 @@ export const PIC16F877A: PicChip = {
     channels: ['RA0', 'RA1', 'RA2', 'RA3', 'RA5', 'RE0', 'RE1', 'RE2'],
     // PCFG 0000 to 1111. Pins used as voltage references count as analog.
     byPcfg: [0xff, 0xff, 0x1f, 0x1f, 0x0b, 0x0b, 0x00, 0x00, 0xff, 0x3f, 0x3f, 0x3f, 0x1f, 0x0f, 0x01, 0x0d],
+    vrefPlus: [0b0001, 0b0011, 0b0101, 0b1000, 0b1010, 0b1011, 0b1100, 0b1101, 0b1111],
+    vrefMinus: [0b1000, 0b1011, 0b1100, 0b1101, 0b1111],
   },
   timer1: true,
   timer2: true,
+  ccp: [
+    { con: 0x17, pin: 'RC2', flags: 0x0c, flag: 0x04, startsAdc: false }, // CCP1, CCP1IF in PIR1
+    { con: 0x1d, pin: 'RC1', flags: 0x0d, flag: 0x01, startsAdc: true }, // CCP2, CCP2IF in PIR2
+  ],
+  usart: { tx: 'RC6', rx: 'RC7' },
+  mssp: { sda: 'RC4', scl: 'RC3' },
 };

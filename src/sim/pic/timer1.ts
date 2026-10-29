@@ -19,8 +19,8 @@ const CRYSTAL_HZ = 32_768;
 
 /**
  * Timer1: a 16-bit timer that counts instruction cycles, rising edges on T1CKI, or a 32.768 kHz watch crystal, and sets
- * TMR1IF when it overflows. The pins stay ports while the Timer1 oscillator runs, and the capture and compare modes
- * (CCP) come in week 12.
+ * TMR1IF when it overflows. The pins stay ports while the Timer1 oscillator runs. The CCP modules' capture and
+ * compare modes use it.
  */
 export class Timer1 implements PicPeripheral {
   private readonly cpu: PicCpu;
@@ -30,17 +30,21 @@ export class Timer1 implements PicPeripheral {
   private written = false;
   /** How far the crystal is into its next cycle, in oscillator cycles × CRYSTAL_HZ. */
   private crystalPhase = 0;
+  private readonly countListeners: (() => void)[] = [];
+  private readonly writeListeners: ((value: number) => void)[] = [];
 
   constructor(cpu: PicCpu, clockHz: number, ports: PicPorts) {
     this.cpu = cpu;
     this.clockHz = clockHz;
     // A write to TMR1L or TMR1H clears the prescaler.
-    cpu.writeHooks[TMR1L] = () => {
+    cpu.writeHooks[TMR1L] = (value) => {
       this.prescaler = 0;
       this.written = true;
+      this.writeListeners.forEach((listener) => listener((cpu.data[TMR1H] << 8) | value));
     };
-    cpu.writeHooks[TMR1H] = () => {
+    cpu.writeHooks[TMR1H] = (value) => {
       this.prescaler = 0;
+      this.writeListeners.forEach((listener) => listener((value << 8) | cpu.data[TMR1L]));
     };
     cpu.writeHooks[T1CON] = (value) => {
       cpu.data[T1CON] = value & 0x3f;
@@ -75,6 +79,23 @@ export class Timer1 implements PicPeripheral {
     this.prescaler = 0;
   }
 
+  /** Calls `listener` each time TMR1 counts, for the CCP modules' compare mode. */
+  onCount(listener: () => void): void {
+    this.countListeners.push(listener);
+  }
+
+  /** Calls `listener` with TMR1's new value each time the program writes TMR1L or TMR1H. */
+  onWrite(listener: (value: number) => void): void {
+    this.writeListeners.push(listener);
+  }
+
+  /** Clears TMR1 and its prescaler, as a CCP module's special event trigger does (as in MPLAB X). */
+  clear(): void {
+    this.cpu.data[TMR1L] = 0;
+    this.cpu.data[TMR1H] = 0;
+    this.prescaler = 0;
+  }
+
   /** One external clock. Synchronized to the instruction clock, it stops during SLEEP. */
   private external(): void {
     if (this.cpu.sleeping && !(this.cpu.data[T1CON] & T1SYNC)) return;
@@ -87,8 +108,10 @@ export class Timer1 implements PicPeripheral {
     if (this.prescaler < 1 << ((data[T1CON] & T1CKPS) >> 4)) return;
     this.prescaler = 0;
     data[TMR1L] = (data[TMR1L] + 1) & 0xff;
-    if (data[TMR1L]) return;
-    data[TMR1H] = (data[TMR1H] + 1) & 0xff;
-    if (!data[TMR1H]) data[PIR1] |= TMR1IF;
+    if (!data[TMR1L]) {
+      data[TMR1H] = (data[TMR1H] + 1) & 0xff;
+      if (!data[TMR1H]) data[PIR1] |= TMR1IF;
+    }
+    for (const listener of this.countListeners) listener();
   }
 }
