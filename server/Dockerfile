@@ -114,4 +114,6 @@ RUN node -e "import('./server/compile.ts').then(async ({ compileSketch }) => { \
         const result = await compileSketch(source, board); \
         if (!result.ok) { console.error(board, result.output); process.exit(1); } } })"
 EXPOSE 3001
-CMD ["node", "server/index.ts"]
+# The container runs read-only, with /tmp in memory (compose.yaml). arduino-cli writes to its build cache, so the one
+# warmed above is copied there first.
+CMD ["sh", "-c", "cp -R /opt/arduino/cache /tmp/arduino-cache && ARDUINO_BUILD_CACHE_PATH=/tmp/arduino-cache exec node server/index.ts"]

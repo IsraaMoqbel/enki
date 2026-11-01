@@ -41,6 +41,8 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. Th
 
 27. **Step skips the Wait it steps over; Continue waits.** In a debug build a Wait is the board's delay with a check for the debugger (`enkiWait`, or `enki_wait` on a PIC), which ends it at once when Step tells the board to (`Board.skipWait`): an AVR then finds `SKIP_WAIT` in GPIOR0, and a PIC reads it at the debug port's third address, until the program's next report. A real chip never sees it: an AVR's reports leave 1 in GPIOR0, and a PIC reads its unimplemented addresses as 0. The Wait's time doesn't pass, so `millis()` then runs behind. While the flowchart runs, the watch also shows the part readings it uses (`knob1.position`), worked out from each part's input as it is now (`PartReading.now`, `src/flowchart/watch.ts`), so a knob turned while paused shows what the next block will read.
 
+28. **The compile server can be public.** Its container runs read-only, with `/tmp` in memory, where each compile works and nothing can be run (`compose.yaml`); arduino-cli's build cache, warmed while the image is built, is copied there at start. The server won't start on a writable file system unless `ENKI_WRITABLE=1`. Each client address starts up to 10 compiles at once, then 20 a minute (`RATE_LIMIT_BURST`, `RATE_LIMIT_PER_MINUTE`); past that, the reply is 429 with how many seconds to wait, which the app shows. Behind a reverse proxy, `TRUST_PROXY=1` counts the address the proxy adds last to `X-Forwarded-For`. A program can be up to 64 KB. Running Enki locally, `compose.yaml` raises the limits, as the tests compile hundreds of programs.
+
 ## Phase 1: AVR boards (weeks 1–4)
 
 | Week | Build | Done when |
@@ -101,7 +103,7 @@ The gaps students and teachers would meet first, most used first. The rest stay 
 | 25 | The parallel LCD (6 pins): Arduino's LiquidCrystal, and Enki's library on the PICs | The distance meter shows on a parallel LCD on the Uno, the PIC16F877A and the PIC18F4550 ✅ |
 | 26 | Serial both ways in flowcharts (a reading for what was typed), and the monitor's line ending choice | A flowchart turns an LED on when you type "on" ✅ |
 | 27 | Debugger: part readings in the watch, and Step over a Wait without waiting | Stepping over a 3 s Wait takes no time, and the knob's position shows in the watch ✅ |
-| 28 | The compile server ready to be public: rate limiting, a read-only file system, a limit on program size | Too many programs from one address are told to wait, and the server runs read-only |
+| 28 | The compile server ready to be public: rate limiting, a read-only file system, a limit on program size | Too many programs from one address are told to wait, and the server runs read-only ✅ |
 
 ## Later
 
@@ -132,4 +134,4 @@ The gaps students and teachers would meet first, most used first. The rest stay 
 - XC8 v4.00 is free, but its licence agreement neither allows nor forbids hosting it for other people, and it forbids publishing an image that contains it, so the compile server uses SDCC. Moving to XC8 later needs Microchip's OK in writing; the questions to send them are in `docs/pic-compiler.md`.
 - SDCC's PIC14 port is little maintained. SDCC 4.5.0 crashes on some expressions (a 32-bit result passed straight to an 8-bit parameter, in the PIC distance meter example), and its pCode optimizer, which SDCC itself calls "slightly faulty", dropped needed loads of W twice in weeks 13–14 (a shift in `delay_ms.c`, `256 - period` in `tone.c`); the compile server turns it off with `--no-pcode-opt`. Students can still meet such bugs, and see SDCC's message as it is.
 - ATTinyCore's package index (drazzy.com) has an expired HTTPS certificate, so the compile server installs the 1.5.2 release from GitHub, pinned by SHA-256. A newer version needs its checksum updated in `server/Dockerfile`.
-- The compile server runs gcc on code from users. An `#include` of an absolute path can print another file's contents in an error, so the server's container must never hold secrets. Before it is public, it also needs rate limiting and a read-only file system.
+- The compile server runs gcc on code from users. An `#include` of an absolute path can print another file's contents in an error, so the server's container must never hold secrets. It runs read-only and limits each address (decision 28), but one address can still keep both of its compiles busy, and a school behind one address shares one limit.
