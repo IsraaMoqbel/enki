@@ -1,8 +1,6 @@
 /* Enki's library: lcd_print_decimal(). */
 #include "enki_private.h"
 
-#ifdef ENKI_HAS_MSSP
-
 void lcd_print_decimal(unsigned char address, float number) {
   unsigned long hundredths;
   unsigned char tens = '0';
@@ -19,5 +17,3 @@ void lcd_print_decimal(unsigned char address, float number) {
   enki_lcd_send(address, tens, LCD_DATA);
   enki_lcd_send(address, '0' + hundredths, LCD_DATA);
 }
-
-#endif

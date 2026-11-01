@@ -277,3 +277,15 @@ test('a button wired to 5 V reads HIGH while pressed, with no pull-up', () => {
   expect(toGround).toContain('  pinMode(7, INPUT_PULLUP);\n');
   expect(loopBody(toGround)[0]).toBe('if (digitalRead(7) == LOW) {');
 });
+
+test('an LCD wired to pins is Arduino’s LiquidCrystal, started with begin', () => {
+  const pins = { rs: '12', e: '11', d4: '5', d5: '4', d6: '3', d7: '2' };
+  const parts: PartConfig[] = [{ id: 'lcd', kind: 'lcd', name: 'screen', pins, variant: 'pins' }];
+  const print = chart([{ id: 'p', type: 'partAction', partId: 'lcd', action: 'print', settings: { text: '"Hi"', column: '0', row: '1' } }]);
+  const { code } = generateArduino(print, parts);
+  expect(code).toContain('#include <LiquidCrystal.h>\n');
+  expect(code).not.toContain('LiquidCrystal_I2C');
+  expect(code).toContain('LiquidCrystal screen(12, 11, 5, 4, 3, 2);  // RS, E, D4 to D7\n');
+  expect(code).toContain('void setup() {\n  screen.begin(16, 2);\n}');
+  expect(loopBody(code)).toEqual(['screen.setCursor(0, 1);', 'screen.print("Hi");']);
+});

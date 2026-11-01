@@ -28,6 +28,7 @@ const project: Project = {
     { id: 'b', kind: 'button', name: 'button1', pins: { pin: 'RB0' } },
     { id: 'k', kind: 'potentiometer', name: 'knob1', pins: { pin: 'RA0' }, value: 300 },
     { id: 'd', kind: 'sevenSegment', name: 'digit', pins: { a: 'RD0', b: 'RD1', c: 'RD2', d: 'RD3', e: 'RD4', f: 'RD5', g: 'RD6', dp: 'RD7' }, variant: 'anode' },
+    { id: 'l', kind: 'lcd', name: 'screen', pins: { rs: 'RC0', e: 'RC1', d4: 'RB4', d5: 'RB5', d6: 'RB6', d7: 'RB7' }, variant: 'pins' },
   ],
   code: { arduino: STARTER.code!('uno'), pic16f877a: '#include <enki.h>\nvoid main(void) {}\n' },
 };
@@ -75,6 +76,12 @@ test('fields Enki doesn’t know are left out, and settings out of range are bro
   expect(opened.parts[2].value).toBe(1023);
   expect(opened.parts[3]).not.toHaveProperty('variant');
   expect(opened.parts[0]).toEqual(project.parts[0]);
+});
+
+test('an LCD keeps the pins of its wiring: none on I2C, and all six wired to pins', () => {
+  const onI2c = projectFromJson(changed((json) => (json.parts[4].variant = '0x3F')));
+  expect(onI2c.parts[4]).toEqual({ id: 'l', kind: 'lcd', name: 'screen', pins: {}, variant: '0x3F' });
+  expect(() => projectFromJson(changed((json) => delete json.parts[4].pins.d7))).toThrow('a part has no D7 pin');
 });
 
 test('what isn’t a project, or is damaged, says what’s wrong', () => {

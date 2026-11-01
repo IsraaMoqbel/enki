@@ -51,8 +51,11 @@ unsigned int enki_timer1(void);
  * float arithmetic can round it down), for printing it with two decimals. */
 unsigned long enki_hundredths(float number);
 
-/* lcd.c */
+/* lcd.c, lcd_i2c.c and lcd_pins.c. A nibble's high four bits go to D4–D7, and bit 0 (LCD_DATA) to RS. */
 void enki_lcd_send(unsigned char address, unsigned char value, unsigned char mode);
+void enki_lcd_start(unsigned char address);
+void enki_lcd_i2c_nibble(unsigned char address, unsigned char value);
+void enki_lcd_pins_nibble(unsigned char value);
 #define LCD_DATA 0x01
 
 #endif

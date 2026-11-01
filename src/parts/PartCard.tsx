@@ -4,7 +4,8 @@ import { playTone } from '../audio/sound';
 import type { PinName } from '../sim/board';
 import type { BoardModel } from '../sim/boards';
 import type { LcdScreen } from './hd44780';
-import { PART_TYPES } from './partTypes';
+import { usesI2c } from './lcd';
+import { PART_TYPES, partPins } from './partTypes';
 import type { PartConfig, PartOutput } from './types';
 
 interface Props {
@@ -35,7 +36,8 @@ export function PartCard(props: Props) {
   // The name when its field got focus: the flowchart follows a rename once the field loses focus.
   const renamingFrom = useRef<string | null>(null);
   const number = typeof output === 'number' ? output : 0;
-  const ownPins = part.kind === 'lcd' ? (board.i2c ? [board.i2c.sda, board.i2c.scl] : []) : Object.values(part.pins);
+  const ownPins = usesI2c(part) ? (board.i2c ? [board.i2c.sda, board.i2c.scl] : []) : Object.values(part.pins);
+  const pins = partPins(part);
   const shared = ownPins.filter((pin) => sharedPins.has(pin));
   const setValue = (value: number) => {
     onChange({ ...part, value });
@@ -54,7 +56,7 @@ export function PartCard(props: Props) {
         {part.kind === 'sevenSegment' && (
           <wokwi-7segment color="red" values={Array.isArray(output) ? output.map((share) => (share > 0.05 ? 1 : 0)) : OFF} />
         )}
-        {part.kind === 'lcd' && <LcdVisual screen={output as LcdScreen | undefined} />}
+        {part.kind === 'lcd' && <LcdVisual screen={output as LcdScreen | undefined} i2c={usesI2c(part)} />}
       </div>
 
       <div className="part-details">
@@ -80,9 +82,9 @@ export function PartCard(props: Props) {
         </div>
         {nameProblem && <p className="notice">{nameProblem}</p>}
 
-        {type.pins.length > 0 && (
+        {pins.length > 0 && (
           <div className="part-pins">
-            {type.pins.map((partPin) => (
+            {pins.map((partPin) => (
               <label key={partPin.id}>
                 {partPin.label}{' '}
                 <select
@@ -100,7 +102,7 @@ export function PartCard(props: Props) {
             ))}
           </div>
         )}
-        {part.kind === 'lcd' &&
+        {usesI2c(part) &&
           (board.i2c ? (
             <span>
               SDA → {board.i2c.sda} · SCL → {board.i2c.scl}
@@ -184,13 +186,13 @@ function ServoVisual({ angle }: { angle: number | undefined }) {
 
 const BLANK = new Uint8Array(32).fill(0x20);
 
-function LcdVisual({ screen }: { screen: LcdScreen | undefined }) {
+function LcdVisual({ screen, i2c }: { screen: LcdScreen | undefined; i2c: boolean }) {
   const custom = screen?.customCharacters;
   const customKey = custom?.join(',') ?? '';
   const font = useMemo(() => fontWithCustomCharacters(custom), [customKey]);
   return (
     <wokwi-lcd1602
-      pins="i2c"
+      pins={i2c ? 'i2c' : 'full'}
       characters={screen?.characters ?? BLANK}
       font={font}
       backlight={screen?.backlight ?? false}

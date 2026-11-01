@@ -306,7 +306,7 @@ function arduinoDialect(pins: readonly PinInfo[]): Dialect {
   return {
     codePart: (part) => ({ ...part, pins: mapValues(part.pins, pinCode), analogPins: mapValues(part.pins, analogCode) }),
     declarations: (used, debug) => [
-      [...new Set(used.flatMap((part) => PART_CODE[part.kind].includes ?? []))].map((include) => `#include ${include}`),
+      [...new Set(used.flatMap((part) => PART_CODE[part.kind].includes?.(part) ?? []))].map((include) => `#include ${include}`),
       debug ? DEBUG_REPORT.split('\n') : [],
       used.flatMap((part) => PART_CODE[part.kind].globals?.(part) ?? []),
     ],

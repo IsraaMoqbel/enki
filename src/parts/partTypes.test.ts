@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { BOARDS } from '../sim/boards';
-import { fitPartToBoard, newPart } from './partTypes';
+import { fitPartToBoard, fitsOnBoard, newPart } from './partTypes';
 
 describe('newPart', () => {
   test('puts each of a part’s pins on a different free pin that fits', () => {
@@ -41,4 +41,36 @@ test('fitPartToBoard keeps pins the new board has and moves the rest', () => {
   const sensor = { id: 's', kind: 'ultrasonic' as const, name: 'sensor1', pins: { trig: '9', echo: '44' } };
   expect(fitPartToBoard(sensor, BOARDS.uno.pins).pins).toEqual({ trig: '9', echo: '0' });
   expect(fitPartToBoard(sensor, BOARDS.mega.pins)).toEqual(sensor);
+});
+
+test('on a PIC, new parts take the pins standing in for an Uno’s, in the Uno’s order', () => {
+  const pins = BOARDS.pic16f877a.pins;
+  // RC7 and RC6, standing in for 0 and 1, are the serial port's, as on the Uno.
+  const serial = new Set(['RC7', 'RC6']);
+  expect(newPart('led', pins, serial, new Set()).pins).toEqual({ pin: 'RB0' });
+  // Uno pins 2 to 9; RA4, first in the chip's order, can't drive HIGH.
+  const display = newPart('sevenSegment', pins, serial, new Set());
+  expect(Object.values(display.pins)).toEqual(['RB0', 'RB1', 'RB2', 'RC2', 'RC1', 'RB3', 'RB4', 'RB5']);
+  expect(newPart('potentiometer', pins, serial, new Set()).pins).toEqual({ pin: 'RA0' });
+});
+
+test('an LCD on I2C has no pins of its own; wired to pins, it has six, which go when it’s back on I2C', () => {
+  const uno = BOARDS.uno.pins;
+  const onI2c = newPart('lcd', uno, new Set(['0', '1']), new Set());
+  expect(onI2c).toMatchObject({ pins: {}, variant: '0x27' });
+  const wired = newPart('lcd', uno, new Set(['0', '1']), new Set(), 'pins');
+  expect(wired.pins).toEqual({ rs: '2', e: '3', d4: '4', d5: '5', d6: '6', d7: '7' });
+  expect(fitPartToBoard({ ...onI2c, variant: 'pins' }, uno, [], new Set(['0', '1', '2'])).pins).toEqual({
+    rs: '3', e: '4', d4: '5', d5: '6', d6: '7', d7: '8',
+  });
+  expect(fitPartToBoard({ ...wired, variant: '0x3F' }, uno).pins).toEqual({});
+});
+
+test('fitsOnBoard needs a different pin for each of the part’s pins', () => {
+  const tiny = BOARDS.attiny85.pins;
+  expect(fitsOnBoard('lcd', tiny)).toBe(true);
+  expect(fitsOnBoard('lcd', tiny, 'pins')).toBe(false);
+  expect(fitsOnBoard('sevenSegment', tiny)).toBe(false);
+  expect(fitsOnBoard('ultrasonic', tiny)).toBe(true);
+  expect(fitsOnBoard('lcd', BOARDS.pic16f84a.pins, 'pins')).toBe(true);
 });

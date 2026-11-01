@@ -1,6 +1,6 @@
 import { BOARD_IDS, PIC_CLOCK_HZ, type BoardId } from '../shared/compileApi';
 import type { Block, Flowchart, Variable } from './flowchart/model';
-import { PART_TYPES } from './parts/partTypes';
+import { PART_TYPES, partPins } from './parts/partTypes';
 import type { PartConfig, PartKind } from './parts/types';
 
 // A project as a file (Save and Open) and as a link (Share). Both hold the same JSON; a link carries it compressed
@@ -198,16 +198,19 @@ function readPart(value: unknown): PartConfig {
   const kind = oneOf(part.kind, Object.keys(PART_TYPES) as PartKind[], 'the part');
   const type = PART_TYPES[kind];
   const pins = strings(part.pins, 'a part’s pins');
+  const variant = type.variants?.some((known) => known.id === part.variant) ? (part.variant as string) : undefined;
   const read: PartConfig = {
     id: string(part.id, 'a part’s id'),
     kind,
     name: string(part.name, 'a part’s name'),
-    pins: Object.fromEntries(type.pins.map((pin) => [pin.id, pins[pin.id] ?? damaged(`a part has no ${pin.label} pin`)])),
+    pins: Object.fromEntries(
+      partPins({ kind, variant }).map((pin) => [pin.id, pins[pin.id] ?? damaged(`a part has no ${pin.label} pin`)]),
+    ),
   };
   if (type.value && typeof part.value === 'number' && Number.isFinite(part.value)) {
     read.value = Math.min(Math.max(part.value, type.value.min), type.value.max);
   }
-  if (type.variants?.some((variant) => variant.id === part.variant)) read.variant = part.variant as string;
+  if (variant !== undefined) read.variant = variant;
   return read;
 }
 

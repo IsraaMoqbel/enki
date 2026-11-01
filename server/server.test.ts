@@ -106,7 +106,7 @@ function digitShown(shares: number[]): number | undefined {
 /**
  * Examples and tests are written for the Uno. On other boards their pins move to the same Arduino numbers, as the app
  * moves them, and parts with no such pin to free pins. The ATtiny85 has five pins, so tests that need more skip it; the
- * PIC16F84A has no Timer1, CCP, A/D or I2C, so tests of parts that need them skip it too.
+ * PIC16F84A has no Timer1, CCP, A/D or I2C, and too little RAM for an LCD, so tests of parts that need them skip it too.
  */
 function onBoardOf(boardId: BoardId) {
   const uno = BOARDS.uno.pins;
@@ -118,6 +118,11 @@ function onBoardOf(boardId: BoardId) {
       return parts.map((part) => fitPartToBoard(part, pins, uno, taken));
     },
     chartOnBoard: (chart: Flowchart) => changePins(chart, (name) => samePin(name, uno, pins) ?? name),
+    /** `parts` with the LCD `id` wired to free pins, as the app wires it when it's switched to pins. */
+    wiredToPins: (parts: PartConfig[], id: string) => {
+      const taken = new Set([...serialPins(BOARDS[boardId]), ...parts.flatMap((part) => Object.values(part.pins))]);
+      return parts.map((part) => (part.id === id ? fitPartToBoard({ ...part, variant: 'pins' }, pins, [], taken) : part));
+    },
     tiny: boardId === 'attiny85',
     bare: boardId === 'pic16f84a',
   };
@@ -357,6 +362,24 @@ describe.skipIf(!serverUp)('compile server', () => {
       }
     });
 
+    // Roadmap week 25. Every PIC has RB0–RB5, but the PIC16F84A has too little RAM for an LCD.
+    test.skipIf(boardId === 'pic16f84a')('Enki’s library shows text and numbers on an LCD wired to pins', async () => {
+      const source = `#include <enki.h>
+void main(void) {
+  enki_start();
+  lcd_init_pins(PIN_RB0, PIN_RB1, PIN_RB2, PIN_RB3, PIN_RB4, PIN_RB5);
+  lcd_print_text(LCD_PINS, "Hello");
+  lcd_set_cursor(LCD_PINS, 3, 1);
+  lcd_print_number(LCD_PINS, -42);
+  while (1);
+}
+`;
+      const pins = { rs: 'RB0', e: 'RB1', d4: 'RB2', d5: 'RB3', d6: 'RB4', d7: 'RB5' };
+      const circuit = new Circuit(await create(source), [{ id: 'lcd', kind: 'lcd', name: 'lcd', pins, variant: 'pins' }]);
+      circuit.board.run(0.2);
+      expect(lcdText(circuit, 'lcd')).toEqual(['Hello           ', '   -42          ']);
+    });
+
     test('delay_ms and delay_us wait as long as they say, to within 3 µs', async () => {
       // RB0 goes high and low around each delay, in turn.
       const delays: [string, number][] = [
@@ -591,6 +614,8 @@ void main(void) {
   lcd_print_text(0x27, "Hi");
   lcd_print_number(0x27, -42);
   lcd_print_decimal(0x27, 3.14);
+  lcd_init_pins(PIN_RD0, PIN_RD1, PIN_RD2, PIN_RD3, PIN_RD4, PIN_RD5);
+  lcd_print_text(LCD_PINS, "Hi");
   serial_begin(9600);
   serial_print_text("Hi");
   serial_print_number(-42);
@@ -687,7 +712,7 @@ void main(void) {
 
   // The same flowcharts on every board, the PICs too.
   describe.each(BOARD_IDS)('flowcharts on the %s', (boardId) => {
-    const { pin, onBoard, chartOnBoard, tiny, bare } = onBoardOf(boardId);
+    const { pin, onBoard, chartOnBoard, wiredToPins, tiny, bare } = onBoardOf(boardId);
 
     test.runIf(BOARDS[boardId].serial)('Print blocks show in the serial monitor', async () => {
       const chart: Flowchart = {
@@ -801,6 +826,52 @@ void main(void) {
         const servoAngle = circuit.readOutputs().get('servo') as number;
         expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
       }
+    });
+
+    // Roadmap week 25. The LCD's pins go where the app puts them when it's switched to pins: the first free ones.
+    test.runIf(DISTANCE_FLOWCHART.boards.includes(boardId))('the distance meter flowchart shows on an LCD wired to pins', async () => {
+      const { flowchart, parts: onI2c } = exampleOn(DISTANCE_FLOWCHART, BOARDS[boardId]);
+      const parts = wiredToPins(onI2c, 'lcd');
+      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, flowchart, parts)), parts);
+      circuit.board.run(1.2);
+
+      // On a PIC, a reading can be a few cm off when the servo's interrupt comes as the echo starts or ends, so this
+      // takes the middle one of 5 readings, 150 ms apart (each pass of the loop waits 100 ms).
+      for (const cm of [120, 30]) {
+        circuit.setInput('sensor', cm);
+        circuit.board.run(0.5);
+        const readings = Array.from({ length: 5 }, () => {
+          circuit.board.run(0.15);
+          const [top, bottom] = lcdText(circuit, 'lcd');
+          expect(top.trim()).toBe('Distance:');
+          return Number(/^(\d+) cm/.exec(bottom)?.[1]);
+        });
+        const middle = [...readings].sort((a, b) => a - b)[2];
+        expect(Math.abs(middle - cm), `LCD shows ${readings.join(', ')} cm for ${cm} cm`).toBeLessThanOrEqual(2);
+        // The servo turns to the last reading: map(cm, 0, 200, 180, 0).
+        const servoAngle = circuit.readOutputs().get('servo') as number;
+        const last = 180 - 0.9 * readings[4];
+        expect(Math.abs(servoAngle - last), `servo at ${servoAngle}° for ${readings[4]} cm`).toBeLessThanOrEqual(2);
+      }
+    });
+
+    test.skipIf(tiny || bare)('an LCD wired to pins counts', async () => {
+      const parts = wiredToPins([{ id: 'lcd', kind: 'lcd', name: 'screen', pins: {} }], 'lcd');
+      const chart: Flowchart = {
+        variables: [{ name: 'count', type: 'whole', initial: '0' }],
+        setup: [{ id: 'title', type: 'partAction', partId: 'lcd', action: 'print', settings: { text: '"Count"', column: '0', row: '0' } }],
+        loop: [
+          { id: 'show', type: 'partAction', partId: 'lcd', action: 'print', settings: { text: 'count', column: '0', row: '1' } },
+          { id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' },
+          { id: 'wait', type: 'delay', milliseconds: '100' },
+        ],
+      };
+      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, chart, parts)), parts);
+      circuit.board.run(0.45);
+      const [top, bottom] = lcdText(circuit, 'lcd');
+      expect(top.trim()).toBe('Count');
+      // LiquidCrystal's begin() takes 50 ms or so, and each pass prints, then waits 100 ms.
+      expect(['3', '4']).toContain(bottom.trim());
     });
 
     // Roadmap week 24: a button to 5 V brings its own pull-down resistor, so it works on pins without a pull-up.

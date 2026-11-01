@@ -1,4 +1,5 @@
 import type { PicBoardId } from '../../shared/compileApi';
+import { usesI2c, wiredToPins } from '../parts/lcd';
 import type { PartConfig } from '../parts/types';
 import type { PinInfo, PinName } from '../sim/board';
 import { expressionsOf, generate, mapValues, printsToSerial, usedParts, type Dialect, type GeneratedCode } from './codegen';
@@ -18,6 +19,8 @@ interface PicChip {
   config: string[];
   timer1: boolean;
   i2c: boolean;
+  /** Whether Enki's LCD code fits in the chip's RAM. */
+  lcd: boolean;
   /**
    * The A/D's ADCON1 settings that keep VDD and VSS as its references, fewest analog channels first: the value, and
    * the channels it makes analog (bit n for AN<n>). A setting makes a group analog, not just the channels a flowchart
@@ -38,6 +41,7 @@ const CHIPS: Record<PicBoardId, PicChip> = {
     ],
     timer1: true,
     i2c: true,
+    lcd: true,
     // Register 11-2: PCFG in the low four bits, and ADFM (bit 7) right justifies the result.
     adc: {
       settings: [
@@ -62,6 +66,7 @@ const CHIPS: Record<PicBoardId, PicChip> = {
     ],
     timer1: false,
     i2c: false,
+    lcd: false,
     adc: null,
     output: (pin) => pin,
   },
@@ -75,6 +80,7 @@ const CHIPS: Record<PicBoardId, PicChip> = {
     ],
     timer1: true,
     i2c: true,
+    lcd: true,
     // Register 21-2: PCFG makes AN0 up to some channel analog; analog_read() right justifies the result, in ADCON2.
     adc: {
       settings: [0x0f, 0x0e, 0x0d, 0x0c, 0x0b, 0x0a, 0x09, 0x08, 0x07].map((pcfg): [number, number] => [pcfg, (1 << (15 - pcfg)) - 1]),
@@ -266,7 +272,8 @@ function callsIn(expression: Expression): Extract<Expression, { kind: 'call' }>[
 /**
  * What stops a flowchart working on a PIC as it does on an Arduino, by block id: a part or function the chip has no
  * peripheral for, a pin used digitally that the A/D's setting makes analog (or that's read as analog too, as an
- * Arduino can), and brightness on RC1 alongside a servo, which both need CCP2.
+ * Arduino can), brightness on RC1 alongside a servo, which both need CCP2, and a second LCD wired to pins, as Enki's
+ * library keeps one LCD's pins.
  */
 export function picProblems(
   chart: Flowchart,
@@ -275,10 +282,13 @@ export function picProblems(
   chip: PicBoardId,
 ): Map<string, string> {
   const problems = new Map<string, string>();
-  const { name, timer1, adc, i2c } = CHIPS[chip];
+  const { name, timer1, adc, i2c, lcd } = CHIPS[chip];
   const missing = (block: Block): string | undefined => {
     const kinds = new Set<string>();
-    if (block.type === 'partAction') kinds.add(parts.find((part) => part.id === block.partId)?.kind ?? '');
+    if (block.type === 'partAction') {
+      const part = parts.find((p) => p.id === block.partId);
+      kinds.add(part && usesI2c(part) ? 'i2c' : (part?.kind ?? ''));
+    }
     for (const text of expressionsOf(block)) {
       const parsed = parseExpression(text);
       if (!parsed.ok) continue;
@@ -290,7 +300,8 @@ export function picProblems(
     if (!timer1 && kinds.has('ultrasonic')) return `The ${name} has no Timer1, which distance readings need`;
     if (!timer1 && kinds.has('millis')) return `The ${name} has no Timer1, which millis() needs`;
     if (!adc && (kinds.has('potentiometer') || kinds.has('analogRead'))) return `The ${name} has no A/D converter`;
-    if (!i2c && kinds.has('lcd')) return `The ${name} has no I2C, which the LCD needs`;
+    if (!lcd && (kinds.has('lcd') || kinds.has('i2c'))) return `The ${name} has too little RAM for an LCD`;
+    if (!i2c && kinds.has('i2c')) return `The ${name} has no I2C, which the LCD needs. Wire it to 6 pins instead.`;
     return undefined;
   };
   for (const { block } of allBlocks(chart)) {
@@ -314,6 +325,8 @@ export function picProblems(
     return channel !== undefined && (analog.wanted & (1 << channel)) !== 0;
   };
   const servo = parts.some((part) => part.kind === 'servo' && used.has(part.id));
+  // Enki's library keeps one LCD's pins.
+  const [pinLcd, ...morePinLcds] = parts.filter((part) => wiredToPins(part) && used.has(part.id));
 
   for (const { block } of allBlocks(chart)) {
     const digitalPins: PinName[] = [];
@@ -323,6 +336,10 @@ export function picProblems(
       if (part && part.kind !== 'potentiometer') digitalPins.push(...Object.values(part.pins));
       if (part && block.action === 'brightness' && part.pins.pin === 'RC1' && servo && !problems.has(block.id)) {
         problems.set(block.id, 'On the PIC, servos and brightness on RC1 both need CCP2. Move the LED to RC2.');
+        continue;
+      }
+      if (part && morePinLcds.includes(part) && !problems.has(block.id)) {
+        problems.set(block.id, `On the PIC, one LCD can be wired to pins, and ${pinLcd.name} is. Put ${part.name} on I2C.`);
         continue;
       }
     }

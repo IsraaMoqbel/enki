@@ -3,7 +3,7 @@ import type { PartConfig } from '../parts/types';
 import { BOARDS } from '../sim/boards';
 import type { Block, Flowchart } from './model';
 import { PART_CODE } from './partCode';
-import { generatePic } from './picCodegen';
+import { generatePic, picProblems } from './picCodegen';
 import { PIC_PART_CODE } from './picPartCode';
 
 const pins = BOARDS.pic16f877a.pins;
@@ -213,4 +213,19 @@ test('a button wired to 5 V is an input on any pin, without PORTB’s pull-ups, 
   expect(code).toContain("  TRISD2 = 1;  // button1's pin is an input\n");
   expect(code).not.toContain('nRBPU');
   expect(loopBody(code)[0]).toBe('if (RD2 == HIGH) {');
+});
+
+test('an LCD wired to pins starts with its pins, and its address is LCD_PINS; a second one has a problem', () => {
+  const wiring = { rs: 'RD0', e: 'RD1', d4: 'RD4', d5: 'RD5', d6: 'RD6', d7: 'RD7' };
+  const parts: PartConfig[] = [
+    { id: 'lcd', kind: 'lcd', name: 'screen', pins: wiring, variant: 'pins' },
+    { id: 'other', kind: 'lcd', name: 'other', pins: { ...wiring, rs: 'RC0', e: 'RC1' }, variant: 'pins' },
+  ];
+  const print = (partId: string): Block => ({ id: partId, type: 'partAction', partId, action: 'clear', settings: {} });
+  const { code } = generatePic(chart([print('lcd')]), parts, { pins, chip: 'pic16f877a' });
+  expect(code).toContain('const unsigned char screen = LCD_PINS;  // screen is wired to pins, not I2C\n');
+  expect(code).toContain('  lcd_init_pins(PIN_RD0, PIN_RD1, PIN_RD4, PIN_RD5, PIN_RD6, PIN_RD7);  // RS, E, D4 to D7\n');
+  expect(loopBody(code)).toEqual(['lcd_clear(screen);']);
+  const problems = picProblems(chart([print('lcd'), print('other')]), parts, pins, 'pic16f877a');
+  expect(Object.fromEntries(problems)).toEqual({ other: 'On the PIC, one LCD can be wired to pins, and screen is. Put other on I2C.' });
 });

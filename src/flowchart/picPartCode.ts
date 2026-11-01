@@ -1,4 +1,5 @@
 import { toFiveVolts } from '../parts/basic';
+import { wiredToPins } from '../parts/lcd';
 import type { PartConfig, PartKind } from '../parts/types';
 import type { VariableType } from './model';
 import type { CodePart } from './partCode';
@@ -100,8 +101,16 @@ export const PIC_PART_CODE: Record<PartKind, PicPartCode> = {
     readings: {},
   },
   lcd: {
-    globals: (part) => [`const unsigned char ${part.name} = ${part.variant ?? '0x27'};  // ${part.name}'s I2C address`],
-    setup: (part) => [`lcd_init(${part.name});`],
+    globals: (part) => [
+      wiredToPins(part)
+        ? `const unsigned char ${part.name} = LCD_PINS;  // ${part.name} is wired to pins, not I2C`
+        : `const unsigned char ${part.name} = ${part.variant ?? '0x27'};  // ${part.name}'s I2C address`,
+    ],
+    setup: (part) => {
+      if (!wiredToPins(part)) return [`lcd_init(${part.name});`];
+      const pins = ['rs', 'e', 'd4', 'd5', 'd6', 'd7'].map((id) => pinNumber(part.pins[id]));
+      return [`lcd_init_pins(${pins.join(', ')});  // RS, E, D4 to D7`];
+    },
     actions: {
       // C has no print that takes any type, so the value's type picks the function.
       print: (part, v, { types }) => [

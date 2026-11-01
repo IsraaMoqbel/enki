@@ -1,4 +1,5 @@
 import { toFiveVolts } from '../parts/basic';
+import { wiredToPins } from '../parts/lcd';
 import type { PinInfo } from '../sim/board';
 import type { PartConfig, PartKind } from '../parts/types';
 import type { VariableType } from './model';
@@ -48,7 +49,8 @@ export interface PartReading {
 export interface PartCode {
   actions: PartAction[];
   readings: PartReading[];
-  includes?: string[];
+  /** Headers the part's code needs, such as <Servo.h>. */
+  includes?(part: CodePart): string[];
   /** Global declarations, such as a Servo object. */
   globals?(part: CodePart): string[];
   /** Lines for setup(), before the flowchart's own Setup blocks. */
@@ -167,7 +169,7 @@ export const PART_CODE: Record<PartKind, PartCode> = {
     readings: [],
   },
   servo: {
-    includes: ['<Servo.h>'],
+    includes: () => ['<Servo.h>'],
     globals: (part) => [`Servo ${part.name};`],
     setup: (part) => [`${part.name}.attach(${part.pins.signal});`],
     actions: [
@@ -211,9 +213,14 @@ export const PART_CODE: Record<PartKind, PartCode> = {
     readings: [],
   },
   lcd: {
-    includes: ['<LiquidCrystal_I2C.h>'],
-    globals: (part) => [`LiquidCrystal_I2C ${part.name}(${part.variant ?? '0x27'}, 16, 2);`],
-    setup: (part) => [`${part.name}.init();`, `${part.name}.backlight();`],
+    includes: (part) => [wiredToPins(part) ? '<LiquidCrystal.h>' : '<LiquidCrystal_I2C.h>'],
+    globals: (part) => {
+      if (!wiredToPins(part)) return [`LiquidCrystal_I2C ${part.name}(${part.variant ?? '0x27'}, 16, 2);`];
+      const { rs, e, d4, d5, d6, d7 } = part.pins;
+      return [`LiquidCrystal ${part.name}(${rs}, ${e}, ${d4}, ${d5}, ${d6}, ${d7});  // RS, E, D4 to D7`];
+    },
+    setup: (part) =>
+      wiredToPins(part) ? [`${part.name}.begin(16, 2);`] : [`${part.name}.init();`, `${part.name}.backlight();`],
     actions: [
       {
         id: 'print',

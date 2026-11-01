@@ -207,6 +207,7 @@ test('on the PIC16F84A, parts and functions that need what it hasn’t got have 
     { id: 'arm', kind: 'servo', name: 'arm', pins: { signal: 'RB3' } },
     { id: 'eye', kind: 'ultrasonic', name: 'eye', pins: { trig: 'RB4', echo: 'RB5' } },
     { id: 'screen', kind: 'lcd', name: 'screen', pins: {} },
+    { id: 'wired', kind: 'lcd', name: 'wired', pins: { rs: 'RA0', e: 'RA1', d4: 'RA2', d5: 'RA3', d6: 'RB6', d7: 'RB7' }, variant: 'pins' },
     { id: 'led', kind: 'led', name: 'lamp', pins: { pin: 'RB0' } },
   ];
   const loop: Block[] = [
@@ -214,6 +215,7 @@ test('on the PIC16F84A, parts and functions that need what it hasn’t got have 
     { id: 'far', type: 'if', condition: 'eye.distance > 10', then: [], else: [] },
     { id: 'time', type: 'delay', milliseconds: 'millis() % 100' },
     { id: 'show', type: 'partAction', partId: 'screen', action: 'clear', settings: {} },
+    { id: 'print', type: 'partAction', partId: 'wired', action: 'clear', settings: {} },
     { id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} },
   ];
   const { blocks } = validateChart({ variables: [], setup: [], loop }, BOARDS.pic16f84a, parts);
@@ -221,7 +223,9 @@ test('on the PIC16F84A, parts and functions that need what it hasn’t got have 
     turn: 'The PIC16F84A has no Timer1, which servos need',
     far: 'The PIC16F84A has no Timer1, which distance readings need',
     time: 'The PIC16F84A has no Timer1, which millis() needs',
-    show: 'The PIC16F84A has no I2C, which the LCD needs',
+    // Wired either way: the library's LCD code needs more RAM than the chip has.
+    show: 'The PIC16F84A has too little RAM for an LCD',
+    print: 'The PIC16F84A has too little RAM for an LCD',
   });
 });
 

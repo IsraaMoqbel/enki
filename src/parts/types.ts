@@ -35,6 +35,8 @@ export interface PartPin {
   label: string;
   /** Whether the part's pin can connect to `pin`, for the part's `variant` (left out: the first). */
   fits(pin: PinInfo, variant?: string): boolean;
+  /** The variants that have this pin, such as an LCD wired to pins rather than I2C; left out, every variant has it. */
+  variants?: string[];
 }
 
 export interface PartType {
@@ -44,7 +46,7 @@ export interface PartType {
   baseName: string;
   /** How the part is wired and used, in a line or two for the parts panel. */
   wiring: string;
-  /** The part's own pins, each connected to a board pin. Empty for I2C parts, which use the board's I2C pins. */
+  /** The part's own pins, each connected to a board pin (see partPins). An I2C part uses the board's I2C pins instead. */
   pins: PartPin[];
   /** A setting the user adjusts while the program runs, such as a knob position. */
   value?: { initial: number; min: number; max: number; unit?: string };

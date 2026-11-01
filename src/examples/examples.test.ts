@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { BOARD_IDS } from '../../shared/compileApi';
 import { validateChart } from '../flowchart/validate';
-import { PART_TYPES } from '../parts/partTypes';
+import { partPins } from '../parts/partTypes';
 import { BOARDS } from '../sim/boards';
 import { EXAMPLES, exampleOn, examplesFor } from './examples';
 
@@ -21,9 +21,9 @@ describe.each(onBoards)('%s on the %s', (_name, id, example) => {
 
   test('its parts are on pins that fit them, a pin each', () => {
     const used = parts.flatMap((part) =>
-      PART_TYPES[part.kind].pins.map((partPin) => {
+      partPins(part).map((partPin) => {
         const pin = board.pins.find((p) => p.name === part.pins[partPin.id]);
-        expect(pin && partPin.fits(pin), `${part.name}'s ${partPin.label} on ${part.pins[partPin.id]}`).toBe(true);
+        expect(pin && partPin.fits(pin, part.variant), `${part.name}'s ${partPin.label} on ${part.pins[partPin.id]}`).toBe(true);
         return part.pins[partPin.id];
       }),
     );

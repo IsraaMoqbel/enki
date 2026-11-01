@@ -12,7 +12,8 @@ import { FlowchartEditor } from './flowchart/FlowchartEditor';
 import { EMPTY_FLOWCHART, changePins, renameVariable, type Flowchart } from './flowchart/model';
 import { mergeProblems, placeCompileErrors, problemCount, validateChart, type ChartProblems } from './flowchart/validate';
 import { PartCard } from './parts/PartCard';
-import { PART_TYPES, fitPartToBoard, newPart } from './parts/partTypes';
+import { PIN_WIRING, usesI2c } from './parts/lcd';
+import { PART_TYPES, fitPartToBoard, fitsOnBoard, newPart } from './parts/partTypes';
 import type { PartConfig, PartKind } from './parts/types';
 import type { PinName } from './sim/board';
 import { SerialMonitor } from './SerialMonitor';
@@ -300,9 +301,13 @@ export function App() {
     openProject({ board: boardId, view: 'flowchart', flowchart: EMPTY_FLOWCHART, parts: [], code: {} }, 'project');
   }
 
+  /** The variant a new part of `kind` starts as, if not its first: on a chip without I2C, an LCD is wired to pins. */
+  const newVariant = (kind: PartKind) => (kind === 'lcd' && !board.i2c ? PIN_WIRING : undefined);
+
   function addPart(kind: PartKind) {
     const names = new Set(parts.map((part) => part.name));
-    setParts([...parts, newPart(kind, board.pins, new Set([...serialPins(board), ...pinUsers.keys()]), names)]);
+    const used = new Set([...serialPins(board), ...pinUsers.keys()]);
+    setParts([...parts, newPart(kind, board.pins, used, names, newVariant(kind))]);
   }
 
   /** Saves a part's changed settings. A pin that doesn't fit its new variant (a button wired differently) moves to a free one. */
@@ -475,19 +480,18 @@ export function App() {
           <div className="add-part">
             <span>Add</span>
             {Object.values(PART_TYPES).map((type) => {
-              const noI2c = type.kind === 'lcd' && !board.i2c;
-              const noPin = type.pins.some((partPin) => !board.pins.some((pin) => partPin.fits(pin)));
+              const fits = fitsOnBoard(type.kind, board.pins, newVariant(type.kind));
               return (
                 <button
                   key={type.kind}
                   onClick={() => addPart(type.kind)}
-                  disabled={noI2c || noPin}
+                  disabled={!fits}
                   title={
-                    noI2c
-                      ? `${board.name} has no I2C, which the LCD needs`
-                      : noPin
-                        ? `${board.name} has no pin that fits a ${type.name.toLowerCase()}`
-                        : undefined
+                    fits
+                      ? undefined
+                      : type.kind === 'lcd'
+                        ? `${board.name} has no I2C, and too few pins to wire an LCD to`
+                        : `${board.name} doesn’t have the pins a ${type.name.toLowerCase()} needs`
                   }
                 >
                   + {type.name}
@@ -520,7 +524,7 @@ const STATUS_TEXT: Record<Exclude<Status, 'running'>, string> = {
 function countPinUsers(parts: readonly PartConfig[], board: BoardModel): Map<PinName, number> {
   const users = new Map<PinName, number>();
   for (const part of parts) {
-    const pins = part.kind === 'lcd' ? (board.i2c ? [board.i2c.sda, board.i2c.scl] : []) : Object.values(part.pins);
+    const pins = usesI2c(part) ? (board.i2c ? [board.i2c.sda, board.i2c.scl] : []) : Object.values(part.pins);
     for (const pin of new Set(pins)) users.set(pin, (users.get(pin) ?? 0) + 1);
   }
   return users;

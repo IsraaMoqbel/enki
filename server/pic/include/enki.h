@@ -103,9 +103,15 @@ long read_distance_cm(unsigned char trig, unsigned char echo);
  * point. */
 void show_digit(const unsigned char *pins, int digit, bool common_anode);
 
-/* A 16×2 LCD on an I2C backpack (PCF8574) at `address`, through the MSSP module on RC3 (SCL) and RC4 (SDA), or on the
- * PIC18F4550, RB1 (SCL) and RB0 (SDA). */
+/*
+ * A 16×2 LCD, either on an I2C backpack (PCF8574) at `address`, through the MSSP module on RC3 (SCL) and RC4 (SDA), or
+ * on the PIC18F4550, RB1 (SCL) and RB0 (SDA); or wired to 6 pins, in 4-bit mode, with LCD_PINS as its address. One LCD
+ * can be wired to pins. Its pins must be digital: on a chip with an A/D, set ADCON1 first.
+ */
+#define LCD_PINS 0
 void lcd_init(unsigned char address);
+void lcd_init_pins(unsigned char rs, unsigned char e, unsigned char d4, unsigned char d5, unsigned char d6,
+                   unsigned char d7);
 void lcd_clear(unsigned char address);
 void lcd_set_cursor(unsigned char address, unsigned char column, unsigned char row);
 void lcd_print_text(unsigned char address, const char *text);

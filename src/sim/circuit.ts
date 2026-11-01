@@ -1,4 +1,4 @@
-import { PART_TYPES, wiringKey } from '../parts/partTypes';
+import { PART_TYPES, partPins, wiringKey } from '../parts/partTypes';
 import type { ConnectedPart, PartConfig, PartOutput } from '../parts/types';
 import type { Board } from './board';
 
@@ -51,7 +51,7 @@ export class Circuit {
   }
 
   private fits(part: PartConfig): boolean {
-    return PART_TYPES[part.kind].pins.every((partPin) => {
+    return partPins(part).every((partPin) => {
       const pin = this.board.pins.find((p) => p.name === part.pins[partPin.id]);
       return pin !== undefined && partPin.fits(pin, part.variant);
     });
