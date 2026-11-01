@@ -4,10 +4,13 @@ const EXTENDED_SEGMENT_ADDRESS = 0x02;
 const EXTENDED_LINEAR_ADDRESS = 0x04;
 
 /**
- * Copies the data records of an Intel HEX file into `target` (a byte image of flash).
- * Start-address records (03, 05) are ignored: they don't affect what is in flash.
+ * Copies the data records of an Intel HEX file into `target` (a byte image of flash), or hands each one to `target`
+ * with its address. Start-address records (03, 05) are ignored: they don't affect what is in flash.
  */
-export function loadIntelHex(source: string, target: Uint8Array): void {
+export function loadIntelHex(
+  source: string,
+  target: Uint8Array | ((address: number, data: Uint8Array) => void),
+): void {
   let base = 0;
   for (const [index, raw] of source.split(/\r?\n/).entries()) {
     const line = raw.trim();
@@ -28,9 +31,12 @@ export function loadIntelHex(source: string, target: Uint8Array): void {
 
     const data = bytes.subarray(4, 4 + count);
     switch (type) {
-      case DATA:
-        target.set(data, base + ((addressHigh << 8) | addressLow));
+      case DATA: {
+        const address = base + ((addressHigh << 8) | addressLow);
+        if (typeof target === 'function') target(address, data);
+        else target.set(data, address);
         break;
+      }
       case END_OF_FILE:
         return;
       case EXTENDED_SEGMENT_ADDRESS:

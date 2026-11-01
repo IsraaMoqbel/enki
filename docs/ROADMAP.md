@@ -2,13 +2,13 @@
 
 Enki is a browser-based simulator for Arduino boards and microcontrollers: build a program as a flowchart, then run it on a simulated chip with simulated parts (LEDs, sensors, displays).
 
-Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
+Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. The buffer weeks went to the PIC18F4550 (Phase 5).
 
 ## Decisions
 
 1. **Programs are stored as a tree and drawn as a flowchart.** Free-form arrow graphs can't be turned into clean code; a tree turns into C++ and C easily.
 2. **Real firmware runs on simulated chips.** User programs are compiled on a server (arduino-cli for AVR, SDCC for PIC) and the resulting HEX runs in the browser.
-3. **AVR simulation uses avr8js. PIC simulation is written here in TypeScript.** gpsim is GPL, so it is not used. The PIC simulator is checked against the free simulator in Microchip's MPLAB X by running the same programs in both (`npm run pic-comparison`). Where MPLAB X and the datasheet disagree, Enki follows the datasheet: MPLAB X drops a ninth return address instead of overwriting the first, reads PORTA as 0 once ADCON1 has made any of its pins analog, and doesn't capture when the program writes the CCP pin as an output. MPLAB X doesn't simulate the timing of the serial port or the I2C controller, so those follow the datasheet alone.
+3. **AVR simulation uses avr8js. PIC simulation is written here in TypeScript.** gpsim is GPL, so it is not used. The PIC simulator is checked against the free simulator in Microchip's MPLAB X by running the same programs in both (`npm run pic-comparison`). Where MPLAB X and the datasheet disagree, Enki follows the datasheet: MPLAB X drops a ninth return address instead of overwriting the first, reads PORTA as 0 once ADCON1 has made any of its pins analog, and doesn't capture when the program writes the CCP pin as an output. MPLAB X doesn't simulate the timing of the serial port or the I2C controller, so those follow the datasheet alone. On the PIC18F4550, MPLAB X works out DC (and OV after a borrow) for ADDWFC, SUBWFB and SUBFWB from a sum without the carry, keeps 30 return addresses instead of 31, counts 1 cycle for a write to PCL instead of 2, doesn't load PCLATH when ADDWF PCL reads PCL, lets the program clear RCON's TO and PD, and reads the device ID and memory past program memory as 0xFF; each comparison program that shows it says why (`mplabDiffers`).
 4. **One flowchart, two code generators:** Arduino C++ for AVR, C for SDCC on PIC, with a thin layer so the blocks look the same on both.
 5. **No wire drawing in v1.** Parts get their pins from a dropdown.
 6. **Each part is written once** against a shared pin interface, so it works on every chip.
@@ -26,6 +26,8 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 18. **Projects are files and links, without accounts.** Save writes a `.enki` file (JSON: the board, flowchart, parts and Code tab programs) and Open reads one; Share puts the same JSON, compressed, after `#project=` in a link, which browsers don't send to any server. Reading a file or link checks every field and keeps only those Enki knows, since either can come from anyone. A change to the format that older Enki can't read increases `VERSION` in `src/project.ts`.
 19. **Compiler errors in code made from a flowchart show on the block or variable they're in.** The generator records what wrote each line (`GeneratedCode.lineOwners`); errors with no line in the program, such as running out of memory, show as the compiler's output.
 20. **Each board offers the examples that run on it, at least three** (`examplesFor` in `src/examples/examples.ts`). Flowchart examples run on both families, their Code tab made from the flowchart for the board; code examples are Arduino sketches or C programs for the PICs, and a project's two versions share an id, so an example that hasn't been changed opens again in its other version when the board changes. The PIC programs write straight to the chip's registers, as a PIC course would; code made from flowcharts uses Enki's library instead.
+
+21. **The PIC18 has a CPU of its own** (`src/sim/pic18/pic18Cpu.ts`), as its instructions, memory map and interrupts share little with the PIC16's, and its peripherals reuse the PIC16's through the same hooks (`PicPeripheral`, `readHooks`, `writeHooks`). It runs the standard instruction set; a program that turns on the extended set (XINST) is refused, as SDCC doesn't use it. Its programs are checked against MPLAB X like the PIC16's, with their own comparison programs (`src/sim/pic18/comparison`, `npm run pic-comparison -- pic18`).
 
 ## Phase 1: AVR boards (weeks 1–4)
 
@@ -65,11 +67,19 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time.
 | 17 | Example projects for each chip | 3 examples per family ✅ |
 | 18 | Testing with 3 students or teachers | A newcomer builds blink without help |
 
-Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
+## Phase 5: PIC18F4550 (weeks 19–22)
+
+These were the buffer weeks; the PIC18 takes them.
+
+| Week | Build | Done when |
+|---|---|---|
+| 19 | PIC18 CPU: the standard instruction set, access bank and BSR, FSRs, return stack, table reads, multiplier, interrupt priorities | Over 100 programs end as they do in MPLAB X ✅ |
+| 20 | Compile server: SDCC's PIC18 port with Enki's own register header, linker script and start-up code; Enki's library on the PIC18 | A C program for the PIC18F4550 compiles, links and runs on the CPU |
+| 21 | Peripherals (ports with LAT, Timer0–3, EUSART, A/D, CCP, MSSP) and the 40-pin board | The Phase 1 parts work on the PIC18F4550 |
+| 22 | Flowcharts, debugger and examples on the PIC18 | Same flowchart runs on the Uno, the PIC16F877A and the PIC18F4550 |
 
 ## Later
 
-- PIC18F4550 (about +4 weeks)
 - Arduino Leonardo (ATmega32u4, USB)
 - Wire drawing
 - MicroPython on the Raspberry Pi Pico (rp2040js)
@@ -89,6 +99,7 @@ Weeks 19–22: buffer. Weeks 11–12 are the likeliest to run over.
 - Projects aren't kept in the browser: reloading the page loses what isn't saved to a file or a link. A link holds the whole project, so a big one makes a long link that some apps cut short.
 - The serial monitor has no baud rate setting (the simulator passes bytes whatever the rate) and no line ending choice: what you type goes with a newline. Flowcharts can print but not read what's sent. The ATtiny85's Serial, which ATTinyCore does in software on PB0 and PB1, doesn't reach it.
 - PIC: `delay_us` can't wait less than its call takes (about 30 µs at 4 MHz), and `millis()` starts again from 0 after about 71 minutes. `map`, `min`, `max`, `abs` and `constrain` are macros, as in Arduino, so an argument can be worked out twice. A flowchart with many parts can run out of the chip's RAM; the compile server says so. Decimals cost the most: SDCC's float routines each take RAM of their own (dividing alone 61 bytes), so a flowchart that divides and prints decimals uses over 300 of the PIC16F877A's 368 bytes. Printed decimals round an exact half up (0.125 shows as 0.13, where Arduino's float arithmetic prints 0.12). On the PIC16F84A that comes soon: whole numbers are 4 bytes, `%` and `/` on them take about 24 bytes of SDCC's library RAM, and decimals don't fit its program memory. Tones and the seven-segment display don't fit it either: Enki's `tone` and `show_digit`, with the pin functions they share, need more program memory and RAM than it has, so the doorbell and dice examples aren't offered on it. SDCC's start-up code alone takes 12 bytes of RAM and about 300 words of program memory, which code of Enki's own could save. Up to 4 servos; brightness on RC1 can't go with a servo (both need CCP2), and a pin that the A/D's setting makes analog along with a knob can't be used digitally (the flowchart says so on the block).
+- PIC18: only the CPU is simulated so far (week 19); its peripherals come in week 21. TBLWT moves TBLPTR but doesn't write program memory, and the data EEPROM isn't simulated. The extended instruction set isn't simulated.
 - PIC: the program starts at once, without the power-up and oscillator start-up timers' delays, and the watchdog uses the typical 18 ms period (real chips range from 7 to 33 ms). The comparators, the parallel slave port and low-voltage programming's hold on RB3 aren't simulated, and RC0 and RC1 stay port pins while the Timer1 oscillator runs. The serial port's TX pin idles high without showing each bit, and its synchronous mode, SPI and I2C device (slave) mode aren't simulated.
 
 ## Open risks

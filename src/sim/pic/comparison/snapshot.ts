@@ -1,7 +1,8 @@
 import { PIC16F877A } from '../chips';
 import { PicBoard } from '../picBoard';
+import { writePicHex } from '../picHex';
 import { assemble } from '../testAssembler';
-import type { ComparisonProgram } from './programs';
+import { COMPARISON_PROGRAMS, type ComparisonProgram } from './programs';
 
 /**
  * The configuration word the programs run with (Register 14-1 of the datasheet): HS oscillator, and the watchdog
@@ -75,7 +76,7 @@ export interface PicSnapshot {
   memory: string;
 }
 
-/** What `npm run pic-comparison` records from MPLAB X, in firmware/pic-comparison/mplab.json. */
+/** What `npm run pic-comparison` records from MPLAB X, in a family's `recording`. */
 export interface MplabRecording {
   /** Which MPLAB X ran the programs. */
   mplab: string;
@@ -125,3 +126,34 @@ export function fingerprint(words: Uint16Array): string {
   }
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
+
+/** A chip family's comparison programs, as `npm run pic-comparison` (scripts/pic-comparison.ts) runs them. */
+export interface ComparisonFamily<Program extends { name: string; mplabDiffers?: string }> {
+  /** The device MDB simulates. */
+  device: string;
+  /** The file MPLAB X's results are recorded in, from the repository's root. */
+  recording: string;
+  /** Bytes of data memory, from address 0, that MDB prints for each program. */
+  dataBytes: number;
+  programs: Program[];
+  /** The program as a HEX file, the address of its `done` label, and its fingerprint. */
+  build(program: Program): { hex: string; done: number; fingerprint: string };
+  runOnEnki(program: Program): PicSnapshot;
+  /** The compared part of data memory, from every byte MDB printed, as two hex digits each. */
+  compared(memory: string[]): string;
+  differences(mplab: PicSnapshot, enki: PicSnapshot): string[];
+}
+
+export const PIC16_COMPARISON: ComparisonFamily<ComparisonProgram> = {
+  device: 'PIC16F877A',
+  recording: 'firmware/pic-comparison/mplab.json',
+  dataBytes: 0x200,
+  programs: COMPARISON_PROGRAMS,
+  build(program) {
+    const { words, done } = assembleProgram(program);
+    return { hex: writePicHex(words, CONFIG_WORD), done, fingerprint: fingerprint(words) };
+  },
+  runOnEnki,
+  compared: (memory) => COMPARED_ADDRESSES.map((address) => memory[address]).join(''),
+  differences,
+};
