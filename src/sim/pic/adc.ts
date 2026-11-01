@@ -1,5 +1,5 @@
 import type { AdcInputs } from './chips';
-import type { PicCpu, PicPeripheral } from './picCpu';
+import type { PicCore, PicPeripheral } from './picCpu';
 import type { PicPorts } from './picPorts';
 
 // Section 11.0 (the A/D converter) of the PIC16F87XA datasheet (DS39582B).
@@ -31,7 +31,7 @@ const SUPPLY_VOLTS = 5;
  * ADRESH:ADRESL, GO is clear and ADIF is set. On its RC clock it goes on during SLEEP and can wake the chip.
  */
 export class Adc implements PicPeripheral {
-  private readonly cpu: PicCpu;
+  private readonly cpu: PicCore;
   private readonly clockHz: number;
   private readonly ports: PicPorts;
   private readonly inputs: AdcInputs;
@@ -39,7 +39,7 @@ export class Adc implements PicPeripheral {
   private remaining = 0;
   private result = 0;
 
-  constructor(cpu: PicCpu, clockHz: number, ports: PicPorts, inputs: AdcInputs) {
+  constructor(cpu: PicCore, clockHz: number, ports: PicPorts, inputs: AdcInputs) {
     this.cpu = cpu;
     this.clockHz = clockHz;
     this.ports = ports;
@@ -59,7 +59,7 @@ export class Adc implements PicPeripheral {
     if (this.remaining <= 0) return;
     const rcClock = this.divider() === 0;
     // On another clock, SLEEP stops the conversion.
-    if (this.cpu.sleeping && !rcClock) {
+    if (this.cpu.clockStopped && !rcClock) {
       this.remaining = 0;
       this.cpu.data[ADCON0] &= ~GO;
       return;

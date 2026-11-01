@@ -1,11 +1,19 @@
-import type { PicCpu, PicPeripheral } from './picCpu';
+import type { PicCore, PicPeripheral } from './picCpu';
 
-// Section 7.0 (Timer2) of the PIC16F87XA datasheet (DS39582B).
+// Section 7.0 (Timer2) of the PIC16F87XA datasheet (DS39582B). The PIC18F4550's Timer2 is the same at other addresses
+// (section 13.0 of DS39632E).
 
-const TMR2 = 0x11;
-const T2CON = 0x12;
-const PR2 = 0x92;
-const PIR1 = 0x0c;
+/** Where Timer2's registers are. TMR2IF is bit 1 of `pir1`. */
+export interface Timer2Registers {
+  tmr2: number;
+  t2con: number;
+  pr2: number;
+  pir1: number;
+}
+
+export const PIC16_TIMER2: Timer2Registers = { tmr2: 0x11, t2con: 0x12, pr2: 0x92, pir1: 0x0c };
+export const PIC18_TIMER2: Timer2Registers = { tmr2: 0xfcc, t2con: 0xfca, pr2: 0xfcb, pir1: 0xf9e };
+
 const TMR2IF = 0x02;
 // T2CON bits (Register 7-1).
 const TOUTPS = 0x78; // postscaler 1:1 to 1:16
@@ -18,20 +26,23 @@ const PRESCALES = [1, 4, 16, 16];
  * it clocks the postscaler, which sets TMR2IF, and starts a PWM period for the CCP modules.
  */
 export class Timer2 implements PicPeripheral {
-  private readonly cpu: PicCpu;
+  private readonly cpu: PicCore;
+  private readonly registers: Timer2Registers;
   private prescaler = 0;
   private postscaler = 0;
   /** Set by a write to TMR2 or T2CON: the cycle that writes doesn't count, as in MPLAB X. */
   private written = false;
   private readonly periodListeners: (() => void)[] = [];
 
-  constructor(cpu: PicCpu) {
+  constructor(cpu: PicCore, registers = PIC16_TIMER2) {
     this.cpu = cpu;
+    this.registers = registers;
+    const { tmr2, t2con } = registers;
     // Writing TMR2 or T2CON clears the prescaler and postscaler (section 7.1).
-    cpu.writeHooks[TMR2] = () => this.clearScalers();
-    cpu.writeHooks[T2CON] = (value) => {
+    cpu.writeHooks[tmr2] = () => this.clearScalers();
+    cpu.writeHooks[t2con] = (value) => {
       this.clearScalers();
-      cpu.data[T2CON] = value & 0x7f;
+      cpu.data[t2con] = value & 0x7f;
       return true;
     };
     this.reset();
@@ -39,22 +50,23 @@ export class Timer2 implements PicPeripheral {
 
   tick(cycles: number): void {
     const { data } = this.cpu;
-    const t2con = data[T2CON];
+    const { tmr2, pr2, pir1 } = this.registers;
+    const t2con = data[this.registers.t2con];
     const skip = this.written ? 1 : 0;
     this.written = false;
-    if (!(t2con & TMR2ON) || this.cpu.sleeping) return;
+    if (!(t2con & TMR2ON) || this.cpu.clockStopped) return;
     for (let cycle = skip; cycle < cycles; cycle++) {
       if (++this.prescaler < PRESCALES[t2con & T2CKPS]) continue;
       this.prescaler = 0;
-      if (data[TMR2] !== data[PR2]) {
-        data[TMR2] = (data[TMR2] + 1) & 0xff;
+      if (data[tmr2] !== data[pr2]) {
+        data[tmr2] = (data[tmr2] + 1) & 0xff;
         continue;
       }
-      data[TMR2] = 0;
+      data[tmr2] = 0;
       for (const listener of this.periodListeners) listener();
       if (++this.postscaler <= (t2con & TOUTPS) >> 3) continue;
       this.postscaler = 0;
-      data[PIR1] |= TMR2IF;
+      data[pir1] |= TMR2IF;
     }
   }
 
@@ -65,15 +77,15 @@ export class Timer2 implements PicPeripheral {
 
   /** Oscillator cycles per count of TMR2: 4 times the prescaler. */
   get clocksPerCount(): number {
-    return 4 * PRESCALES[this.cpu.data[T2CON] & T2CKPS];
+    return 4 * PRESCALES[this.cpu.data[this.registers.t2con] & T2CKPS];
   }
 
   /** Table 14-6: TMR2 and T2CON clear and PR2 goes to FFh on every reset. */
   reset(): void {
     const { data } = this.cpu;
-    data[TMR2] = 0;
-    data[T2CON] = 0;
-    data[PR2] = 0xff;
+    data[this.registers.tmr2] = 0;
+    data[this.registers.t2con] = 0;
+    data[this.registers.pr2] = 0xff;
     this.clearScalers();
   }
 

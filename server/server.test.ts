@@ -34,7 +34,7 @@ import type { LcdScreen } from '../src/parts/hd44780.ts';
 import { fitPartToBoard } from '../src/parts/partTypes.ts';
 import type { PartConfig } from '../src/parts/types.ts';
 import type { Board } from '../src/sim/board.ts';
-import { BOARDS, samePin, serialPins } from '../src/sim/boards.ts';
+import { BOARDS, PIC18F4550_BOARD, samePin, serialPins } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
@@ -357,8 +357,151 @@ describe.skipIf(!serverUp)('compile server', () => {
     });
   });
 
-  describe('on the pic18f4550, run on its CPU until its board comes in week 21', () => {
+  describe('on the pic18f4550', () => {
     const CONFIG = '#pragma config FOSC = XT_XT, WDT = OFF, LVP = OFF, PBADEN = OFF, XINST = OFF\n';
+
+    /** A program running on the PIC18F4550 board with its parts, which join BOARDS in week 22. */
+    const circuit = async (source: string, parts: PartConfig[]) =>
+      new Circuit(PIC18F4550_BOARD.create(await compile('pic18f4550', CONFIG + source)), parts);
+
+    test('the Phase 1 parts: an LED blinks every 500 ms, and a button lights a lamp', async () => {
+      const running = await circuit(
+        `#include <enki.h>
+void main(void) {
+  enki_start();
+  nRBPU = 0;  // PORTB's pull-ups, for the button
+  TRISD0 = 0;
+  TRISD1 = 0;
+  while (1) {
+    LATD0 = (millis() / 500) % 2;
+    LATD1 = !RB0;  // the button reads 0 while pressed
+  }
+}
+`,
+        [
+          { id: 'blink', kind: 'led', name: 'blink', pins: { pin: 'RD0' } },
+          { id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: 'RD1' } },
+          { id: 'button', kind: 'button', name: 'button', pins: { pin: 'RB0' } },
+        ],
+      );
+      // The first change is RD0 going low as it becomes an output.
+      const toggles = pinToggleTimes(running.board, 'RD0', 2.1);
+      expect(toggles.length).toBeGreaterThanOrEqual(4);
+      for (let i = 2; i < toggles.length; i++) expect(toggles[i] - toggles[i - 1]).toBeCloseTo(0.5, 2);
+      expect(settle(running).get('lamp')).toBe(0);
+      running.setInput('button', 1);
+      expect(settle(running).get('lamp')).toBe(1);
+    });
+
+    test('the Phase 1 parts: the knob dims the LED, and the button plays 440 Hz on the buzzer', async () => {
+      const running = await circuit(
+        `#include <enki.h>
+void main(void) {
+  enki_start();
+  nRBPU = 0;
+  ADCON1 = 0x0E;  // AN0 analog, the other pins digital
+  while (1) {
+    analog_write(PIN_RC2, analog_read(0) >> 2);
+    if (RB0) no_tone(PIN_RD2);
+    else tone(PIN_RD2, 440);
+  }
+}
+`,
+        [
+          { id: 'led', kind: 'led', name: 'led', pins: { pin: 'RC2' } },
+          { id: 'knob', kind: 'potentiometer', name: 'knob', pins: { pin: 'RA0' }, value: 512 },
+          { id: 'button', kind: 'button', name: 'button', pins: { pin: 'RB0' } },
+          { id: 'buzzer', kind: 'buzzer', name: 'buzzer', pins: { pin: 'RD2' } },
+        ],
+      );
+      for (const [knob, brightness] of [[0, 0], [512, 0.5], [1023, 1]]) {
+        running.setInput('knob', knob);
+        expect(settle(running).get('led'), `LED brightness with the knob at ${knob}`).toBeCloseTo(brightness, 1);
+      }
+      expect(settle(running).get('buzzer')).toBe(0);
+      running.setInput('button', 1);
+      expect(settle(running).get('buzzer')).toBeCloseTo(440, 0);
+      running.setInput('button', 0);
+      expect(settle(running).get('buzzer')).toBe(0);
+    });
+
+    test('the Phase 1 parts: the distance shows on the LCD, and the servo turns to it', async () => {
+      const running = await circuit(
+        `#include <enki.h>
+void main(void) {
+  long cm;
+  enki_start();
+  lcd_init(0x27);
+  servo_attach(PIN_RB5);
+  lcd_print_text(0x27, "Distance:");
+  while (1) {
+    cm = read_distance_cm(PIN_RD4, PIN_RD5);
+    lcd_set_cursor(0x27, 0, 1);
+    lcd_print_number(0x27, cm);
+    lcd_print_text(0x27, " cm   ");
+    servo_write(PIN_RB5, cm > 180 ? 180 : (int)cm);
+    delay(100);
+  }
+}
+`,
+        [
+          { id: 'sensor', kind: 'ultrasonic', name: 'sensor', pins: { trig: 'RD4', echo: 'RD5' }, value: 120 },
+          { id: 'servo', kind: 'servo', name: 'pointer', pins: { signal: 'RB5' } },
+          { id: 'lcd', kind: 'lcd', name: 'lcd', pins: {}, variant: '0x27' },
+        ],
+      );
+      running.board.run(0.2);
+      for (const cm of [120, 30]) {
+        running.setInput('sensor', cm);
+        running.board.run(0.5);
+        const [top, bottom] = lcdText(running, 'lcd');
+        expect(top.trim()).toBe('Distance:');
+        const shown = Number(/^(\d+) cm/.exec(bottom)?.[1]);
+        expect(Math.abs(shown - cm), `LCD shows "${bottom}" for ${cm} cm`).toBeLessThanOrEqual(2);
+        const angle = running.readOutputs().get('servo') as number;
+        expect(Math.abs(angle - shown), `servo at ${angle}° for ${shown} cm`).toBeLessThanOrEqual(2);
+      }
+    });
+
+    test('the Phase 1 parts: the seven-segment display counts 0, 1, 2', async () => {
+      const running = await circuit(
+        `#include <enki.h>
+const unsigned char DIGIT_PINS[8] = {PIN_RD0, PIN_RD1, PIN_RD2, PIN_RD3, PIN_RD4, PIN_RD5, PIN_RD6, PIN_RD7};
+void main(void) {
+  int digit = 0;
+  enki_start();
+  while (1) {
+    show_digit(DIGIT_PINS, digit, false);
+    delay(1000);
+    digit = (digit + 1) % 10;
+  }
+}
+`,
+        [
+          {
+            id: 'display',
+            kind: 'sevenSegment',
+            name: 'display',
+            pins: { a: 'RD0', b: 'RD1', c: 'RD2', d: 'RD3', e: 'RD4', f: 'RD5', g: 'RD6', dp: 'RD7' },
+            variant: 'cathode',
+          },
+        ],
+      );
+      for (const digit of [0, 1, 2]) {
+        running.board.run(digit + 0.4 - running.board.timeSeconds);
+        expect(digitShown(settle(running, 0.4).get('display') as number[])).toBe(digit);
+      }
+    });
+
+    test('the serial monitor shows what the program sends, and sends it text', async () => {
+      const board = PIC18F4550_BOARD.create(await compile('pic18f4550', CONFIG + PIC_ECHO));
+      const text = serialText(board);
+      board.run(0.1);
+      expect(text()).toBe('Ready\r\n');
+      board.sendSerial('Hello, PIC!\n');
+      board.run(0.1);
+      expect(text()).toBe('Ready\r\nHELLO, PIC!\n');
+    });
 
     /** Runs a program until it settles in a loop on itself, such as `while (1);`. */
     function runToEnd(cpu: Pic18Cpu): Pic18Cpu {

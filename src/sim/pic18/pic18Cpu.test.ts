@@ -675,6 +675,17 @@ describe('hooks for peripherals', () => {
     expect([cpu.read(0x20), cpu.read(0xfc2), cpu.read(0x21), cpu.read(0xfc3)]).toEqual([0xab, 0x0f, 0xff, 0]);
   });
 
+  test('MOVWF, CLRF and SETF only write; instructions that change a register read it first', () => {
+    let reads = 0;
+    run(' movwf 0x20\n clrf 0x20\n setf 0x20\n incf 0x20, f\n bsf 0x20, 0\n movf 0x20, w', (cpu) => {
+      cpu.readHooks[0x20] = () => {
+        reads++;
+        return cpu.data[0x20];
+      };
+    });
+    expect(reads).toBe(3);
+  });
+
   test('hooks see the program’s accesses to unimplemented addresses, which still read 0 without one', () => {
     const written: number[] = [];
     const { cpu } = run(' movlw 7\n movwf 0xf85\n movf 0xf86, w', (cpu) => {

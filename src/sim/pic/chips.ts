@@ -26,11 +26,8 @@ export interface PicChip {
   analogInputs?: AdcInputs;
   timer1: boolean;
   timer2: boolean;
-  /**
-   * CCP modules: each one's CCPxCON address (CCPRxL and CCPRxH are just below it), pin, and interrupt flag register
-   * and bit, and whether its special event trigger also starts an A/D conversion.
-   */
-  ccp: { con: number; pin: PinName; flags: number; flag: number; startsAdc: boolean }[];
+  /** The CCP modules. */
+  ccp: CcpModule[];
   /** The USART, as TX and RX pins. */
   usart?: { tx: PinName; rx: PinName };
   /** The MSSP module, which is the I2C controller here. */
@@ -42,6 +39,31 @@ export interface PicChip {
   debugPort: number;
 }
 
+/** A capture/compare/PWM module. */
+export interface CcpModule {
+  /** The addresses of CCPxCON, CCPRxL and CCPRxH. */
+  con: number;
+  low: number;
+  high: number;
+  /** The bits of CCPxCON the program can write. */
+  writable: number;
+  pin: PinName;
+  /** The register and bit of its interrupt flag (CCPxIF). */
+  flags: number;
+  flag: number;
+  /** Whether its special event trigger also starts an A/D conversion. */
+  startsAdc: boolean;
+  /** Whether it has the compare mode that toggles the pin (a PIC18's mode 0010). */
+  toggles: boolean;
+  /**
+   * How compare mode times its matches. A PIC16 matches when the timer counts up to CCPRx, and its special event
+   * trigger acts in the next cycle. A PIC18 matches whenever the timer comes to equal CCPRx, also when the program sets
+   * the mode, and its special event trigger sets the flag at once and clears the timer at its next count. Both are as
+   * in MPLAB X; the datasheets don't say.
+   */
+  matchesWhenEqual: boolean;
+}
+
 export interface AdcInputs {
   /** The pin on each channel, from AN0. */
   channels: PinName[];
@@ -51,6 +73,9 @@ export interface AdcInputs {
   vrefPlus: number[];
   vrefMinus: number[];
 }
+
+/** What a PIC16's CCP modules have in common. */
+const PIC16_CCP = { writable: 0x3f, toggles: false, matchesWhenEqual: false };
 
 // PIC16F877A values come from its datasheet (DS39582B): Figure 2-3 (register file map), Table 2-1 (special function
 // registers), Section 4.0 (I/O ports), Register 11-2 (ADCON1) and Figure 14-10 (interrupt logic). Bit masks are
@@ -100,8 +125,10 @@ export const PIC16F877A: PicChip = {
   timer1: true,
   timer2: true,
   ccp: [
-    { con: 0x17, pin: 'RC2', flags: 0x0c, flag: 0x04, startsAdc: false }, // CCP1, CCP1IF in PIR1
-    { con: 0x1d, pin: 'RC1', flags: 0x0d, flag: 0x01, startsAdc: true }, // CCP2, CCP2IF in PIR2
+    // CCP1, CCP1IF in PIR1
+    { ...PIC16_CCP, con: 0x17, low: 0x15, high: 0x16, pin: 'RC2', flags: 0x0c, flag: 0x04, startsAdc: false },
+    // CCP2, CCP2IF in PIR2
+    { ...PIC16_CCP, con: 0x1d, low: 0x1b, high: 0x1c, pin: 'RC1', flags: 0x0d, flag: 0x01, startsAdc: true },
   ],
   usart: { tx: 'RC6', rx: 'RC7' },
   mssp: { sda: 'RC4', scl: 'RC3' },

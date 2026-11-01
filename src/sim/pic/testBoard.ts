@@ -1,3 +1,4 @@
+import type { Board } from '../board';
 import { PIC16F877A } from './chips';
 import { PicBoard } from './picBoard';
 import { assemble } from './testAssembler';
@@ -36,7 +37,7 @@ export function withInterrupts(main: string, routine: string): string {
 }
 
 /** Runs `board` for `seconds` and returns the chip times at which `pin` changed level. */
-export function changes(board: PicBoard, pin: string, seconds: number): number[] {
+export function changes(board: Board, pin: string, seconds: number): number[] {
   const times: number[] = [];
   const stop = board.watch(pin, () => times.push(board.timeSeconds));
   board.run(seconds);

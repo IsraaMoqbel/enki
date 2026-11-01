@@ -1,23 +1,75 @@
 import type { PinLevel, PinName } from '../board';
 import type { PicChip } from './chips';
-import { INTCON, OPTION_REG, type PicCpu, type PicPeripheral } from './picCpu';
+import { INTCON, OPTION_REG, type PicCore, type PicPeripheral } from './picCpu';
 
-// Section 4.0 (I/O ports) of the PIC16F87XA datasheet (DS39582B), and Figure 14-10 for PORTB's interrupts.
+// Section 4.0 (I/O ports) of the PIC16F87XA datasheet (DS39582B), and Figure 14-10 for PORTB's interrupts. A PIC18's
+// ports also have LAT registers, which the outputs come from (section 10.0 of DS39632E).
 
-const FIRST_PORT = 0x05;
-const TRIS_OFFSET = 0x80;
-const ADCON1 = 0x9f;
 const PORTB = 1;
 const LETTERS = 'ABCDE';
-
-// OPTION_REG bits (Register 2-2).
-const RBPU = 0x80; // 0 turns on PORTB's weak pull-ups
-const INTEDG = 0x40; // 1: RB0/INT interrupts on a rising edge, 0: on a falling edge
-// INTCON bits (Register 2-3).
-const RBIF = 0x01;
-const INTF = 0x02;
-/** PORTB pins that interrupt on change (section 4.2). */
+/** PORTB pins that interrupt on change (section 4.2), with RBIF in INTCON. */
 const RB_CHANGE_PINS = 0xf0;
+const RBIF = 0x01;
+
+/** How a chip's I/O ports are laid out and set up, for PicPorts. */
+export interface PortsLayout {
+  /** The I/O ports in order from PORTA, each as the pins it has: 0x3F is RA0–RA5. */
+  ports: number[];
+  /** A port's registers: PORTx, TRISx, and LATx where a PIC18 keeps its outputs (null on a PIC16, which uses PORTx). */
+  registers(port: number): { port: number; tris: number; lat: number | null };
+  /** The bits a write to TRISx keeps, by port. A pin without one is an input only. */
+  trisBits: Record<number, number>;
+  /** Bits of PORTx that are settings rather than pins, by port (a PIC18F4550's RDPU in PORTE). */
+  controlBits: Record<number, number>;
+  /** Pins whose output can only pull low. Written high, they float. */
+  openDrain: PinName[];
+  /** INTCON, for RBIF. */
+  intcon: number;
+  /** Which pins of `port` have their weak pull-up on, from the registers that turn them on. */
+  pullUps(data: Uint8Array, port: number): number;
+  /** The registers whose writes turn pull-ups on and off, besides PORTx. */
+  pullUpRegisters: number[];
+  /** External interrupt pins: each one's flag, and the register and bit that pick a rising edge (set) or falling one. */
+  interrupts: { pin: PinName; flags: number; flag: number; edge: [register: number, bit: number] }[];
+  /** The A/D's port configuration, on chips that have one: analog pins read as 0 from their port. */
+  analog?: {
+    /** ADCON1's address, the bits the program can write, and its value after a reset. */
+    adcon1: number;
+    writable: number;
+    reset: number;
+    /** The pin on each channel, from AN0. */
+    channels: PinName[];
+    /** Which channels ADCON1 makes analog (bit n for channel n). */
+    analogChannels(adcon1: number): number;
+  };
+}
+
+/** A PIC16's ports, from its description. */
+export function pic16Ports(chip: PicChip): PortsLayout {
+  const analog = chip.analogInputs;
+  return {
+    ports: chip.ports,
+    registers: (port) => ({ port: 0x05 + port, tris: 0x85 + port, lat: null }),
+    trisBits: Object.fromEntries(chip.ports.map((bits, port) => [port, chip.trisBits?.[port] ?? bits])),
+    controlBits: {},
+    openDrain: chip.openDrain,
+    intcon: INTCON,
+    // OPTION_REG's RBPU (Register 2-2) turns on PORTB's pull-ups when clear.
+    pullUps: (data, port) => (port === PORTB && !(data[OPTION_REG] & 0x80) ? 0xff : 0),
+    pullUpRegisters: [OPTION_REG],
+    // RB0/INT sets INTF, on the edge OPTION_REG's INTEDG picks.
+    interrupts: [{ pin: 'RB0', flags: INTCON, flag: 0x02, edge: [OPTION_REG, 0x40] }],
+    ...(analog && {
+      analog: {
+        adcon1: 0x9f,
+        writable: 0xcf,
+        reset: 0,
+        channels: analog.channels,
+        analogChannels: (adcon1) => analog.byPcfg[adcon1 & 0x0f],
+      },
+    }),
+  };
+}
 
 interface PortPin {
   name: PinName;
@@ -27,13 +79,14 @@ interface PortPin {
 }
 
 /**
- * The I/O ports. A write to PORTx sets the output latch; a read gives the pins' levels, so BSF and BCF can change other
- * bits of the latch (read-modify-write). Also raises the RB0/INT and PORTB change interrupts.
+ * The I/O ports. A write to PORTx sets the output latch (LATx on a PIC18); a read gives the pins' levels, so BSF and
+ * BCF on PORTx can change other bits of the latch (read-modify-write). Also raises the external and PORTB change
+ * interrupts.
  */
 export class PicPorts implements PicPeripheral {
   readonly pins: PortPin[] = [];
-  private readonly cpu: PicCpu;
-  private readonly chip: PicChip;
+  private readonly cpu: PicCore;
+  private readonly layout: PortsLayout;
   private readonly byName = new Map<PinName, PortPin>();
   private readonly byPort: PortPin[][];
   /** Levels that parts apply to pins from outside. */
@@ -52,54 +105,76 @@ export class PicPorts implements PicPeripheral {
   /** PORTB<7:4> as the program last read it, for the change interrupt. */
   private rbLastRead = 0;
 
-  constructor(cpu: PicCpu, chip: PicChip) {
+  constructor(cpu: PicCore, layout: PortsLayout) {
     this.cpu = cpu;
-    this.chip = chip;
-    this.byPort = chip.ports.map((bits, port) => {
+    this.layout = layout;
+    this.byPort = layout.ports.map((bits, port) => {
       const pins: PortPin[] = [];
       for (let bit = 0; bit < 8; bit++) {
         if (!(bits & (1 << bit))) continue;
         const name = `R${LETTERS[port]}${bit}`;
-        const pin = { name, port, bit, openDrain: chip.openDrain.includes(name) };
+        const pin = { name, port, bit, openDrain: layout.openDrain.includes(name) };
         pins.push(pin);
         this.pins.push(pin);
         this.byName.set(name, pin);
       }
       return pins;
     });
-    this.inputs = chip.ports.map(() => 0);
-    this.analog = chip.ports.map(() => 0);
+    this.inputs = layout.ports.map(() => 0);
+    this.analog = layout.ports.map(() => 0);
 
-    chip.ports.forEach((bits, port) => {
-      const address = FIRST_PORT + port;
-      cpu.readHooks[address] = () => this.read(port);
-      cpu.writeHooks[address] = (value) => {
-        cpu.data[address] = value & bits;
-        this.update(port);
+    layout.ports.forEach((bits, port) => {
+      const registers = layout.registers(port);
+      const control = layout.controlBits[port] ?? 0;
+      cpu.readHooks[registers.port] = () => this.read(port);
+      cpu.writeHooks[registers.port] = (value) => {
+        // A PIC18 keeps the outputs in LATx, and settings such as RDPU in PORTx; a PIC16 keeps the outputs in PORTx.
+        if (registers.lat === null) {
+          cpu.data[registers.port] = value & bits;
+          this.update(port);
+          return true;
+        }
+        cpu.data[registers.lat] = value & bits;
+        const settingsChanged = (cpu.data[registers.port] ^ value) & control;
+        cpu.data[registers.port] = value & control;
+        if (settingsChanged) this.updatePullUps();
+        else this.update(port);
         return true;
       };
-      cpu.writeHooks[address + TRIS_OFFSET] = (value) => {
-        cpu.data[address + TRIS_OFFSET] = value & (chip.trisBits?.[port] ?? bits);
+      if (registers.lat !== null) {
+        const lat = registers.lat;
+        cpu.writeHooks[lat] = (value) => {
+          cpu.data[lat] = value & bits;
+          this.update(port);
+          return true;
+        };
+      }
+      cpu.writeHooks[registers.tris] = (value) => {
+        cpu.data[registers.tris] = value & layout.trisBits[port];
         this.update(port);
         return true;
       };
     });
-    // The pull-ups follow RBPU.
-    cpu.writeHooks[OPTION_REG] = (value) => {
-      cpu.data[OPTION_REG] = value;
-      this.update(PORTB);
-      return true;
-    };
-    if (chip.analogInputs) {
-      cpu.writeHooks[ADCON1] = (value) => {
-        cpu.data[ADCON1] = value & 0xcf;
+    for (const register of layout.pullUpRegisters) {
+      cpu.writeHooks[register] = (value) => {
+        cpu.data[register] = value;
+        this.updatePullUps();
+        return true;
+      };
+    }
+    const analog = layout.analog;
+    if (analog) {
+      cpu.writeHooks[analog.adcon1] = (value) => {
+        cpu.data[analog.adcon1] = value & analog.writable;
         this.updateAnalog();
         return true;
       };
     }
-    this.onInput('RB0', (high) => {
-      if (high === ((cpu.data[OPTION_REG] & INTEDG) !== 0)) cpu.data[INTCON] |= INTF;
-    });
+    for (const { pin, flags, flag, edge } of layout.interrupts) {
+      this.onInput(pin, (high) => {
+        if (high === ((cpu.data[edge[0]] & edge[1]) !== 0)) cpu.data[flags] |= flag;
+      });
+    }
     this.reset();
     this.rbLastRead = this.inputs[PORTB];
   }
@@ -107,14 +182,17 @@ export class PicPorts implements PicPeripheral {
   tick(): void {
     // A PORTB<7:4> input that differs from when PORTB was last read sets RBIF, again and again until a read of
     // PORTB ends the mismatch (section 4.2).
-    const mismatch = (this.inputs[PORTB] ^ this.rbLastRead) & RB_CHANGE_PINS & this.cpu.data[FIRST_PORT + PORTB + TRIS_OFFSET];
-    if (mismatch) this.cpu.data[INTCON] |= RBIF;
+    const tris = this.cpu.data[this.layout.registers(PORTB).tris];
+    const mismatch = (this.inputs[PORTB] ^ this.rbLastRead) & RB_CHANGE_PINS & tris;
+    if (mismatch) this.cpu.data[this.layout.intcon] |= RBIF;
   }
 
-  /** Every pin an input, and every analog pin analog (Table 14-6). The output latches keep their values. */
+  /** Every pin an input, and the analog pins as ADCON1 resets (Table 14-6). The output latches keep their values. */
   reset(): void {
-    this.chip.ports.forEach((bits, port) => (this.cpu.data[FIRST_PORT + port + TRIS_OFFSET] = bits));
-    if (this.chip.analogInputs) this.cpu.data[ADCON1] = 0;
+    this.layout.ports.forEach((bits, port) => {
+      this.cpu.data[this.layout.registers(port).tris] = bits & this.layout.trisBits[port];
+    });
+    if (this.layout.analog) this.cpu.data[this.layout.analog.adcon1] = this.layout.analog.reset;
     this.updateAnalog();
   }
 
@@ -178,7 +256,12 @@ export class PicPorts implements PicPeripheral {
 
   private read(port: number): number {
     if (port === PORTB) this.rbLastRead = this.inputs[PORTB];
-    return this.inputs[port] & ~this.analog[port];
+    const control = this.layout.controlBits[port] ?? 0;
+    return (this.inputs[port] & ~this.analog[port]) | (this.cpu.data[this.layout.registers(port).port] & control);
+  }
+
+  private updatePullUps(): void {
+    this.layout.ports.forEach((_, port) => this.update(port));
   }
 
   /**
@@ -187,10 +270,12 @@ export class PicPorts implements PicPeripheral {
    */
   private update(port: number): void {
     const { data } = this.cpu;
-    const latch = data[FIRST_PORT + port];
-    const tris = data[FIRST_PORT + port + TRIS_OFFSET];
+    const registers = this.layout.registers(port);
+    const latch = data[registers.lat ?? registers.port];
+    // A pin without a TRIS bit is an input only.
+    const tris = data[registers.tris] | ~this.layout.trisBits[port];
     // The pull-ups are off on pins that are outputs (section 4.2).
-    const pullUps = port === PORTB && !(data[OPTION_REG] & RBPU) ? tris : 0;
+    const pullUps = this.layout.pullUps(data, port) & tris;
     const before = this.inputs[port];
     let inputs = 0;
     const changed: [PortPin, PinLevel][] = [];
@@ -217,14 +302,14 @@ export class PicPorts implements PicPeripheral {
 
   private updateAnalog(): void {
     this.analog.fill(0);
-    const analogInputs = this.chip.analogInputs;
-    if (analogInputs) {
-      const channels = analogInputs.byPcfg[this.cpu.data[ADCON1] & 0x0f];
-      analogInputs.channels.forEach((name, channel) => {
-        const pin = this.byName.get(name)!;
-        if (channels & (1 << channel)) this.analog[pin.port] |= 1 << pin.bit;
+    const analog = this.layout.analog;
+    if (analog) {
+      const channels = analog.analogChannels(this.cpu.data[analog.adcon1]);
+      analog.channels.forEach((name, channel) => {
+        const pin = this.byName.get(name);
+        if (pin && channels & (1 << channel)) this.analog[pin.port] |= 1 << pin.bit;
       });
     }
-    this.chip.ports.forEach((_, port) => this.update(port));
+    this.layout.ports.forEach((_, port) => this.update(port));
   }
 }

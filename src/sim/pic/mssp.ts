@@ -1,15 +1,37 @@
 import type { I2cDevice } from '../board';
-import type { PicCpu, PicPeripheral } from './picCpu';
+import type { PicCore, PicPeripheral } from './picCpu';
 
-// Section 9.0 (the MSSP module) of the PIC16F87XA datasheet (DS39582B), in I2C master mode.
+// Section 9.0 (the MSSP module) of the PIC16F87XA datasheet (DS39582B), in I2C master mode. The PIC18F4550's MSSP
+// works the same way at other addresses, with SSPCON called SSPCON1 (section 19.0 of DS39632E).
 
-const PIR1 = 0x0c;
+/** Where the MSSP's registers are. SSPIF is bit 3 of `pir1`. */
+export interface MsspRegisters {
+  pir1: number;
+  sspbuf: number;
+  sspcon: number;
+  sspcon2: number;
+  sspadd: number;
+  sspstat: number;
+}
+
+export const PIC16_MSSP: MsspRegisters = {
+  pir1: 0x0c,
+  sspbuf: 0x13,
+  sspcon: 0x14,
+  sspcon2: 0x91,
+  sspadd: 0x93,
+  sspstat: 0x94,
+};
+export const PIC18_MSSP: MsspRegisters = {
+  pir1: 0xf9e,
+  sspbuf: 0xfc9,
+  sspcon: 0xfc6,
+  sspcon2: 0xfc5,
+  sspadd: 0xfc8,
+  sspstat: 0xfc7,
+};
+
 const SSPIF = 0x08;
-const SSPBUF = 0x13;
-const SSPCON = 0x14;
-const SSPCON2 = 0x91;
-const SSPADD = 0x93;
-const SSPSTAT = 0x94;
 // SSPCON bits in I2C mode.
 const WCOL = 0x80;
 const SSPOV = 0x40;
@@ -38,7 +60,8 @@ type Operation = 'start' | 'stop' | 'send' | 'receive' | 'acknowledge';
  */
 export class Mssp implements PicPeripheral {
   readonly devices = new Map<number, I2cDevice>();
-  private readonly cpu: PicCpu;
+  private readonly cpu: PicCore;
+  private readonly registers: MsspRegisters;
   private operation: Operation | null = null;
   private remaining = 0;
   /** The device the bus is talking to, and whether the next byte sent is an address. */
@@ -46,12 +69,14 @@ export class Mssp implements PicPeripheral {
   private addressNext = false;
   private byte = 0;
 
-  constructor(cpu: PicCpu) {
+  constructor(cpu: PicCore, registers = PIC16_MSSP) {
     this.cpu = cpu;
-    cpu.writeHooks[SSPCON2] = (value) => {
+    this.registers = registers;
+    const { sspbuf, sspcon, sspcon2, sspstat } = registers;
+    cpu.writeHooks[sspcon2] = (value) => {
       const { data } = cpu;
       // ACKSTAT is read-only. Setting one of SEN, RSEN, PEN, RCEN or ACKEN starts that operation, if the bus is idle.
-      data[SSPCON2] = (value & ~ACKSTAT) | (data[SSPCON2] & ACKSTAT);
+      data[sspcon2] = (value & ~ACKSTAT) | (data[sspcon2] & ACKSTAT);
       const requested = value & (SEN | RSEN | PEN | RCEN | ACKEN);
       if (!this.master() || this.operation || !requested) return true;
       if (requested & (SEN | RSEN)) this.begin('start', 1);
@@ -60,24 +85,24 @@ export class Mssp implements PicPeripheral {
       else this.begin('acknowledge', 1);
       return true;
     };
-    cpu.writeHooks[SSPSTAT] = (value) => {
-      cpu.data[SSPSTAT] = (value & 0xc0) | (cpu.data[SSPSTAT] & 0x3f);
+    cpu.writeHooks[sspstat] = (value) => {
+      cpu.data[sspstat] = (value & 0xc0) | (cpu.data[sspstat] & 0x3f);
       return true;
     };
-    cpu.writeHooks[SSPBUF] = (value) => {
+    cpu.writeHooks[sspbuf] = (value) => {
       if (!this.master()) return;
       // Writing while the bus is busy is a collision: WCOL is set and the byte is ignored.
       if (this.operation) {
-        cpu.data[SSPCON] |= WCOL;
+        cpu.data[sspcon] |= WCOL;
         return true;
       }
-      cpu.data[SSPSTAT] |= BF | R_W;
+      cpu.data[sspstat] |= BF | R_W;
       this.byte = value;
       this.begin('send', 9);
     };
-    cpu.readHooks[SSPBUF] = () => {
-      cpu.data[SSPSTAT] &= ~BF;
-      return cpu.data[SSPBUF];
+    cpu.readHooks[sspbuf] = () => {
+      cpu.data[sspstat] &= ~BF;
+      return cpu.data[sspbuf];
     };
     this.reset();
   }
@@ -91,25 +116,26 @@ export class Mssp implements PicPeripheral {
   /** Table 14-6: SSPCON, SSPCON2 and SSPSTAT clear on every reset. */
   reset(): void {
     const { data } = this.cpu;
-    data[SSPCON] = 0;
-    data[SSPCON2] = 0;
-    data[SSPSTAT] = 0;
+    data[this.registers.sspcon] = 0;
+    data[this.registers.sspcon2] = 0;
+    data[this.registers.sspstat] = 0;
     this.operation = null;
     this.device = undefined;
   }
 
   private master(): boolean {
-    return (this.cpu.data[SSPCON] & (SSPEN | SSPM)) === (SSPEN | I2C_MASTER);
+    return (this.cpu.data[this.registers.sspcon] & (SSPEN | SSPM)) === (SSPEN | I2C_MASTER);
   }
 
   /** Starts an operation that takes `clocks` periods of the bus clock. */
   private begin(operation: Operation, clocks: number): void {
     this.operation = operation;
-    this.remaining = clocks * 4 * (this.cpu.data[SSPADD] + 1);
+    this.remaining = clocks * 4 * (this.cpu.data[this.registers.sspadd] + 1);
   }
 
   private finish(): void {
     const { data } = this.cpu;
+    const { pir1, sspbuf, sspcon, sspcon2, sspstat } = this.registers;
     const operation = this.operation;
     this.operation = null;
     switch (operation) {
@@ -118,12 +144,12 @@ export class Mssp implements PicPeripheral {
         this.device?.stop();
         this.device = undefined;
         this.addressNext = true;
-        data[SSPSTAT] = (data[SSPSTAT] & ~P) | S;
+        data[sspstat] = (data[sspstat] & ~P) | S;
         break;
       case 'stop':
         this.device?.stop();
         this.device = undefined;
-        data[SSPSTAT] = (data[SSPSTAT] & ~S) | P;
+        data[sspstat] = (data[sspstat] & ~S) | P;
         break;
       case 'send': {
         let acknowledged: boolean;
@@ -135,21 +161,21 @@ export class Mssp implements PicPeripheral {
         } else {
           acknowledged = this.device?.write(this.byte) ?? false;
         }
-        data[SSPSTAT] &= ~(BF | R_W);
-        data[SSPCON2] = acknowledged ? data[SSPCON2] & ~ACKSTAT : data[SSPCON2] | ACKSTAT;
+        data[sspstat] &= ~(BF | R_W);
+        data[sspcon2] = acknowledged ? data[sspcon2] & ~ACKSTAT : data[sspcon2] | ACKSTAT;
         break;
       }
       case 'receive':
         // A byte received before the last one was read sets SSPOV.
-        if (data[SSPSTAT] & BF) data[SSPCON] |= SSPOV;
-        data[SSPBUF] = this.device?.read() ?? 0xff;
-        data[SSPSTAT] |= BF;
+        if (data[sspstat] & BF) data[sspcon] |= SSPOV;
+        data[sspbuf] = this.device?.read() ?? 0xff;
+        data[sspstat] |= BF;
         break;
       case 'acknowledge':
         break;
     }
     // The bit that started the operation clears when it's done.
-    data[SSPCON2] &= ~(SEN | RSEN | PEN | RCEN | ACKEN);
-    data[PIR1] |= SSPIF;
+    data[sspcon2] &= ~(SEN | RSEN | PEN | RCEN | ACKEN);
+    data[pir1] |= SSPIF;
   }
 }

@@ -1,6 +1,6 @@
 import { fingerprint, type ComparisonFamily, type PicSnapshot } from '../../pic/comparison/snapshot';
 import { PIC18F4550 } from '../chips';
-import { Pic18Cpu } from '../pic18Cpu';
+import { Pic18Board } from '../pic18Board';
 import { emptyProgram, writePic18Hex, type Pic18Program } from '../pic18Hex';
 import { assemble } from '../testAssembler';
 import { COMPARISON_PROGRAMS, type ComparisonProgram } from './programs';
@@ -64,10 +64,11 @@ function assembleProgram(program: ComparisonProgram): { program: Pic18Program; d
   return { program: assembled, done: labels.done };
 }
 
-/** Runs a program on Enki's simulator until it reaches `done`. */
+/** Runs a program on Enki's simulator, with its peripherals, until it reaches `done`. */
 function runOnEnki(program: ComparisonProgram, limit = 100_000): PicSnapshot {
   const { program: assembled, done } = assembleProgram(program);
-  const cpu = new Pic18Cpu(PIC18F4550, assembled);
+  // The clock only matters to the watchdog, which CONFIG turns off, and the A/D's RC clock, which no program uses.
+  const { cpu } = new Pic18Board(4_000_000, assembled);
   for (let steps = 0; cpu.pc !== done; steps++) {
     if (steps === limit) throw new Error(`${program.name} didn't reach done in ${limit} instructions`);
     cpu.step();

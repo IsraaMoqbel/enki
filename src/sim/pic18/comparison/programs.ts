@@ -3,7 +3,8 @@
 // firmware/pic18-comparison/mplab.json; comparison.test.ts checks that Enki ends the same way.
 //
 // Each program is source for ../testAssembler, and ends at the label `done`. Most log what they find through FSR2,
-// from 0x100. They stay away from the peripherals, which aren't simulated yet, and from SLEEP that nothing wakes.
+// from 0x100. They stay away from SLEEP that nothing wakes, and from the EUSART and MSSP, whose timing MPLAB X doesn't
+// simulate; pins are read with nothing connected, which MPLAB X reads as 0.
 
 export interface ComparisonProgram {
   name: string;
@@ -807,6 +808,253 @@ const INTERRUPTS = [
   ),
 ];
 
+/** Runs `start`, then logs `register` after 0 to `delays` − 1 cycles more: what it holds, cycle by cycle. */
+function cycleByCycle(start: Lines, register: string, delays: number): Lines {
+  return range(delays).map((delay) => [start, range(delay).map(() => ' nop'), log(register)]);
+}
+
+/** Counts in 0x20 until `register`'s `bit` is set, then logs the registers in `then`. */
+function waitForFlag(register: string, bit: string, then: string[]): Lines {
+  return ['wait:', ' incf 0x20, f', ` btfss ${register}, ${bit}`, ' bra wait', log(...then)];
+}
+
+/**
+ * A timer's interrupts: after `setup`, main counts in 0x20 while the routine logs `logged` on each of `times`
+ * interrupts, runs `routine` and clears `flag` ("pir1.tmr1if").
+ */
+function timerInterrupts(
+  name: string,
+  setup: Lines,
+  flag: string,
+  logged: string[],
+  { times = 3, routine = [] as string[] } = {},
+): ComparisonProgram {
+  const [register, bit] = flag.split('.');
+  return interrupts(
+    name,
+    [setup, 'count:', ' incf 0x20, f', ` movlw ${hex(logged.length * times)}`, ' cpfseq fsr2l', ' bra count'],
+    [log(...logged), routine, ` bcf ${register}, ${bit}`, ' retfie'],
+  );
+}
+
+const RESTART_TIMER1 = [' clrf tmr1h', ' clrf tmr1l'];
+// CCPR1 = 6 in compare mode: RC2 an output, Timer1 on at 1:1.
+const COMPARE_SETUP = [' bcf trisc, 2', ' movlw 6', ' movwf ccpr1l', ' clrf ccpr1h', ' movlw 0x01', ' movwf t1con'];
+// CCPR1 = 5 in special event mode, with Timer1 on at 1:2^prescale.
+const specialEvent = (prescale: number) => [
+  ' movlw 5\n movwf ccpr1l\n clrf ccpr1h\n movlw 0x0b\n movwf ccp1con',
+  ` movlw ${hex(0x01 | (prescale << 4))}\n movwf t1con`,
+];
+// ADCON1 = 0000 1110: AN0 the only analog pin.
+const AN0_ONLY = ' movlw 0x0e\n movwf adcon1';
+
+// Sections 10.0 to 14.0 of the datasheet: the ports and the timers, with nothing connected to the pins.
+const PERIPHERALS = [
+  program(
+    'TMR0L holds still for two cycles after a write, then counts instruction cycles',
+    [' movlw 0xc8\n movwf t0con', cycleByCycle(' clrf tmr0l', 'tmr0l', 6)],
+  ),
+  ...[0, 1, 2].map((ps) =>
+    program(`TMR0L with a 1:${2 << ps} prescaler, which a write clears`, [
+      ` movlw ${hex(0xc0 | ps)}\n movwf t0con`,
+      // The NOPs leave the prescaler part-way, for the write to clear.
+      cycleByCycle(' nop\n nop\n nop\n clrf tmr0l', 'tmr0l', 4 + (4 << ps)),
+    ]),
+  ),
+  program('in 16-bit mode TMR0H buffers the high byte, read and written with TMR0L', [
+    ' movlw 0x88\n movwf t0con\n movlw 0x12\n movwf tmr0h\n movlw 0xf9\n movwf tmr0l',
+    range(6).map(() => log('tmr0l', 'tmr0h')),
+  ]),
+  program('TMR0IF is set when TMR0L overflows', [
+    ' movlw 0xc8\n movwf t0con\n movlw 0xf0\n movwf tmr0l\n bcf intcon, tmr0if',
+    waitForFlag('intcon', 'tmr0if', ['tmr0l']),
+  ]),
+  timerInterrupts(
+    'Timer0 interrupts with a 1:4 prescaler',
+    ' movlw 0xc1\n movwf t0con\n movlw 0xe0\n movwf tmr0l\n movlw 0xa0\n movwf intcon',
+    'intcon.tmr0if',
+    ['tmr0l', '0x20'],
+  ),
+  program('TMR1 counts instruction cycles from a write', [' movlw 0x01\n movwf t1con', cycleByCycle(' clrf tmr1l', 'tmr1l', 5)]),
+  program('TMR1 with a 1:8 prescaler, which a write to TMR1H clears', [
+    ' movlw 0x31\n movwf t1con',
+    cycleByCycle(' nop\n nop\n nop\n clrf tmr1h\n clrf tmr1l', 'tmr1l', 20),
+  ]),
+  program('with RD16, TMR1H is a buffer read and written with TMR1L', [
+    ' movlw 0x81\n movwf t1con\n movlw 0x12\n movwf tmr1h\n movlw 0xfa\n movwf tmr1l',
+    range(6).map(() => log('tmr1h', 'tmr1l', 'tmr1h')),
+  ]),
+  program('TMR1IF is set when TMR1 overflows from FFFFh', [
+    ' setf tmr1h\n movlw 0xe8\n movwf tmr1l\n movlw 0x01\n movwf t1con',
+    waitForFlag('pir1', 'tmr1if', ['tmr1l', 'tmr1h']),
+  ]),
+  timerInterrupts(
+    'Timer1 interrupts with a 1:2 prescaler, reloaded by the routine',
+    ' bsf pie1, tmr1ie\n setf tmr1h\n movlw 0xd0\n movwf tmr1l\n movlw 0x11\n movwf t1con\n movlw 0xc0\n movwf intcon',
+    'pir1.tmr1if',
+    ['tmr1l', 'tmr1h', '0x20'],
+    { routine: [' setf tmr1h'] },
+  ),
+  program('TMR3 counts instruction cycles from a write', [' movlw 0x01\n movwf t3con', cycleByCycle(' clrf tmr3l', 'tmr3l', 5)]),
+  program('TMR3IF is set when TMR3 overflows', [
+    ' setf tmr3h\n movlw 0xf0\n movwf tmr3l\n movlw 0x11\n movwf t3con',
+    waitForFlag('pir2', 'tmr3if', ['tmr3l', 'tmr3h']),
+  ]),
+  program('TMR2 counts up to PR2, then starts again from 0', [
+    ' movlw 3\n movwf pr2\n movlw 0x04\n movwf t2con',
+    cycleByCycle(' clrf tmr2', 'tmr2', 10),
+    log('pir1'),
+  ]),
+  program('TMR2IF comes from the postscaler', [
+    // Postscaler 1:3, Timer2 on, prescaler 1:4.
+    ' movlw 9\n movwf pr2\n movlw 0x15\n movwf t2con\n bcf pir1, tmr2if',
+    waitForFlag('pir1', 'tmr2if', ['tmr2']),
+  ]),
+  timerInterrupts(
+    'Timer2 interrupts with a 1:16 prescaler and 1:2 postscaler',
+    ' movlw 2\n movwf pr2\n bsf pie1, tmr2ie\n movlw 0x0e\n movwf t2con\n movlw 0xc0\n movwf intcon',
+    'pir1.tmr2if',
+    ['tmr2', '0x20'],
+  ),
+  program('outputs read back what they drive, from PORTx and from LATx', [
+    ' movlw 0x0f\n movwf adcon1',
+    ['trisa', 'trisb', 'trisc', 'trisd', 'trise'].map((tris) => ` clrf ${tris}`),
+    ' movlw 0x3f\n movwf lata\n movlw 0x5a\n movwf latb\n movlw 0xc5\n movwf latc\n movlw 0x3c\n movwf latd\n movlw 0x07\n movwf late',
+    log('porta', 'portb', 'portc', 'portd', 'porte', 'lata', 'latb', 'latc', 'latd', 'late'),
+  ]),
+  // RA6 is OSC2 with the crystal, though MPLAB X drives it as a port pin, so it's left low.
+  program('ADCON1 picks which of PORTA, PORTB and PORTE read as analog', [
+    ' clrf trisa\n clrf trisb\n clrf trise\n movlw 0x3f\n movwf lata\n setf latb\n setf late',
+    range(16).map((pcfg) => [` movlw ${hex(pcfg)}`, ' movwf adcon1', log('porta', 'portb', 'porte')]),
+  ]),
+  program('TRIS registers keep only their own bits', [
+    ['trisa', 'trisb', 'trisc', 'trisd', 'trise'].map((tris) => ` setf ${tris}`),
+    log('trisa', 'trisc', 'trise'),
+    ['trisa', 'trisb', 'trisc', 'trisd', 'trise'].map((tris) => ` clrf ${tris}`),
+    log('trisa', 'trisc', 'trise'),
+  ]),
+  program('PORTB’s pull-ups hold its inputs high', [' bcf intcon2, 7\n movlw 0x0f\n movwf trisb\n clrf latb', log('portb')]),
+  {
+    ...program('PORTE’s RDPU turns on PORTD’s pull-ups', [' bsf porte, 7', log('portd', 'porte')]),
+    mplabDiffers: 'MPLAB X v6.35 doesn’t simulate PORTD’s pull-ups, which RDPU turns on (section 10.4).',
+  },
+  // RBIF is unknown at power-on (Table 4-4), and MPLAB X sets it, so the program reads PORTB and clears it first.
+  program('RB0 to RB2 as outputs set INT0IF to INT2IF on the edges INTCON2 picks', [
+    ' movlw 0xf8\n movwf trisb\n movf portb, w\n bcf intcon, rbif\n bcf intcon, int0if\n clrf intcon3',
+    ' bsf latb, 0\n bsf latb, 1\n bsf latb, 2',
+    log('intcon', 'intcon3'),
+    ' bcf intcon, int0if\n clrf intcon3\n bcf intcon2, 6\n bcf intcon2, 5',
+    ' bcf latb, 0\n bcf latb, 1\n bcf latb, 2',
+    log('intcon', 'intcon3'),
+  ]),
+  program('RB4–RB7 set RBIF when they become inputs that differ from the last read of PORTB', [
+    ' movlw 0x0f\n movwf trisb\n movlw 0xf0\n movwf latb\n movf portb, w\n bcf intcon, rbif',
+    log('intcon'),
+    ' setf trisb',
+    log('intcon'),
+    ' movf portb, w\n bcf intcon, rbif',
+    log('intcon'),
+  ]),
+];
+
+// Sections 15.0 to 21.0: the A/D converter and the CCP modules.
+const ANALOG_AND_CCP = [
+  program('GO clears after a conversion of 11 TAD, with TAD = 2 TOSC', [
+    AN0_ONLY,
+    ' movlw 0x80\n movwf adcon2\n movlw 0x01\n movwf adcon0',
+    cycleByCycle(' bsf adcon0, 1', 'adcon0', 10),
+  ]),
+  program('ADIF is set when a conversion ends', [
+    AN0_ONLY,
+    ' movlw 0x80\n movwf adcon2\n movlw 0x01\n movwf adcon0',
+    cycleByCycle(' bcf pir1, adif\n bsf adcon0, 1', 'pir1', 10),
+  ]),
+  program(
+    'conversion times for each A/D clock and acquisition time',
+    // ADCS for TOSC × 2, 8, 32, 4, 16 and 64, then ACQT for 2, 4, 6, 8, 12, 16 and 20 TAD with TOSC × 2.
+    [
+      AN0_ONLY,
+      ' movlw 0x01\n movwf adcon0',
+      [...[0, 1, 2, 4, 5, 6].map((adcs) => 0x80 | adcs), ...range(7).map((acqt) => 0x80 | ((acqt + 1) << 3))].map(
+        (adcon2, index) => [
+          ` movlw ${hex(adcon2)}`,
+          ' movwf adcon2',
+          ' bsf adcon0, 1',
+          `wait${index}:`,
+          ` incf ${hex(0x20 + index)}, f`,
+          ' btfsc adcon0, 1',
+          ` bra wait${index}`,
+        ],
+      ),
+    ],
+  ),
+  timerInterrupts(
+    'A/D interrupts, with a new conversion started by the routine',
+    [AN0_ONLY, ' bsf pie1, adie\n movlw 0x81\n movwf adcon2\n movlw 0x01\n movwf adcon0\n movlw 0xc0\n movwf intcon\n bsf adcon0, 1'],
+    'pir1.adif',
+    ['0x20'],
+    { routine: [' bsf adcon0, 1'] },
+  ),
+  // PWM with PR2 = 7 and no prescaler: an 8-cycle period, 3 of them high (duty 12). PORTC is read every other cycle,
+  // starting on an even cycle and then on an odd one.
+  ...[0, 1].map((offset) =>
+    program(`PWM on RC2, read from PORTC from cycle ${offset}`, [
+      ' bcf trisc, 2\n movlw 7\n movwf pr2\n movlw 3\n movwf ccpr1l\n movlw 0x0c\n movwf ccp1con\n movlw 0x04\n movwf t2con',
+      range(offset).map(() => ' nop'),
+      range(16).map(() => log('portc')),
+    ]),
+  ),
+  program('a new PWM duty cycle starts with the next period', [
+    ' bcf trisc, 2\n movlw 7\n movwf pr2\n movlw 1\n movwf ccpr1l\n movlw 0x0c\n movwf ccp1con\n movlw 0x04\n movwf t2con',
+    ' movlw 6\n movwf ccpr1l',
+    range(12).map(() => log('ccpr1h')),
+  ]),
+  program('compare mode sets RC2 when TMR1 reaches CCPR1', [
+    COMPARE_SETUP,
+    cycleByCycle([' clrf ccp1con\n movlw 0x08\n movwf ccp1con', RESTART_TIMER1], 'portc', 10),
+  ]),
+  program('compare mode sets CCP1IF when TMR1 reaches CCPR1', [
+    COMPARE_SETUP,
+    cycleByCycle([' clrf ccp1con\n movlw 0x08\n movwf ccp1con\n bcf pir1, ccp1if', RESTART_TIMER1], 'pir1', 10),
+  ]),
+  {
+    ...program('compare mode 0010 toggles RC2 at each match', [
+      COMPARE_SETUP,
+      ' movlw 0x02\n movwf ccp1con',
+      cycleByCycle(RESTART_TIMER1, 'portc', 10),
+      log('pir1'),
+    ]),
+    mplabDiffers:
+      'In MPLAB X v6.35 the pin goes back a cycle after it toggles, so each match makes a pulse. The datasheet has ' +
+      'the output toggle on each match (Register 15-1), as Enki does.',
+  },
+  ...[0, 1].map((prescale) =>
+    program(`a special event trigger resets TMR1 after CCPR1, with a 1:${1 << prescale} prescaler`, [
+      specialEvent(prescale),
+      cycleByCycle(RESTART_TIMER1, 'tmr1l', 12),
+    ]),
+  ),
+  program('a special event trigger sets CCP1IF', [specialEvent(0), cycleByCycle([RESTART_TIMER1, ' bcf pir1, ccp1if'], 'pir1', 10)]),
+  program('with T3CCP2, CCP1’s special event trigger resets TMR3', [
+    ' movlw 5\n movwf ccpr1l\n clrf ccpr1h\n movlw 0x0b\n movwf ccp1con\n movlw 0x41\n movwf t3con',
+    cycleByCycle(' clrf tmr3h\n clrf tmr3l', 'tmr3l', 12),
+  ]),
+  program('CCP2’s special event trigger every 6 cycles keeps the A/D converting for 14 cycles in each 18', [
+    AN0_ONLY,
+    ' movlw 0x80\n movwf adcon2\n movlw 0x01\n movwf adcon0',
+    ' movlw 5\n movwf ccpr2l\n clrf ccpr2h\n movlw 0x0b\n movwf ccp2con\n clrf tmr1h\n clrf tmr1l\n movlw 0x01\n movwf t1con',
+    range(16).map(() => log('tmr1l', 'adcon0')),
+  ]),
+  ...(['adcon0', 'pir1'] as const).map((register) =>
+    program(`CCP2’s special event trigger starts a conversion (${register === 'adcon0' ? 'GO' : 'ADIF'})`, [
+      AN0_ONLY,
+      ' movlw 0x80\n movwf adcon2\n movlw 0x01\n movwf adcon0',
+      ' movlw 5\n movwf ccpr2l\n clrf ccpr2h\n movlw 0x0b\n movwf ccp2con\n movlw 0x01\n movwf t1con',
+      cycleByCycle([...(register === 'pir1' ? [' bcf pir1, adif'] : []), ...RESTART_TIMER1], register, 12),
+    ]),
+  ),
+];
+
 const RESETS = [
   program(
     'the RESET instruction',
@@ -909,5 +1157,7 @@ export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...TABLE_READS,
   ...INTERRUPTS,
   ...RESETS,
+  ...PERIPHERALS,
+  ...ANALOG_AND_CCP,
   ...range(40).map((index) => randomProgram(index + 1)),
 ];

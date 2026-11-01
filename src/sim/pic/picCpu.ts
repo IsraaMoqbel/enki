@@ -59,6 +59,20 @@ export type PicReadHook = (address: number) => number;
 export type PicWriteHook = (value: number, oldValue: number, address: number) => boolean | void;
 
 /**
+ * What a peripheral sees of a PIC's CPU, a PIC16's (PicCpu) or a PIC18's (Pic18Cpu): data memory, the hooks on its
+ * registers, the time, and whether the clock the peripherals count is stopped.
+ */
+export interface PicCore {
+  readonly data: Uint8Array;
+  readonly readHooks: Record<number, PicReadHook>;
+  readonly writeHooks: Record<number, PicWriteHook>;
+  /** Oscillator cycles since power-on. */
+  readonly cycles: number;
+  /** Whether the instruction clock is stopped for the peripherals: during SLEEP, but not in a PIC18's Idle mode. */
+  readonly clockStopped: boolean;
+}
+
+/**
  * A peripheral attached to the CPU, such as a timer. It sees the program through the CPU's readHooks and writeHooks.
  */
 export interface PicPeripheral {
@@ -77,7 +91,7 @@ export interface PicPeripheral {
  * `peripherals`, and request an interrupt by setting their flag bit in data memory: the CPU vectors to 0x0004 when
  * that flag's enable bits allow it (Figure 14-10).
  */
-export class PicCpu {
+export class PicCpu implements PicCore {
   readonly chip: PicChip;
   /** Program memory: 14-bit words. */
   readonly program: Uint16Array;
@@ -133,6 +147,10 @@ export class PicCpu {
     // Power-on values (Table 2-1); bits it calls unknown start at 0. Peripherals set their own registers.
     this.data[STATUS] = TO | PD;
     this.data[OPTION_REG] = 0xff;
+  }
+
+  get clockStopped(): boolean {
+    return this.sleeping;
   }
 
   /** What data address `address` holds, without the side effects of a read hook: 0 for an unimplemented one. */

@@ -1,4 +1,4 @@
-import type { PicPeripheral, PicReadHook, PicWriteHook } from '../pic/picCpu';
+import type { PicCore, PicPeripheral, PicReadHook, PicWriteHook } from '../pic/picCpu';
 import type { Pic18Chip } from './chips';
 import { CONFIG_ADDRESS, ID_ADDRESS, type Pic18Program } from './pic18Hex';
 
@@ -121,7 +121,7 @@ function isTwoWord(word: number): boolean {
  *
  * The extended instruction set isn't simulated: a program that turns on XINST is refused.
  */
-export class Pic18Cpu {
+export class Pic18Cpu implements PicCore {
   readonly chip: Pic18Chip;
   /** Program memory, a byte per address. */
   readonly program: Uint8Array;
@@ -183,6 +183,11 @@ export class Pic18Cpu {
 
   set w(value: number) {
     this.data[WREG] = value & 0xff;
+  }
+
+  /** In Sleep the peripherals' clock stops too; in Idle mode it runs on. */
+  get clockStopped(): boolean {
+    return this.sleeping && !this.idle;
   }
 
   /** The return addresses on the stack, from the first pushed. */
@@ -600,9 +605,28 @@ export class Pic18Cpu {
   /** Byte-oriented instructions without a destination: 0110 ooo a ffff ffff. */
   private registerOperation(opcode: number): number {
     const address = this.resolve(this.fileAddress(opcode));
+    const operation = (opcode >> 9) & 7;
+    // SETF, CLRF and MOVWF only write. They don't read the register first: in 16-bit mode a read of TMR0L or TMR1L
+    // loads TMR0H or TMR1H with the high byte, which would spoil the high byte a write of TMR0L or TMR1L takes from
+    // them (sections 11.4 and 12.2).
+    if (operation === 4) {
+      // SETF
+      this.store(address, 0xff);
+      return 1;
+    }
+    if (operation === 5) {
+      // CLRF
+      this.put(address, 0, Z, Z);
+      return 1;
+    }
+    if (operation === 7) {
+      // MOVWF
+      this.store(address, this.data[WREG]);
+      return 1;
+    }
     const value = this.load(address);
     const w = this.data[WREG];
-    switch ((opcode >> 9) & 7) {
+    switch (operation) {
       case 0: // CPFSLT
         return value < w ? this.skip() : 1;
       case 1: // CPFSEQ
@@ -611,17 +635,8 @@ export class Pic18Cpu {
         return value > w ? this.skip() : 1;
       case 3: // TSTFSZ
         return value === 0 ? this.skip() : 1;
-      case 4: // SETF
-        this.store(address, 0xff);
-        return 1;
-      case 5: // CLRF
-        this.put(address, 0, Z, Z);
-        return 1;
-      case 6: // NEGF: 0 − f
+      default: // NEGF: 0 − f
         this.add(address, 0, ~value & 0xff, 1);
-        return 1;
-      default: // MOVWF
-        this.store(address, w);
         return 1;
     }
   }

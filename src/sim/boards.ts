@@ -5,6 +5,9 @@ import type { Board, PinInfo, PinName } from './board';
 import { PIC16F84A, PIC16F877A } from './pic/chips';
 import { PicBoard, picPins } from './pic/picBoard';
 import { loadPicHex } from './pic/picHex';
+import { PIC18F4550 } from './pic18/chips';
+import { Pic18Board, pic18f4550Pins } from './pic18/pic18Board';
+import { loadPic18Hex } from './pic18/pic18Hex';
 
 export interface BoardModel {
   id: BoardId;
@@ -149,6 +152,29 @@ export const BOARDS: Record<BoardId, BoardModel> = {
       return new PicBoard(spec, loadPicHex(hex, PIC16F84A));
     },
   },
+};
+
+/**
+ * The PIC18F4550 on a 4 MHz crystal: the PIC16F877A's pinout and parts with a PIC18's CPU, its I2C on RB0 (SDA) and
+ * RB1 (SCL). It joins BOARDS, and the app's list, in roadmap week 22, when flowcharts and examples run on it.
+ */
+export const PIC18F4550_BOARD: Omit<BoardModel, 'id'> & { id: 'pic18f4550' } = {
+  id: 'pic18f4550',
+  name: 'PIC18F4550 (bare chip)',
+  language: 'c',
+  pins: pic18f4550Pins(),
+  i2c: { sda: 'RB0', scl: 'RB1' },
+  serial: { tx: 'RC6', rx: 'RC7' },
+  chip: {
+    package: 'DIP-40',
+    pins: [
+      'MCLR', 'RA0 AN0', 'RA1 AN1', 'RA2 AN2', 'RA3 AN3', 'RA4 T0CKI', 'RA5 AN4', 'RE0 AN5', 'RE1 AN6', 'RE2 AN7',
+      'VDD', 'VSS', 'OSC1', 'OSC2', 'RC0 T1CKI', 'RC1 CCP2', 'RC2 CCP1', 'VUSB', 'RD0', 'RD1',
+      'RD2', 'RD3', 'RC4 D−', 'RC5 D+', 'RC6 TX', 'RC7 RX', 'RD4', 'RD5', 'RD6', 'RD7',
+      'VSS', 'VDD', 'RB0 SDA', 'RB1 SCL', 'RB2 INT2', 'RB3', 'RB4', 'RB5', 'RB6', 'RB7',
+    ],
+  },
+  create: (hex) => new Pic18Board(PIC_CLOCK_HZ.pic18f4550, loadPic18Hex(hex, PIC18F4550)),
 };
 
 /**

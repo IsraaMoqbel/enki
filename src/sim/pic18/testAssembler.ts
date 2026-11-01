@@ -1,3 +1,4 @@
+import { PIC18F4550_REGISTERS } from '../pic/registers';
 import { PIC18F4550 } from './chips';
 import { ERASED } from './pic18Hex';
 
@@ -93,9 +94,10 @@ const INSTRUCTIONS: Record<string, [number, Operands]> = {
 
 const TWO_WORDS = new Set<Operands>(['call', 'goto', 'lfsr', 'movff']);
 
-// Register addresses from Table 5-1, and bit numbers from Registers 4-1 (RCON), 5-1 (STKPTR), 5-2 (STATUS) and 9-1 to
-// 9-3 (INTCON, INTCON2, INTCON3).
+// Register addresses from Table 5-1, every register in the chip's table among them, and bit numbers from Registers 4-1
+// (RCON), 5-1 (STKPTR), 5-2 (STATUS), 9-1 to 9-3 (INTCON, INTCON2, INTCON3) and 9-4 to 9-9 (PIR, PIE, IPR).
 const NAMES: Record<string, number> = {
+  ...Object.fromEntries(PIC18F4550_REGISTERS.map(([name, address]) => [name.toLowerCase(), address])),
   w: 0,
   f: 1,
   a: 0,
@@ -183,6 +185,11 @@ const NAMES: Record<string, number> = {
   tmr1if: 0,
   tmr1ie: 0,
   tmr1ip: 0,
+  ccp1if: 2,
+  sspif: 3,
+  txif: 4,
+  rcif: 5,
+  tmr3if: 1,
   tmr2if: 1,
   tmr2ie: 1,
   tmr2ip: 1,
