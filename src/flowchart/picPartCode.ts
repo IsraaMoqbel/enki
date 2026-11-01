@@ -1,3 +1,4 @@
+import { toFiveVolts } from '../parts/basic';
 import type { PartConfig, PartKind } from '../parts/types';
 import type { VariableType } from './model';
 import type { CodePart } from './partCode';
@@ -51,9 +52,12 @@ export const PIC_PART_CODE: Record<PartKind, PicPartCode> = {
     readings: {},
   },
   button: {
-    setup: () => ['nRBPU = 0;  // PORTB\'s pull-ups, for buttons'],
+    setup: (part) =>
+      toFiveVolts(part)
+        ? [`${trisBit(pin(part))} = 1;  // ${part.name}'s pin is an input`]
+        : ['nRBPU = 0;  // PORTB\'s pull-ups, for buttons'],
     actions: {},
-    readings: { pressed: (part) => ({ code: `${pin(part)} == LOW`, precedence: 3 }) },
+    readings: { pressed: (part) => ({ code: `${pin(part)} == ${toFiveVolts(part) ? 'HIGH' : 'LOW'}`, precedence: 3 }) },
   },
   potentiometer: {
     actions: {},

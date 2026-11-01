@@ -305,6 +305,13 @@ export function App() {
     setParts([...parts, newPart(kind, board.pins, new Set([...serialPins(board), ...pinUsers.keys()]), names)]);
   }
 
+  /** Saves a part's changed settings. A pin that doesn't fit its new variant (a button wired differently) moves to a free one. */
+  function changePart(changed: PartConfig) {
+    const others = parts.filter((part) => part.id !== changed.id);
+    const taken = new Set([...serialPins(board), ...countPinUsers(others, board).keys()]);
+    setParts(parts.map((part) => (part.id === changed.id ? fitPartToBoard(changed, board.pins, [], taken) : part)));
+  }
+
   const errors = diagnostics.filter((d) => d.severity === 'error');
 
   return (
@@ -457,7 +464,7 @@ export function App() {
                 sharedPins={sharedPins}
                 nameProblem={chartProblems.parts.get(part.id)}
                 soundOn={soundOn && !paused}
-                onChange={(changed) => setParts(parts.map((p) => (p.id === part.id ? changed : p)))}
+                onChange={changePart}
                 onRename={(from, to) => setFlowchart((chart) => renameVariable(chart, from, to))}
                 onInput={(value) => circuit.setInput(part.id, value)}
                 onRemove={() => setParts(parts.filter((p) => p.id !== part.id))}
@@ -469,7 +476,7 @@ export function App() {
             <span>Add</span>
             {Object.values(PART_TYPES).map((type) => {
               const noI2c = type.kind === 'lcd' && !board.i2c;
-              const noPin = type.pins.some((partPin) => !board.pins.some(partPin.fits));
+              const noPin = type.pins.some((partPin) => !board.pins.some((pin) => partPin.fits(pin)));
               return (
                 <button
                   key={type.kind}

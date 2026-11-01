@@ -25,6 +25,18 @@ describe('newPart', () => {
   });
 });
 
+test('a button wired to 5 V fits any digital pin; wired to GND, only a pin with a pull-up', () => {
+  const pins = BOARDS.pic16f877a.pins;
+  const button = newPart('button', pins, new Set(), new Set());
+  expect(button).toMatchObject({ pins: { pin: 'RB0' }, variant: 'gnd' });
+  const toFiveVolts = { ...button, variant: '5v', pins: { pin: 'RC0' } };
+  expect(fitPartToBoard(toFiveVolts, pins)).toEqual(toFiveVolts);
+  // Wired to GND again, it moves to a free PORTB pin.
+  expect(fitPartToBoard({ ...toFiveVolts, variant: 'gnd' }, pins, [], new Set(['RB0'])).pins).toEqual({ pin: 'RB1' });
+  // A part saved before buttons had variants is wired to GND.
+  expect(fitPartToBoard({ ...toFiveVolts, variant: undefined }, pins).pins).toEqual({ pin: 'RB0' });
+});
+
 test('fitPartToBoard keeps pins the new board has and moves the rest', () => {
   const sensor = { id: 's', kind: 'ultrasonic' as const, name: 'sensor1', pins: { trig: '9', echo: '44' } };
   expect(fitPartToBoard(sensor, BOARDS.uno.pins).pins).toEqual({ trig: '9', echo: '0' });

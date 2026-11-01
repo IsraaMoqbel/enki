@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import attinyCheckHex from '../../firmware/attiny85-check/attiny85-check.hex?raw';
 import blinkHex from '../../firmware/blink/blink.hex?raw';
+import type { Board } from './board';
 import { BOARDS, samePin } from './boards';
 import { pinToggleTimes } from './measure';
 
@@ -115,5 +116,42 @@ describe('pin tables', () => {
     expect(names('mega', 'digital')).toHaveLength(70);
     expect(names('mega', 'analog')).toHaveLength(16);
     expect(names('mega', 'pwm')).toEqual(['2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '44', '45', '46']);
+  });
+});
+
+describe('inputs on the Uno', () => {
+  // Blink leaves every pin but 13 an input without its pull-up. The program would read them from PIND and PINC.
+  const PIND = 0x29;
+  const PINC = 0x26;
+  /** What `bit` of the register at `address` reads, every 10 ms for `seconds`. */
+  const samples = (board: Board, address: number, bit: number, seconds: number) =>
+    Array.from({ length: Math.round(seconds * 100) }, () => {
+      board.run(0.01);
+      return (board.readMemory(address, 1)[0] >> bit) & 1;
+    });
+  const changes = (levels: number[]) => levels.filter((level, i) => i > 0 && level !== levels[i - 1]).length;
+
+  test('a pin with nothing connected floats, reading HIGH and LOW at random', () => {
+    const levels = samples(BOARDS.uno.create(blinkHex), PIND, 2, 2);
+    // A new level at most every 50 ms.
+    expect(changes(levels)).toBeGreaterThan(5);
+    expect(changes(levels)).toBeLessThanOrEqual(40);
+    // The same each time for the same random numbers.
+    expect(samples(BOARDS.uno.create(blinkHex), PIND, 2, 2)).toEqual(levels);
+  });
+
+  test('a part holds a pin at its level, and a knob’s voltage reads HIGH from 2.5 V', () => {
+    const board = BOARDS.uno.create(blinkHex);
+    board.drive('2', false);
+    expect(samples(board, PIND, 2, 0.5)).not.toContain(1);
+    board.drive('2', true);
+    expect(samples(board, PIND, 2, 0.5)).not.toContain(0);
+    board.drive('2', null);
+    expect(changes(samples(board, PIND, 2, 1))).toBeGreaterThan(0);
+
+    board.setVoltage('A0', 2.6);
+    expect(samples(board, PINC, 0, 0.5)).not.toContain(0);
+    board.setVoltage('A0', 2.4);
+    expect(samples(board, PINC, 0, 0.5)).not.toContain(1);
   });
 });

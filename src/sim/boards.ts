@@ -2,6 +2,7 @@ import { PIC_CLOCK_HZ, type BoardId } from '../../shared/compileApi';
 import { AvrBoard, avrPins, pinInfo, type AvrBoardSpec, type AvrPin } from './avr/avrBoard';
 import { ATMEGA2560, ATMEGA328P, ATTINY85 } from './avr/chips';
 import type { Board, PinInfo, PinName } from './board';
+import { seededRandom } from './inputs';
 import { PIC16F84A, PIC16F877A } from './pic/chips';
 import { PicBoard, picPins } from './pic/picBoard';
 import { loadPicHex } from './pic/picHex';
@@ -21,8 +22,11 @@ export interface BoardModel {
   serial: { tx: PinName; rx: PinName } | null;
   /** For a bare chip: its package and each physical pin's label, from pin 1. A label that starts with a pin's name shows that pin's level. */
   chip?: { package: string; pins: string[] };
-  /** Starts a simulated board running a compiled program. */
-  create(hex: string): Board;
+  /**
+   * Starts a simulated board running a compiled program. Its input pins with nothing connected and no pull-up float,
+   * reading HIGH or LOW at random; `random` gives their voltages, the same ones each time unless the caller says.
+   */
+  create(hex: string, random?: () => number): Board;
 }
 
 // Pin codes follow the Arduino core's variants/*/pins_arduino.h (see avrPins for the format).
@@ -47,7 +51,7 @@ function chipPin(name: string, code: string, extra: { pwm?: boolean; adc?: [numb
 }
 
 function avrBoard(model: Omit<BoardModel, 'language' | 'pins' | 'create'>, spec: AvrBoardSpec): BoardModel {
-  return { ...model, language: 'arduino', pins: spec.pins.map(pinInfo), create: (hex) => new AvrBoard(spec, hex) };
+  return { ...model, language: 'arduino', pins: spec.pins.map(pinInfo), create: (hex, random = seededRandom(1)) => new AvrBoard(spec, hex, random) };
 }
 
 export const BOARDS: Record<BoardId, BoardModel> = {
@@ -127,9 +131,9 @@ export const BOARDS: Record<BoardId, BoardModel> = {
         'VSS', 'VDD', 'RB0 INT', 'RB1', 'RB2', 'RB3', 'RB4', 'RB5', 'RB6', 'RB7',
       ],
     },
-    create: (hex) => {
+    create: (hex, random = seededRandom(1)) => {
       const spec = { chip: PIC16F877A, clockHz: PIC_CLOCK_HZ.pic16f877a };
-      return new PicBoard(spec, loadPicHex(hex, PIC16F877A));
+      return new PicBoard(spec, loadPicHex(hex, PIC16F877A), random);
     },
   },
   // The classic 18-pin PIC on a 4 MHz crystal: two ports and Timer0, no A/D, PWM or I2C.
@@ -147,9 +151,9 @@ export const BOARDS: Record<BoardId, BoardModel> = {
         'RB4', 'RB5', 'RB6', 'RB7', 'VDD', 'OSC2', 'OSC1', 'RA0', 'RA1',
       ],
     },
-    create: (hex) => {
+    create: (hex, random = seededRandom(1)) => {
       const spec = { chip: PIC16F84A, clockHz: PIC_CLOCK_HZ.pic16f84a };
-      return new PicBoard(spec, loadPicHex(hex, PIC16F84A));
+      return new PicBoard(spec, loadPicHex(hex, PIC16F84A), random);
     },
   },
   // The PIC16F877A's pinout and parts with a PIC18's CPU, on a 4 MHz crystal. Its I2C is on RB0 (SDA) and RB1 (SCL).
@@ -169,7 +173,8 @@ export const BOARDS: Record<BoardId, BoardModel> = {
         'VSS', 'VDD', 'RB0 SDA', 'RB1 SCL', 'RB2 INT2', 'RB3', 'RB4', 'RB5', 'RB6', 'RB7',
       ],
     },
-    create: (hex) => new Pic18Board(PIC_CLOCK_HZ.pic18f4550, loadPic18Hex(hex, PIC18F4550)),
+    create: (hex, random = seededRandom(1)) =>
+      new Pic18Board(PIC_CLOCK_HZ.pic18f4550, loadPic18Hex(hex, PIC18F4550), random),
   },
 };
 

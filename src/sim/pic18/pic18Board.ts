@@ -139,7 +139,7 @@ export function pic18f4550Pins(): PinInfo[] {
 export class Pic18Board extends PicBoardBase {
   readonly cpu: Pic18Cpu;
 
-  constructor(clockHz: number, program: Pic18Program) {
+  constructor(clockHz: number, program: Pic18Program, random: (() => number) | null = null) {
     const cpu = new Pic18Cpu(PIC18F4550, program);
     const { config } = program;
     const ports = new PicPorts(cpu, pic18f4550Ports(config));
@@ -160,7 +160,7 @@ export class Pic18Board extends PicBoardBase {
     const peripherals: PicPeripheral[] = [ports, new Timer0(cpu, ports), new Watchdog(cpu, clockHz), adc];
     peripherals.push(timer1, timer3, timer2, ...ccps, usart, mssp);
     cpu.peripherals.push(...peripherals);
-    super({ cpu, clockHz, pins: pic18f4550Pins(), ports, usart, mssp, debugPort: PIC18F4550.debugPort });
+    super({ cpu, clockHz, pins: pic18f4550Pins(), ports, usart, mssp, debugPort: PIC18F4550.debugPort, random });
     this.cpu = cpu;
   }
 }

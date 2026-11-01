@@ -60,10 +60,16 @@ export interface Board {
   isHigh(pin: PinName): boolean;
   /** Calls `listener` each time the program changes what it does with `pin`. Returns a function that stops it. */
   watch(pin: PinName, listener: (level: PinLevel) => void): () => void;
-  /** Connects `pin` to 5 V (true) or ground (false). Null disconnects it, so it reads its pull-up if enabled, else low. */
+  /**
+   * Connects `pin` to 5 V (true) or ground (false). Null disconnects it, so it reads its pull-up if enabled, else it
+   * floats (see BoardModel.create).
+   */
   drive(pin: PinName, level: boolean | null): void;
-  /** Applies a voltage to an analog pin. */
-  setVoltage(pin: PinName, volts: number): void;
+  /**
+   * Applies a voltage to an analog pin, as a knob's wiper does: the A/D measures it, and as a digital input it reads
+   * HIGH from 2.5 V (src/sim/inputs.ts). Null disconnects it.
+   */
+  setVoltage(pin: PinName, volts: number | null): void;
   /** Calls `callback` once `seconds` more of chip time have run. */
   after(seconds: number, callback: () => void): void;
   /** Puts `device` on the I2C bus at a 7-bit address. Returns a function that removes it. Does nothing on a chip without I2C. */

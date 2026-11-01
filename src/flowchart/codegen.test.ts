@@ -265,3 +265,15 @@ test('each line of code knows the block or variable that wrote it, report lines 
     ['}', { block: 'if' }],
   ]);
 });
+
+test('a button wired to 5 V reads HIGH while pressed, with no pull-up', () => {
+  const parts: PartConfig[] = [{ id: 'button', kind: 'button', name: 'button1', pins: { pin: '7' }, variant: '5v' }];
+  const press = chart([{ id: 'if', type: 'if', condition: 'button1.pressed', then: [{ id: 'on', type: 'writePin', pin: '13', level: 'HIGH' }], else: [] }]);
+  const { code } = generateArduino(press, parts);
+  expect(code).toContain('  pinMode(7, INPUT);\n');
+  expect(loopBody(code)[0]).toBe('if (digitalRead(7) == HIGH) {');
+  // Wired to GND, as before.
+  const toGround = generateArduino(press, [{ ...parts[0], variant: 'gnd' }]).code;
+  expect(toGround).toContain('  pinMode(7, INPUT_PULLUP);\n');
+  expect(loopBody(toGround)[0]).toBe('if (digitalRead(7) == LOW) {');
+});

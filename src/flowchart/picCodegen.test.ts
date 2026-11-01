@@ -205,3 +205,12 @@ test('Print starts the serial port, and the value’s type picks the function', 
     'serial_print_number(count > 2);',
   ]);
 });
+
+test('a button wired to 5 V is an input on any pin, without PORTB’s pull-ups, and reads HIGH while pressed', () => {
+  const parts: PartConfig[] = [{ id: 'button', kind: 'button', name: 'button1', pins: { pin: 'RD2' }, variant: '5v' }];
+  const press = chart([{ id: 'if', type: 'if', condition: 'button1.pressed', then: [{ id: 'on', type: 'writePin', pin: 'RB0', level: 'HIGH' }], else: [] }]);
+  const { code } = generatePic(press, parts, { pins, chip: 'pic16f877a' });
+  expect(code).toContain("  TRISD2 = 1;  // button1's pin is an input\n");
+  expect(code).not.toContain('nRBPU');
+  expect(loopBody(code)[0]).toBe('if (RD2 == HIGH) {');
+});

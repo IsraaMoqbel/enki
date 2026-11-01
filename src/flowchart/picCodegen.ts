@@ -265,8 +265,8 @@ function callsIn(expression: Expression): Extract<Expression, { kind: 'call' }>[
 
 /**
  * What stops a flowchart working on a PIC as it does on an Arduino, by block id: a part or function the chip has no
- * peripheral for, a pin used digitally that the A/D's setting makes analog, and brightness on RC1 alongside a servo,
- * which both need CCP2.
+ * peripheral for, a pin used digitally that the A/D's setting makes analog (or that's read as analog too, as an
+ * Arduino can), and brightness on RC1 alongside a servo, which both need CCP2.
  */
 export function picProblems(
   chart: Flowchart,
@@ -309,6 +309,10 @@ export function picProblems(
   const analogProblem = (pin: PinName) =>
     `${pin} is analog on the PIC while ${listed(analogChannels)} ${analogChannels.length > 1 ? 'are' : 'is'} read: ` +
     'the A/D makes a group of pins analog together. Use another pin.';
+  const readAsAnalog = (pin: PinName) => {
+    const channel = analog.channelOf(pin);
+    return channel !== undefined && (analog.wanted & (1 << channel)) !== 0;
+  };
   const servo = parts.some((part) => part.kind === 'servo' && used.has(part.id));
 
   for (const { block } of allBlocks(chart)) {
@@ -322,6 +326,7 @@ export function picProblems(
         continue;
       }
     }
+    const readBothWays: PinName[] = [];
     for (const text of expressionsOf(block)) {
       const parsed = parseExpression(text);
       if (!parsed.ok) continue;
@@ -330,9 +335,20 @@ export function picProblems(
         if (name.includes('.') && part && part.kind !== 'potentiometer') digitalPins.push(...Object.values(part.pins));
         else if (!name.includes('.')) digitalPins.push(name);
       }
+      for (const call of callsIn(parsed.expression)) {
+        const [first] = call.args;
+        if (call.name === 'digitalRead' && first?.kind === 'name' && readAsAnalog(first.name)) readBothWays.push(first.name);
+      }
     }
     const pin = digitalPins.find(madeAnalog);
     if (pin && !problems.has(block.id)) problems.set(block.id, analogProblem(pin));
+    if (readBothWays.length && !problems.has(block.id)) {
+      problems.set(
+        block.id,
+        `On the PIC, ${readBothWays[0]} can’t be read both ways: reading its voltage makes it analog, and digitalRead ` +
+          'reads an analog pin as LOW.',
+      );
+    }
   }
   return problems;
 }

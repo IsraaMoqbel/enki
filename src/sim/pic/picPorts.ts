@@ -1,4 +1,5 @@
 import type { PinLevel, PinName } from '../board';
+import { HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inputs';
 import type { PicChip } from './chips';
 import { INTCON, OPTION_REG, type PicCore, type PicPeripheral } from './picCpu';
 
@@ -93,6 +94,8 @@ export class PicPorts implements PicPeripheral {
   private readonly driven = new Map<PinName, boolean>();
   /** Voltages that parts apply to analog pins. */
   private readonly voltages = new Map<PinName, number>();
+  /** What each pin floats at while nothing holds it (see float); 0 V until then. */
+  private readonly floating = new Map<PinName, number>();
   /** Pins a peripheral drives in place of the port latch (see setPeripheralOutput). */
   private readonly peripheralOutputs = new Map<PinName, { high: boolean; overridesTris: boolean }>();
   /** What each port's pins are at, as the input buffers see them (before analog pins are masked off). */
@@ -223,16 +226,27 @@ export class PicPorts implements PicPeripheral {
     this.update(pin.port);
   }
 
-  /** Applies a voltage to an analog pin, for the ADC. */
-  setVoltage(name: PinName, volts: number): void {
-    this.pin(name);
-    this.voltages.set(name, volts);
+  /** Applies a voltage to an analog pin, for the A/D and the input buffer, or takes it away (null). */
+  setVoltage(name: PinName, volts: number | null): void {
+    const pin = this.pin(name);
+    if (volts === null) this.voltages.delete(name);
+    else this.voltages.set(name, volts);
+    this.update(pin.port);
   }
 
-  /** The voltage at `name`: what a part applies, else 5 V or 0 V as the pin is high or low. */
+  /** Gives every pin a new voltage from `random` to float at while nothing holds it, as a board does now and then. */
+  float(random: () => number): void {
+    for (const pin of this.pins) this.floating.set(pin.name, random() * SUPPLY_VOLTS);
+    this.layout.ports.forEach((_, port) => this.update(port));
+  }
+
+  /** The voltage at `name`: 5 V or 0 V where the chip drives it, else what's connected to it (see inputVolts). */
   voltage(name: PinName): number {
     const pin = this.pin(name);
-    return this.voltages.get(name) ?? (this.inputs[pin.port] & (1 << pin.bit) ? 5 : 0);
+    const level = this.levels.get(name);
+    if (level !== 'input') return level === 'high' ? SUPPLY_VOLTS : 0;
+    const tris = this.cpu.data[this.layout.registers(pin.port).tris] | ~this.layout.trisBits[pin.port];
+    return this.inputVolts(pin, (this.layout.pullUps(this.cpu.data, pin.port) & tris & (1 << pin.bit)) !== 0);
   }
 
   /**
@@ -260,13 +274,17 @@ export class PicPorts implements PicPeripheral {
     return (this.inputs[port] & ~this.analog[port]) | (this.cpu.data[this.layout.registers(port).port] & control);
   }
 
+  private inputVolts(pin: PortPin, pullUp: boolean): number {
+    return inputVolts(this.driven.get(pin.name), this.voltages.get(pin.name), pullUp, this.floating.get(pin.name));
+  }
+
   private updatePullUps(): void {
     this.layout.ports.forEach((_, port) => this.update(port));
   }
 
   /**
    * Works out what each pin of `port` does and is at, after something changed: an output drives its latch bit; an
-   * input is at what a part drives it to, else its pull-up, else low. Tells watchers and input listeners what changed.
+   * input reads its voltage (see inputVolts). Tells watchers and input listeners what changed.
    */
   private update(port: number): void {
     const { data } = this.cpu;
@@ -285,7 +303,7 @@ export class PicPorts implements PicPeripheral {
       const outputHigh = peripheral ? peripheral.high : (latch & bit) !== 0;
       const output = (peripheral?.overridesTris || !(tris & bit)) && !(pin.openDrain && outputHigh);
       const level: PinLevel = output ? (outputHigh ? 'high' : 'low') : 'input';
-      const high = output ? level === 'high' : (this.driven.get(pin.name) ?? (pullUps & bit) !== 0);
+      const high = output ? level === 'high' : this.inputVolts(pin, (pullUps & bit) !== 0) >= HIGH_FROM_VOLTS;
       if (high) inputs |= bit;
       if (this.levels.get(pin.name) !== level) {
         this.levels.set(pin.name, level);

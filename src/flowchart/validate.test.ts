@@ -175,6 +175,18 @@ describe('on the PIC', () => {
     expect(validateChart(unoLoop, uno, [{ ...knob, pins: { pin: 'A3' } }]).blocks.size).toBe(0);
   });
 
+  test('a knob’s pin can’t be read both as analog and with digitalRead', () => {
+    const loop: Block[] = [
+      { id: 'read', type: 'delay', milliseconds: 'knob1.position' },
+      { id: 'both', type: 'if', condition: 'digitalRead(RA3) == HIGH', then: [], else: [] },
+    ];
+    const { blocks } = validateChart({ variables: [], setup: [], loop }, pic, [knob]);
+    expect([...blocks.keys()]).toEqual(['both']);
+    expect(blocks.get('both')).toContain('RA3 can’t be read both ways');
+    // Read only digitally, RA3 stays digital and reads the knob's voltage, as on an Arduino.
+    expect(validateChart({ variables: [], setup: [], loop: loop.slice(1) }, pic, [knob]).blocks.size).toBe(0);
+  });
+
   test('brightness on RC1 can’t share CCP2 with a servo', () => {
     const parts: PartConfig[] = [
       { id: 'led', kind: 'led', name: 'lamp', pins: { pin: 'RC1' } },

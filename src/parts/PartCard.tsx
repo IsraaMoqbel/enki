@@ -90,7 +90,7 @@ export function PartCard(props: Props) {
                   value={part.pins[partPin.id]}
                   onChange={(event) => onChange({ ...part, pins: { ...part.pins, [partPin.id]: event.target.value } })}
                 >
-                  {board.pins.filter(partPin.fits).map((pin) => (
+                  {board.pins.filter((pin) => partPin.fits(pin, part.variant)).map((pin) => (
                     <option key={pin.name} value={pin.name}>
                       {pin.pwm ? `${pin.name} ~` : pin.name}
                     </option>
@@ -146,7 +146,7 @@ export function PartCard(props: Props) {
             {shared.length === 1 ? `Pin ${shared[0]} is` : `Pins ${shared.join(', ')} are`} also used by another part.
           </p>
         )}
-        <p className="wiring">{type.wiring}</p>
+        <p className="wiring">{type.variants?.find((variant) => variant.id === part.variant)?.wiring ?? type.wiring}</p>
       </div>
     </article>
   );

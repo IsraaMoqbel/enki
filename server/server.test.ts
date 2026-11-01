@@ -803,6 +803,67 @@ void main(void) {
       }
     });
 
+    // Roadmap week 24: a button to 5 V brings its own pull-down resistor, so it works on pins without a pull-up.
+    test('a button wired to 5 V lights an LED while it’s pressed', async () => {
+      const parts = onBoard([
+        { id: 'button', kind: 'button', name: 'button1', pins: { pin: '12' }, variant: '5v' },
+        { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } },
+      ]);
+      const chart: Flowchart = {
+        variables: [],
+        setup: [],
+        loop: [
+          {
+            id: 'check',
+            type: 'if',
+            condition: 'button1.pressed',
+            then: [{ id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }],
+            else: [{ id: 'off', type: 'partAction', partId: 'led', action: 'off', settings: {} }],
+          },
+        ],
+      };
+      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, chart, parts)), parts);
+      /** Whether the LED is lit every 50 ms for half a second, past several changes of a floating pin. */
+      const lit = () =>
+        Array.from({ length: 10 }, () => {
+          circuit.board.run(0.05);
+          return circuit.board.isHigh(parts[1].pins.pin);
+        });
+
+      for (const pressed of [false, true, false, true]) {
+        circuit.setInput('button', Number(pressed));
+        expect(lit(), `pressed: ${pressed}, on ${parts[0].pins.pin}`).toEqual(Array(10).fill(pressed));
+      }
+    });
+
+    test.skipIf(bare)('digitalRead on a knob’s pin reads HIGH from half way', async () => {
+      const parts = onBoard([
+        { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A0' }, value: 0 },
+        { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } },
+      ]);
+      const knobPin = parts[0].pins.pin;
+      const chart: Flowchart = {
+        variables: [],
+        setup: [],
+        loop: [
+          {
+            id: 'check',
+            type: 'if',
+            condition: `digitalRead(${knobPin}) == HIGH`,
+            then: [{ id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }],
+            else: [{ id: 'off', type: 'partAction', partId: 'led', action: 'off', settings: {} }],
+          },
+        ],
+      };
+      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, chart, parts)), parts);
+
+      for (const [position, high] of [[0, false], [600, true], [400, false], [1023, true]] as const) {
+        circuit.setInput('knob', position);
+        circuit.board.run(0.1);
+        expect(circuit.board.isHigh(parts[1].pins.pin), `knob at ${position} on ${knobPin}`).toBe(high);
+      }
+    });
+
     test.skipIf(tiny || bare)('every kind of part block and reading works', async () => {
       const parts = onBoard(ALL_PART_BLOCKS.parts);
       const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, ALL_PART_BLOCKS.chart, parts)), parts);

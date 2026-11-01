@@ -1,4 +1,5 @@
 import type { Board, I2cDevice, PinInfo, PinLevel, PinName } from '../board';
+import { FLOAT_SECONDS } from '../inputs';
 import { Adc } from './adc';
 import { Ccp } from './ccp';
 import type { PicChip } from './chips';
@@ -62,6 +63,8 @@ export interface PicBoardParts {
   mssp: Mssp | null;
   /** Three unimplemented addresses where code made from a flowchart in debug mode reports each block. */
   debugPort: number;
+  /** Makes pins with nothing holding them float (see BoardModel.create); without it, they're at 0 V, as in MPLAB X. */
+  random: (() => number) | null;
 }
 
 /**
@@ -82,7 +85,7 @@ export class PicBoardBase implements Board {
   private blockListener: ((index: number) => boolean) | null = null;
   private pauseRequested = false;
 
-  constructor({ cpu, clockHz, pins, ports, usart, mssp, debugPort }: PicBoardParts) {
+  constructor({ cpu, clockHz, pins, ports, usart, mssp, debugPort, random }: PicBoardParts) {
     this.core = cpu;
     this.clockHz = clockHz;
     this.pins = pins;
@@ -99,6 +102,14 @@ export class PicBoardBase implements Board {
     cpu.writeHooks[debugPort + 2] = () => {
       if (this.blockListener?.(low | (high << 8))) this.pauseRequested = true;
     };
+
+    if (random) {
+      const float = () => {
+        ports.float(random);
+        this.after(FLOAT_SECONDS, float);
+      };
+      float();
+    }
   }
 
   get timeSeconds(): number {
@@ -140,7 +151,7 @@ export class PicBoardBase implements Board {
     this.ports.drive(pin, level);
   }
 
-  setVoltage(pin: PinName, volts: number): void {
+  setVoltage(pin: PinName, volts: number | null): void {
     if (!this.pins.find((info) => info.name === pin)?.analog) throw new RangeError(`Pin ${pin} is not an analog input`);
     this.ports.setVoltage(pin, volts);
   }
@@ -173,7 +184,7 @@ export class PicBoardBase implements Board {
 export class PicBoard extends PicBoardBase {
   readonly cpu: PicCpu;
 
-  constructor(spec: PicBoardSpec, program: PicProgram) {
+  constructor(spec: PicBoardSpec, program: PicProgram, random: (() => number) | null = null) {
     const { chip, clockHz } = spec;
     const cpu = new PicCpu(chip, program);
     const ports = new PicPorts(cpu, pic16Ports(chip));
@@ -192,7 +203,7 @@ export class PicBoard extends PicBoardBase {
     const timer0 = new Timer0(cpu, clockHz, ports);
     const peripherals: (PicPeripheral | null)[] = [ports, timer0, timer1, timer2, adc, ...ccps, usart, mssp];
     for (const peripheral of peripherals) if (peripheral) cpu.peripherals.push(peripheral);
-    super({ cpu, clockHz, pins: picPins(chip), ports, usart, mssp, debugPort: chip.debugPort });
+    super({ cpu, clockHz, pins: picPins(chip), ports, usart, mssp, debugPort: chip.debugPort, random });
     this.cpu = cpu;
   }
 }

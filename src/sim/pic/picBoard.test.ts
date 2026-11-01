@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'vitest';
+import type { PartConfig } from '../../parts/types';
 import { Circuit } from '../circuit';
-import { PIC16F84A } from './chips';
+import { seededRandom } from '../inputs';
+import { PIC16F84A, PIC16F877A } from './chips';
 import { PicBoard } from './picBoard';
 import { ERASED } from './picHex';
 import { INTCON, STATUS } from './picCpu';
 import { assemble } from './testAssembler';
-import { changes, intervals, pic, withInterrupts } from './testBoard';
+import { CONFIG, changes, intervals, pic, withInterrupts } from './testBoard';
 import { TMR0 } from './timer0';
 
 // Section numbers are from the PIC16F87XA datasheet (DS39582B). Timing tests run a 4 MHz crystal, so an instruction
@@ -182,6 +184,41 @@ describe('pins', () => {
     board.run(0.001);
     expect(board.cpu.read(0x21)).toBe(0x40);
     expect(board.cpu.read(0x20)).toBe(0x02);
+  });
+
+  test('on a board that floats them, inputs with nothing holding them read at random; pull-ups and parts hold them', () => {
+    const { words } = assemble(`
+        bsf status, rp0
+        movlw 0x06
+        movwf adcon1 ; PORTA digital
+        bcf option_reg, 7 ; PORTB's pull-ups on
+        bcf status, rp0
+      loop:
+        ${COPY_PORTS}`);
+    const board = new PicBoard({ chip: PIC16F877A, clockHz: 4_000_000 }, { words, config: CONFIG }, seededRandom(1));
+    const parts: PartConfig[] = [
+      { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'RA0' }, value: 1023 },
+      { id: 'button', kind: 'button', name: 'button1', pins: { pin: 'RA1' }, variant: '5v' },
+    ];
+    const circuit = new Circuit(board, parts);
+    /** PORTA and PORTB as the program reads them, every 10 ms for a second. */
+    const reads = () =>
+      Array.from({ length: 100 }, () => {
+        board.run(0.01);
+        return [board.cpu.read(0x20), board.cpu.read(0x21)];
+      });
+
+    let ports = reads();
+    // The knob at 5 V reads high, and the released button's pull-down holds RA1 low; RA2–RA5 float.
+    expect(new Set(ports.map(([porta]) => porta & 0x03))).toEqual(new Set([0x01]));
+    expect(new Set(ports.map(([porta]) => porta >> 2)).size).toBeGreaterThan(4);
+    expect(new Set(ports.map(([, portb]) => portb))).toEqual(new Set([0xff]));
+
+    // Below 2.5 V, the knob reads low; the pressed button reads high.
+    circuit.setInput('knob', 500);
+    circuit.setInput('button', 1);
+    ports = reads();
+    expect(new Set(ports.map(([porta]) => porta & 0x03))).toEqual(new Set([0x02]));
   });
 
   test('PORTA’s analog pins read as 0 until ADCON1 makes them digital (section 4.1)', () => {

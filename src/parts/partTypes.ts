@@ -40,7 +40,7 @@ export function newPart(
   const taken = new Set(used);
   const pins: Record<string, PinName> = {};
   for (const partPin of type.pins) {
-    const choices = boardPins.filter(partPin.fits);
+    const choices = boardPins.filter((pin) => partPin.fits(pin));
     const pin = choices.find((p) => !taken.has(p.name)) ?? choices[0];
     pins[partPin.id] = pin.name;
     taken.add(pin.name);
@@ -69,10 +69,11 @@ export function fitPartToBoard(
 ): PartConfig {
   const pins = { ...part.pins };
   for (const partPin of PART_TYPES[part.kind].pins) {
-    const fits = (name: PinName | undefined) => boardPins.some((pin) => pin.name === name && partPin.fits(pin));
+    const fits = (name: PinName | undefined) =>
+      boardPins.some((pin) => pin.name === name && partPin.fits(pin, part.variant));
     if (!fits(pins[partPin.id])) {
       const same = samePin(pins[partPin.id], from, boardPins);
-      const choices = boardPins.filter(partPin.fits);
+      const choices = boardPins.filter((pin) => partPin.fits(pin, part.variant));
       // With no pin that fits (a knob on a chip with no A/D), the part keeps its pin and isn't connected.
       const free = choices.find((pin) => !taken.has(pin.name)) ?? choices[0];
       if (fits(same) || free) pins[partPin.id] = fits(same) ? same! : free.name;

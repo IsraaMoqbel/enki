@@ -33,7 +33,8 @@ export interface PartPin {
   id: string;
   /** The pin's name on the part, such as "TRIG" or "A". */
   label: string;
-  fits(pin: PinInfo): boolean;
+  /** Whether the part's pin can connect to `pin`, for the part's `variant` (left out: the first). */
+  fits(pin: PinInfo, variant?: string): boolean;
 }
 
 export interface PartType {
@@ -47,7 +48,7 @@ export interface PartType {
   pins: PartPin[];
   /** A setting the user adjusts while the program runs, such as a knob position. */
   value?: { initial: number; min: number; max: number; unit?: string };
-  /** Versions of the part to choose from. The first is the default. */
-  variants?: { id: string; name: string }[];
+  /** Versions of the part to choose from, each with its own wiring text if it's wired differently. The first is the default. */
+  variants?: { id: string; name: string; wiring?: string }[];
   connect(board: Board, part: PartConfig): ConnectedPart;
 }

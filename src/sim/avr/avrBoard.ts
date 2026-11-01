@@ -11,6 +11,7 @@ import {
   type TWIEventHandler,
 } from 'avr8js';
 import type { Board, I2cDevice, PinInfo, PinLevel, PinName } from '../board';
+import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inputs';
 import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
 
@@ -86,12 +87,19 @@ export class AvrBoard implements Board {
   private readonly ports = new Map<string, AVRIOPort>();
   private readonly pinTable = new Map<PinName, AvrPin>();
   private readonly pinsByPort = new Map<string, AvrPin[]>();
-  /** Levels that parts apply to pins. Other input pins read their pull-up. */
+  /** Analog-only pins, such as the Nano's A6 and A7. */
+  private readonly portless: AvrPin[] = [];
+  /** Levels that parts connect pins to, as a pressed button does. */
   private readonly driven = new Map<PinName, boolean>();
+  /** Voltages that parts apply to analog pins. */
+  private readonly applied = new Map<PinName, number>();
+  /** What each pin floats at while nothing holds it (see BoardModel.create). */
+  private readonly floating = new Map<PinName, number>();
   private blockListener: ((index: number) => boolean) | null = null;
   private pauseRequested = false;
 
-  constructor(spec: AvrBoardSpec, hex: string) {
+  /** `random` makes pins with nothing holding them float (see BoardModel.create); without it, they're at 0 V. */
+  constructor(spec: AvrBoardSpec, hex: string, random: (() => number) | null = null) {
     const { chip } = spec;
     const flash = new Uint16Array(chip.flashBytes / 2);
     loadIntelHex(hex, new Uint8Array(flash.buffer));
@@ -101,6 +109,7 @@ export class AvrBoard implements Board {
     for (const pin of spec.pins) {
       this.pinTable.set(pin.name, pin);
       if (pin.port) this.pinsByPort.set(pin.port, [...(this.pinsByPort.get(pin.port) ?? []), pin]);
+      else this.portless.push(pin);
     }
 
     // Peripherals hook into the CPU when constructed. Arduino's millis() and delay() need timer 0.
@@ -137,6 +146,16 @@ export class AvrBoard implements Board {
       if (this.blockListener?.(index)) this.pauseRequested = true;
       return false;
     };
+
+    if (random) {
+      const float = () => {
+        for (const name of this.pinTable.keys()) this.floating.set(name, random() * SUPPLY_VOLTS);
+        for (const letter of this.ports.keys()) this.updateInputs(letter);
+        this.updateInputs(null);
+        this.cpu.addClockEvent(float, Math.round(FLOAT_SECONDS * this.clockHz));
+      };
+      float();
+    }
   }
 
   get timeSeconds(): number {
@@ -191,10 +210,12 @@ export class AvrBoard implements Board {
     this.updateInputs(letter);
   }
 
-  setVoltage(name: PinName, volts: number): void {
-    const channel = this.pinTable.get(name)?.adcChannel;
-    if (channel === undefined) throw new RangeError(`Pin ${name} is not an analog input`);
-    this.adc.channelValues[channel] = volts;
+  setVoltage(name: PinName, volts: number | null): void {
+    const pin = this.pinTable.get(name);
+    if (pin?.adcChannel === undefined) throw new RangeError(`Pin ${name} is not an analog input`);
+    if (volts === null) this.applied.delete(name);
+    else this.applied.set(name, volts);
+    this.updateInputs(pin.port ?? null);
   }
 
   after(seconds: number, callback: () => void): void {
@@ -231,12 +252,21 @@ export class AvrBoard implements Board {
     if (byte !== undefined && !this.usart!.writeByte(byte)) this.serialInput.length = 0;
   }
 
-  /** Sets what each pin on a port reads as an input: the level a part drives, else its pull-up, else low. */
-  private updateInputs(letter: string) {
-    const port = this.ports.get(letter)!;
-    for (const pin of this.pinsByPort.get(letter) ?? []) {
-      const level = this.driven.get(pin.name) ?? port.pinState(pin.bit!) === PinState.InputPullUp;
-      port.setPin(pin.bit!, level);
+  /**
+   * Works out the voltage at each pin of a port (null: the analog-only pins), for what it reads as an input and what
+   * the A/D measures: what the program drives it to, else what's connected to it (see inputVolts).
+   */
+  private updateInputs(letter: string | null) {
+    const port = letter === null ? undefined : this.ports.get(letter)!;
+    const pins = letter === null ? this.portless : (this.pinsByPort.get(letter) ?? []);
+    for (const pin of pins) {
+      const state = port ? port.pinState(pin.bit!) : PinState.Input;
+      const pullUp = state === PinState.InputPullUp;
+      let volts = inputVolts(this.driven.get(pin.name), this.applied.get(pin.name), pullUp, this.floating.get(pin.name));
+      if (state === PinState.High) volts = SUPPLY_VOLTS;
+      if (state === PinState.Low) volts = 0;
+      port?.setPin(pin.bit!, volts >= HIGH_FROM_VOLTS);
+      if (pin.adcChannel !== undefined) this.adc.channelValues[pin.adcChannel] = volts;
     }
   }
 

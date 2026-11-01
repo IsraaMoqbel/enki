@@ -1,3 +1,4 @@
+import { toFiveVolts } from '../parts/basic';
 import type { PinInfo } from '../sim/board';
 import type { PartConfig, PartKind } from '../parts/types';
 import type { VariableType } from './model';
@@ -115,11 +116,19 @@ export const PART_CODE: Record<PartKind, PartCode> = {
     ],
     readings: [],
   },
+  // Wired to GND, a button needs the pin's pull-up and reads LOW while pressed; wired to 5 V, it has a pull-down
+  // resistor and reads HIGH.
   button: {
-    setup: (part) => [`pinMode(${pin(part)}, INPUT_PULLUP);`],
+    setup: (part) => [`pinMode(${pin(part)}, ${toFiveVolts(part) ? 'INPUT' : 'INPUT_PULLUP'});`],
     actions: [],
     readings: [
-      { id: 'pressed', description: 'true while pressed', type: 'boolean', code: (part) => `digitalRead(${pin(part)}) == LOW`, precedence: 3 },
+      {
+        id: 'pressed',
+        description: 'true while pressed',
+        type: 'boolean',
+        code: (part) => `digitalRead(${pin(part)}) == ${toFiveVolts(part) ? 'HIGH' : 'LOW'}`,
+        precedence: 3,
+      },
     ],
   },
   potentiometer: {

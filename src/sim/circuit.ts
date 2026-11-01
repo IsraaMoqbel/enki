@@ -53,7 +53,7 @@ export class Circuit {
   private fits(part: PartConfig): boolean {
     return PART_TYPES[part.kind].pins.every((partPin) => {
       const pin = this.board.pins.find((p) => p.name === part.pins[partPin.id]);
-      return pin !== undefined && partPin.fits(pin);
+      return pin !== undefined && partPin.fits(pin, part.variant);
     });
   }
 }

@@ -60,7 +60,8 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
 
   useEffect(() => {
     if (!program) return;
-    const running = new Circuit(BOARDS[program.board].create(program.hex), latest.current.parts);
+    // Floating pins read differently each run, as on a real chip.
+    const running = new Circuit(BOARDS[program.board].create(program.hex, Math.random), latest.current.parts);
     const debug = program.debug ? new FlowchartDebugger(running.board, program.debug) : null;
     if (debug) debug.breakpoints = latest.current.breakpoints;
     circuit.current = running;
