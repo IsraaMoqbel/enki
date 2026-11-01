@@ -1,7 +1,8 @@
 /*
- * Enki's library: enki_start() and the interrupt routine, for the PIC16F877A on a 4 MHz crystal, where an instruction
- * cycle is a microsecond. Each library file is its own object in an archive, so a program links only what it uses:
- * SDCC gives every function RAM of its own, and the chip has little.
+ * Enki's library: enki_start() and the interrupt routine, for the PIC16F877A and PIC18F4550 on a 4 MHz crystal, where
+ * an instruction cycle is a microsecond. Each library file is its own object in an archive, so a program links only
+ * what it uses: SDCC gives every function RAM of its own, and a PIC16 has little. A PIC18 answers every interrupt at
+ * 0x0008 while RCON's IPEN is clear, as it is from reset.
  */
 #include "enki_private.h"
 
@@ -35,7 +36,11 @@ volatile unsigned char enki_servo_step;
 static volatile unsigned int servo_used;
 #endif
 
+#ifdef __SDCC_pic16
+void enki_isr(void) __interrupt(1) {
+#else
 void enki_isr(void) __interrupt {
+#endif
 #ifdef ENKI_HAS_CCP
   unsigned int wait;
   unsigned char servo;
@@ -92,12 +97,16 @@ void enki_isr(void) __interrupt {
     }
     tone_add = enki_tone_left == 1 ? enki_tone_last_reload : enki_tone_reload;
     // ADDWF TMR0 keeps the counts since the overflow, so the period doesn't depend on how long this took to start.
+#ifdef __SDCC_pic16
+    TMR0L += tone_add;
+#else
     __asm
       BANKSEL _tone_add
       MOVF    _tone_add, W
       BANKSEL TMR0
       ADDWF   TMR0, F
     __endasm;
+#endif
   }
 }
 

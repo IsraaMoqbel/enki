@@ -4,9 +4,22 @@
 
 #include <enki.h>
 
-/* A pin's port register's address, reached through FSR. */
+/*
+ * A pin's port register, the latch its output is written to, and its TRIS register, by address, reached through an
+ * FSR. A PIC16 writes outputs to the port itself. A PIC18 writes them to LATx, as writing PORTx reads the pins first;
+ * its registers are all at 0xF00 and up, so each is kept as the low byte of its address.
+ */
+#ifdef __SDCC_pic16
+#define PORT_ADDRESS(pin) (0x80 + ((pin) >> 3))
+#define LAT_ADDRESS(pin) (0x89 + ((pin) >> 3))
+#define TRIS_ADDRESS(pin) (0x92 + ((pin) >> 3))
+#define PORT(address) (*(volatile __data unsigned char *)(0xF00 | (address)))
+#else
 #define PORT_ADDRESS(pin) (0x05 + ((pin) >> 3))
+#define LAT_ADDRESS(pin) PORT_ADDRESS(pin)
+#define TRIS_ADDRESS(pin) (0x85 + ((pin) >> 3))
 #define PORT(address) (*(volatile __data unsigned char *)(address))
+#endif
 
 /* pins.c */
 unsigned char enki_mask(unsigned char pin);

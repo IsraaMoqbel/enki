@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { CompileRequest } from '../shared/compileApi.ts';
-import { compileSketch, isBoardId } from './compile.ts';
+import { compileSketch, isTargetId } from './compile.ts';
 
 const PORT = Number(process.env.PORT ?? 3001);
 const MAX_BODY_BYTES = 100_000;
@@ -38,7 +38,7 @@ async function handleCompile(req: IncomingMessage, res: ServerResponse) {
 function parseRequest(body: string): CompileRequest | null {
   try {
     const { board, source, symbols } = JSON.parse(body);
-    if (!isBoardId(board) || typeof source !== 'string') return null;
+    if (!isTargetId(board) || typeof source !== 'string') return null;
     return { board, source, symbols: symbols === true };
   } catch {
     return null;

@@ -4,17 +4,17 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  BOARD_IDS,
   PIC_CLOCK_HZ,
-  type BoardId,
+  TARGET_IDS,
   type CompileResponse,
   type Diagnostic,
-  type PicBoardId,
+  type PicTargetId,
+  type TargetId,
   type VariableLocation,
 } from '../shared/compileApi.ts';
 
 /** Arduino boards, by the FQBN arduino-cli compiles for. */
-const FQBN: Record<Exclude<BoardId, PicBoardId>, string> = {
+const FQBN: Record<Exclude<TargetId, PicTargetId>, string> = {
   uno: 'arduino:avr:uno',
   nano: 'arduino:avr:nano:cpu=atmega328',
   mega: 'arduino:avr:mega:cpu=atmega2560',
@@ -25,11 +25,16 @@ const FQBN: Record<Exclude<BoardId, PicBoardId>, string> = {
 };
 
 /** PIC boards, by the processor SDCC compiles for. */
-const PIC_PROCESSOR: Record<PicBoardId, string> = { pic16f877a: '16f877a', pic16f84a: '16f84a' };
+const PIC_PROCESSOR: Record<PicTargetId, string> = {
+  pic16f877a: '16f877a',
+  pic16f84a: '16f84a',
+  pic18f4550: '18f4550',
+};
 /** Each PIC's RAM in bytes and program memory in words, for saying what a program didn't fit in. */
-const PIC_MEMORY: Record<PicBoardId, { ram: number; program: number }> = {
+const PIC_MEMORY: Record<PicTargetId, { ram: number; program: number }> = {
   pic16f877a: { ram: 368, program: 8192 },
   pic16f84a: { ram: 68, program: 1024 },
+  pic18f4550: { ram: 2048, program: 16384 },
 };
 
 const ARDUINO_CLI = process.env.ARDUINO_CLI ?? 'arduino-cli';
@@ -38,19 +43,20 @@ const SDCC = process.env.SDCC ?? 'sdcc';
 const GPASM = process.env.GPASM ?? 'gpasm';
 const GPLINK = process.env.GPLINK ?? 'gplink';
 const GPLIB = process.env.GPLIB ?? 'gplib';
-/** SDCC's own PIC14 library (libsdcc.lib), for arithmetic the chip has no instructions for. */
+/** SDCC's own libsdcc.lib for its PIC14 and PIC16 (PIC18) ports: arithmetic the chips have no instructions for. */
 const SDCC_PIC14_LIB = process.env.SDCC_PIC14_LIB ?? '/opt/sdcc/share/sdcc/lib/pic14';
+const SDCC_PIC16_LIB = process.env.SDCC_PIC16_LIB ?? '/opt/sdcc/share/sdcc/lib/pic16';
 /**
- * Enki's PIC files: the headers programs include, the register definitions libsdcc needs, the library (lib/), and the
- * equates and linker script gputils needs.
+ * Enki's PIC files: the headers programs include, the register definitions libsdcc needs, the library (lib/), the
+ * PIC18's start-up code, and the equates and linker scripts gputils needs.
  */
 const PIC_DIR = fileURLToPath(new URL('pic/', import.meta.url));
 const TIMEOUT_MS = 60_000;
 // AVR programs put data memory at this address in the compiled file, to tell it apart from program memory.
 const AVR_DATA_OFFSET = 0x800000;
 
-export function isBoardId(value: unknown): value is BoardId {
-  return (BOARD_IDS as readonly unknown[]).includes(value);
+export function isTargetId(value: unknown): value is TargetId {
+  return (TARGET_IDS as readonly unknown[]).includes(value);
 }
 
 /**
@@ -58,12 +64,17 @@ export function isBoardId(value: unknown): value is BoardId {
  * errors are a normal result; it throws only if the compiler can't run. With `symbols`, also returns where an
  * Arduino sketch's global variables are in memory.
  */
-export async function compileSketch(source: string, board: BoardId, symbols = false): Promise<CompileResponse> {
-  return isPicBoard(board) ? compilePic(source, board, symbols) : compileArduino(source, board, symbols);
+export async function compileSketch(source: string, board: TargetId, symbols = false): Promise<CompileResponse> {
+  return isPic(board) ? compilePic(source, board, symbols) : compileArduino(source, board, symbols);
 }
 
-function isPicBoard(board: BoardId): board is PicBoardId {
+function isPic(board: TargetId): board is PicTargetId {
   return Object.hasOwn(PIC_CLOCK_HZ, board);
+}
+
+/** Whether SDCC compiles for the chip with its PIC16 port, which is for the PIC18 family. */
+function isPic18(board: PicTargetId): boolean {
+  return PIC_PROCESSOR[board].startsWith('18');
 }
 
 async function compileArduino(source: string, board: keyof typeof FQBN, symbols: boolean): Promise<CompileResponse> {
@@ -101,7 +112,7 @@ export function parseSymbols(output: string): Record<string, VariableLocation> {
  * Compiles a C program for a PIC with SDCC, together with Enki's runtime (server/pic), then assembles and links it
  * with gputils.
  */
-async function compilePic(source: string, board: PicBoardId, symbols: boolean): Promise<CompileResponse> {
+async function compilePic(source: string, board: PicTargetId, symbols: boolean): Promise<CompileResponse> {
   const processor = PIC_PROCESSOR[board];
   const library = await picLibrary(board);
   const workDir = await mkdtemp(join(tmpdir(), 'enki-'));
@@ -114,10 +125,12 @@ async function compilePic(source: string, board: PicBoardId, symbols: boolean): 
     const assembled = await run(GPASM, ['-c', '-I', PIC_DIR, '-o', 'sketch.o', 'sketch.asm'], workDir);
     if (assembled.failed) return { ok: false, diagnostics, output: assembled.output };
     const lkr = join(PIC_DIR, `${processor}.lkr`);
-    const registers = join(library, `registers-${processor}.o`);
-    const objects = ['sketch.o', registers, join(library, 'enki.lib'), 'libsdcc.lib'];
+    // Every program links the chip's registers (and on a PIC18, Enki's start-up code); the libraries give what's used.
+    const objects = ['sketch.o', ...picObjects(board).map((object) => join(library, object))];
+    objects.push(join(library, 'enki.lib'), 'libsdcc.lib');
+    const sdccLibrary = isPic18(board) ? SDCC_PIC16_LIB : SDCC_PIC14_LIB;
     // -m writes a map of where everything went, which has the variables' addresses.
-    const linked = await run(GPLINK, ['-w', '-m', '-s', lkr, '-I', SDCC_PIC14_LIB, '-o', 'sketch.hex', ...objects], workDir);
+    const linked = await run(GPLINK, ['-w', '-m', '-s', lkr, '-I', sdccLibrary, '-o', 'sketch.hex', ...objects], workDir);
     if (linked.failed) return { ok: false, diagnostics, output: explainLinkError(linked.output, board) };
     const hex = await readFile(join(workDir, 'sketch.hex'), 'utf8');
     if (!symbols) return { ok: true, hex, diagnostics };
@@ -129,24 +142,31 @@ async function compilePic(source: string, board: PicBoardId, symbols: boolean): 
 }
 
 /**
- * SDCC's options for a board. delay_ms.c times its loops by _XTAL_FREQ, the board's crystal. --no-pcode-opt turns off
- * the PIC14 port's pCode optimizer, which SDCC itself calls "slightly faulty": in 4.5.0 it drops loads of W that are
- * still needed, which turned `256 - period` into `256 - count` in tone.c.
+ * SDCC's options for a board: its PIC14 port for the PIC16 chips, its PIC16 port for the PIC18F4550. delay_ms.c times
+ * its loops by _XTAL_FREQ, the board's crystal. --no-pcode-opt turns off the PIC14 port's pCode optimizer, which SDCC
+ * itself calls "slightly faulty": in 4.5.0 it drops loads of W that are still needed, which turned `256 - period` into
+ * `256 - count` in tone.c.
  */
-function sdccOptions(board: PicBoardId): string[] {
+function sdccOptions(board: PicTargetId): string[] {
   const include = join(PIC_DIR, 'include');
   const clock = `-D_XTAL_FREQ=${PIC_CLOCK_HZ[board]}`;
-  return ['-mpic14', `-p${PIC_PROCESSOR[board]}`, '--no-warn-non-free', '--no-pcode-opt', '-I', include, clock];
+  const port = isPic18(board) ? ['-mpic16'] : ['-mpic14', '--no-pcode-opt'];
+  return [...port, `-p${PIC_PROCESSOR[board]}`, '--no-warn-non-free', '-I', include, clock];
 }
 
-const picLibraries = new Map<PicBoardId, Promise<string>>();
+/** The objects every program for a board links, from its library folder: its registers, and a PIC18's start-up code. */
+function picObjects(board: PicTargetId): string[] {
+  return [`registers-${PIC_PROCESSOR[board]}.o`, ...(isPic18(board) ? ['startup18.o'] : [])];
+}
+
+const picLibraries = new Map<PicTargetId, Promise<string>>();
 
 /**
  * Builds Enki's PIC library for a board once per server: each file in server/pic/lib becomes an object in enki.lib,
  * so gplink takes only the ones a program uses (SDCC gives every function RAM of its own, and the chip has little),
  * and the chip's registers-<processor>.c becomes an object every program links. Returns the folder they're in.
  */
-function picLibrary(board: PicBoardId): Promise<string> {
+function picLibrary(board: PicTargetId): Promise<string> {
   let library = picLibraries.get(board);
   if (!library) {
     library = buildPicLibrary(board);
@@ -157,7 +177,7 @@ function picLibrary(board: PicBoardId): Promise<string> {
   return library;
 }
 
-async function buildPicLibrary(board: PicBoardId): Promise<string> {
+async function buildPicLibrary(board: PicTargetId): Promise<string> {
   const folder = await mkdtemp(join(tmpdir(), `enki-${board}-`));
   const sources = (await readdir(join(PIC_DIR, 'lib'))).filter((file) => file.endsWith('.c'));
   const build = async (source: string) => {
@@ -169,7 +189,7 @@ async function buildPicLibrary(board: PicBoardId): Promise<string> {
     return `${name}.o`;
   };
   const objects = await Promise.all(sources.map((file) => build(join(PIC_DIR, 'lib', file))));
-  await build(join(PIC_DIR, `registers-${PIC_PROCESSOR[board]}.c`));
+  await Promise.all(picObjects(board).map((object) => build(join(PIC_DIR, `${basename(object, '.o')}.c`))));
   const archived = await run(GPLIB, ['-c', 'enki.lib', ...objects], folder);
   if (archived.failed) throw new Error(`Enki's PIC library didn't build:\n${archived.output}`);
   return folder;
@@ -177,15 +197,15 @@ async function buildPicLibrary(board: PicBoardId): Promise<string> {
 
 /**
  * Says what a program that gplink couldn't place didn't fit in. gplink names the section, such as
- * 'No target memory available for section "UDL_isr_0"': SDCC's variables are in UD_, UDL_ and IDD_ sections, and the
- * rest are code.
+ * 'No target memory available for section "UDL_isr_0"': SDCC's PIC14 variables are in UD_, UDL_ and IDD_ sections,
+ * its PIC18 ones in udata_ and .idata sections, and the rest are code.
  */
-export function explainLinkError(output: string, board: PicBoardId): string {
+export function explainLinkError(output: string, board: PicTargetId): string {
   const section = /No target memory available for section "([^"]+)"/.exec(output)?.[1];
   if (!section) return output;
   const chip = `PIC${PIC_PROCESSOR[board].toUpperCase()}`;
   const { ram, program } = PIC_MEMORY[board];
-  const explained = /^(UD|UDL|IDD)_/.test(section)
+  const explained = /^(UD|UDL|IDD)_|^udata_|^\.idata$|^stack_section$/.test(section)
     ? `The program needs more RAM than the ${chip} has (${ram} bytes). Each whole number takes 4 bytes, and SDCC's ` +
       'library takes more for each kind of arithmetic it does, such as % and /. Use fewer variables, or a chip with more RAM.'
     : `The program doesn't fit in the ${chip}'s program memory (${program} words). Decimals take the most; ` +
@@ -196,12 +216,12 @@ export function explainLinkError(output: string, board: PicBoardId): string {
 /**
  * Reads the program's global variables: addresses from gplink's map, such as
  * "_count   0x000131   data   extern sketch.asm", and sizes from SDCC's assembly, where a variable is followed by
- * "res 4" or, with a start value, by "db" lines of its bytes.
+ * "res 4" or, with a start value, by "db" lines of its bytes (on a PIC18 the first is on the variable's own line).
  */
 export function parsePicSymbols(map: string, assembly: string): Record<string, VariableLocation> {
   const sizes = new Map<string, number>();
   for (const [, name, size] of assembly.matchAll(/^_(\w+)\s+res\s+(\d+)\s*$/gm)) sizes.set(name, Number(size));
-  for (const [, name, bytes] of assembly.matchAll(/^_(\w+)\s*\n((?:\s+db\s+.*\n)+)/gm)) {
+  for (const [, name, bytes] of assembly.matchAll(/^_(\w+)[ \t]*\n?((?:[ \t]+db[ \t]+.*(?:\n|$))+)/gm)) {
     sizes.set(name, bytes.split(/[,\n]/).filter((part) => /0x[0-9a-f]+/i.test(part)).length);
   }
   const symbols: Record<string, VariableLocation> = {};

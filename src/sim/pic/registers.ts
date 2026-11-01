@@ -1,9 +1,13 @@
-// The PIC chips' registers and their bits, from their datasheets: the PIC16F877A's (DS39582B), Table 2-1, and the
-// PIC16F84A's (DS35007), Table 2-1, with the register descriptions. scripts/pic-registers.ts writes the compile
-// server's C headers from them, and flowchart variables can't take their names.
+// The PIC chips' registers and their bits, from their datasheets: the PIC16F877A's (DS39582B), Table 2-1, the
+// PIC16F84A's (DS35007), Table 2-1, and the PIC18F4550's (DS39632E), Table 5-1, with the register descriptions.
+// scripts/pic-registers.ts writes the compile server's C headers from them, and flowchart variables can't take their
+// names.
 
-/** Name, data address, and bit names from bit 0 (null for a bit with no name). Registers without bits have []. */
-export type RegisterTable = [string, number, (string | null)[]][];
+/**
+ * Name, data address, and bit names from bit 0 (null for a bit with no name). Registers without bits have []. A
+ * fourth list gives other names some bits go by, such as GIEH for GIE.
+ */
+export type RegisterTable = [string, number, (string | null)[], (string | null)[]?][];
 
 export const PIC16F877A_REGISTERS: RegisterTable = [
   ['INDF', 0x00, []],
@@ -66,7 +70,7 @@ export const PIC16F877A_REGISTERS: RegisterTable = [
 ];
 
 /** Bits too short or too common to have a name of their own; they stay reachable as REGISTERbits.NAME. */
-export const NO_MACRO = new Set(['C', 'DC', 'Z', 'S', 'P', 'RD', 'WR', 'BF', 'UA']);
+export const NO_MACRO = new Set(['C', 'DC', 'Z', 'OV', 'N', 'S', 'P', 'RD', 'WR', 'BF', 'UA']);
 
 function bits(prefix: string): string[] {
   return Array.from({ length: 8 }, (_, bit) => `${prefix}${bit}`);
@@ -91,11 +95,149 @@ export const PIC16F84A_REGISTERS: RegisterTable = [
   ['EECON2', 0x89, []],
 ];
 
+const none = (count: number) => Array<null>(count).fill(null);
+
+export const PIC18F4550_REGISTERS: RegisterTable = [
+  // The streaming parallel port and USB, which Enki doesn't simulate. Their bits have no names here, so names such as
+  // DIR stay free for programs' own variables.
+  ...(
+    [
+      ['SPPDATA', 0xf62],
+      ['SPPCFG', 0xf63],
+      ['SPPEPS', 0xf64],
+      ['SPPCON', 0xf65],
+      ['UFRML', 0xf66],
+      ['UFRMH', 0xf67],
+      ['UIR', 0xf68],
+      ['UIE', 0xf69],
+      ['UEIR', 0xf6a],
+      ['UEIE', 0xf6b],
+      ['USTAT', 0xf6c],
+      ['UCON', 0xf6d],
+      ['UADDR', 0xf6e],
+      ['UCFG', 0xf6f],
+      ...Array.from({ length: 16 }, (_, endpoint) => [`UEP${endpoint}`, 0xf70 + endpoint]),
+    ] as [string, number][]
+  ).map(([name, address]): [string, number, []] => [name, address, []]),
+  ['PORTA', 0xf80, [...bits('RA').slice(0, 7), null]],
+  ['PORTB', 0xf81, bits('RB')],
+  // RC3 doesn't exist: its pin is VUSB. RC4 and RC5 are inputs only, as they're USB's D− and D+.
+  ['PORTC', 0xf82, ['RC0', 'RC1', 'RC2', null, 'RC4', 'RC5', 'RC6', 'RC7']],
+  ['PORTD', 0xf83, bits('RD')],
+  // RE3 is an input on the MCLR pin when MCLRE is off. RDPU turns on PORTD's pull-ups.
+  ['PORTE', 0xf84, ['RE0', 'RE1', 'RE2', 'RE3', null, null, null, 'RDPU']],
+  ['LATA', 0xf89, [...bits('LATA').slice(0, 7), null]],
+  ['LATB', 0xf8a, bits('LATB')],
+  ['LATC', 0xf8b, ['LATC0', 'LATC1', 'LATC2', null, null, null, 'LATC6', 'LATC7']],
+  ['LATD', 0xf8c, bits('LATD')],
+  ['LATE', 0xf8d, ['LATE0', 'LATE1', 'LATE2', ...none(5)]],
+  ['TRISA', 0xf92, [...bits('TRISA').slice(0, 7), null]],
+  ['TRISB', 0xf93, bits('TRISB')],
+  ['TRISC', 0xf94, ['TRISC0', 'TRISC1', 'TRISC2', null, null, null, 'TRISC6', 'TRISC7']],
+  ['TRISD', 0xf95, bits('TRISD')],
+  ['TRISE', 0xf96, ['TRISE0', 'TRISE1', 'TRISE2', ...none(5)]],
+  ['OSCTUNE', 0xf9b, ['TUN0', 'TUN1', 'TUN2', 'TUN3', 'TUN4', null, null, 'INTSRC']],
+  ['PIE1', 0xf9d, ['TMR1IE', 'TMR2IE', 'CCP1IE', 'SSPIE', 'TXIE', 'RCIE', 'ADIE', 'SPPIE']],
+  ['PIR1', 0xf9e, ['TMR1IF', 'TMR2IF', 'CCP1IF', 'SSPIF', 'TXIF', 'RCIF', 'ADIF', 'SPPIF']],
+  ['IPR1', 0xf9f, ['TMR1IP', 'TMR2IP', 'CCP1IP', 'SSPIP', 'TXIP', 'RCIP', 'ADIP', 'SPPIP']],
+  ['PIE2', 0xfa0, ['CCP2IE', 'TMR3IE', 'HLVDIE', 'BCLIE', 'EEIE', 'USBIE', 'CMIE', 'OSCFIE']],
+  ['PIR2', 0xfa1, ['CCP2IF', 'TMR3IF', 'HLVDIF', 'BCLIF', 'EEIF', 'USBIF', 'CMIF', 'OSCFIF']],
+  ['IPR2', 0xfa2, ['CCP2IP', 'TMR3IP', 'HLVDIP', 'BCLIP', 'EEIP', 'USBIP', 'CMIP', 'OSCFIP']],
+  ['EECON1', 0xfa6, ['RD', 'WR', 'WREN', 'WRERR', 'FREE', null, 'CFGS', 'EEPGD']],
+  ['EECON2', 0xfa7, []],
+  ['EEDATA', 0xfa8, []],
+  ['EEADR', 0xfa9, []],
+  ['RCSTA', 0xfab, ['RX9D', 'OERR', 'FERR', 'ADDEN', 'CREN', 'SREN', 'RX9', 'SPEN']],
+  ['TXSTA', 0xfac, ['TX9D', 'TRMT', 'BRGH', 'SENDB', 'SYNC', 'TXEN', 'TX9', 'CSRC']],
+  ['TXREG', 0xfad, []],
+  ['RCREG', 0xfae, []],
+  ['SPBRG', 0xfaf, []],
+  ['SPBRGH', 0xfb0, []],
+  ['T3CON', 0xfb1, ['TMR3ON', 'TMR3CS', 'nT3SYNC', 'T3CCP1', 'T3CKPS0', 'T3CKPS1', 'T3CCP2', 'T3RD16']],
+  ['TMR3L', 0xfb2, []],
+  ['TMR3H', 0xfb3, []],
+  ['CMCON', 0xfb4, ['CM0', 'CM1', 'CM2', 'CIS', 'C1INV', 'C2INV', 'C1OUT', 'C2OUT']],
+  ['CVRCON', 0xfb5, ['CVR0', 'CVR1', 'CVR2', 'CVR3', 'CVRSS', 'CVRR', 'CVROE', 'CVREN']],
+  ['ECCP1AS', 0xfb6, ['PSSBD0', 'PSSBD1', 'PSSAC0', 'PSSAC1', 'ECCPAS0', 'ECCPAS1', 'ECCPAS2', 'ECCPASE']],
+  ['ECCP1DEL', 0xfb7, ['PDC0', 'PDC1', 'PDC2', 'PDC3', 'PDC4', 'PDC5', 'PDC6', 'PRSEN']],
+  ['BAUDCON', 0xfb8, ['ABDEN', 'WUE', null, 'BRG16', 'TXCKP', 'RXDTP', 'RCIDL', 'ABDOVF']],
+  ['CCP2CON', 0xfba, ['CCP2M0', 'CCP2M1', 'CCP2M2', 'CCP2M3', 'DC2B0', 'DC2B1', null, null]],
+  ['CCPR2L', 0xfbb, []],
+  ['CCPR2H', 0xfbc, []],
+  ['CCP1CON', 0xfbd, ['CCP1M0', 'CCP1M1', 'CCP1M2', 'CCP1M3', 'DC1B0', 'DC1B1', 'P1M0', 'P1M1']],
+  ['CCPR1L', 0xfbe, []],
+  ['CCPR1H', 0xfbf, []],
+  ['ADCON2', 0xfc0, ['ADCS0', 'ADCS1', 'ADCS2', 'ACQT0', 'ACQT1', 'ACQT2', null, 'ADFM']],
+  ['ADCON1', 0xfc1, ['PCFG0', 'PCFG1', 'PCFG2', 'PCFG3', 'VCFG0', 'VCFG1', null, null]],
+  ['ADCON0', 0xfc2, ['ADON', 'GO_DONE', 'CHS0', 'CHS1', 'CHS2', 'CHS3', null, null], [null, 'GO', ...none(6)]],
+  ['ADRESL', 0xfc3, []],
+  ['ADRESH', 0xfc4, []],
+  ['SSPCON2', 0xfc5, ['SEN', 'RSEN', 'PEN', 'RCEN', 'ACKEN', 'ACKDT', 'ACKSTAT', 'GCEN']],
+  ['SSPCON1', 0xfc6, ['SSPM0', 'SSPM1', 'SSPM2', 'SSPM3', 'CKP', 'SSPEN', 'SSPOV', 'WCOL']],
+  ['SSPSTAT', 0xfc7, ['BF', 'UA', 'R_nW', 'S', 'P', 'D_nA', 'CKE', 'SMP']],
+  ['SSPADD', 0xfc8, []],
+  ['SSPBUF', 0xfc9, []],
+  ['T2CON', 0xfca, ['T2CKPS0', 'T2CKPS1', 'TMR2ON', 'TOUTPS0', 'TOUTPS1', 'TOUTPS2', 'TOUTPS3', null]],
+  ['PR2', 0xfcb, []],
+  ['TMR2', 0xfcc, []],
+  ['T1CON', 0xfcd, ['TMR1ON', 'TMR1CS', 'nT1SYNC', 'T1OSCEN', 'T1CKPS0', 'T1CKPS1', 'T1RUN', 'RD16']],
+  ['TMR1L', 0xfce, []],
+  ['TMR1H', 0xfcf, []],
+  ['RCON', 0xfd0, ['nBOR', 'nPOR', 'nPD', 'nTO', 'nRI', null, 'SBOREN', 'IPEN']],
+  ['WDTCON', 0xfd1, ['SWDTEN', ...none(7)]],
+  ['HLVDCON', 0xfd2, ['HLVDL0', 'HLVDL1', 'HLVDL2', 'HLVDL3', 'HLVDEN', 'IRVST', null, 'VDIRMAG']],
+  ['OSCCON', 0xfd3, ['SCS0', 'SCS1', 'IOFS', 'OSTS', 'IRCF0', 'IRCF1', 'IRCF2', 'IDLEN']],
+  ['T0CON', 0xfd5, ['T0PS0', 'T0PS1', 'T0PS2', 'PSA', 'T0SE', 'T0CS', 'T08BIT', 'TMR0ON']],
+  ['TMR0L', 0xfd6, []],
+  ['TMR0H', 0xfd7, []],
+  ['STATUS', 0xfd8, ['C', 'DC', 'Z', 'OV', 'N', null, null, null]],
+  ['FSR2L', 0xfd9, []],
+  ['FSR2H', 0xfda, []],
+  ['PLUSW2', 0xfdb, []],
+  ['PREINC2', 0xfdc, []],
+  ['POSTDEC2', 0xfdd, []],
+  ['POSTINC2', 0xfde, []],
+  ['INDF2', 0xfdf, []],
+  ['BSR', 0xfe0, []],
+  ['FSR1L', 0xfe1, []],
+  ['FSR1H', 0xfe2, []],
+  ['PLUSW1', 0xfe3, []],
+  ['PREINC1', 0xfe4, []],
+  ['POSTDEC1', 0xfe5, []],
+  ['POSTINC1', 0xfe6, []],
+  ['INDF1', 0xfe7, []],
+  ['WREG', 0xfe8, []],
+  ['FSR0L', 0xfe9, []],
+  ['FSR0H', 0xfea, []],
+  ['PLUSW0', 0xfeb, []],
+  ['PREINC0', 0xfec, []],
+  ['POSTDEC0', 0xfed, []],
+  ['POSTINC0', 0xfee, []],
+  ['INDF0', 0xfef, []],
+  ['INTCON3', 0xff0, ['INT1IF', 'INT2IF', null, 'INT1IE', 'INT2IE', null, 'INT1IP', 'INT2IP']],
+  ['INTCON2', 0xff1, ['RBIP', null, 'TMR0IP', null, 'INTEDG2', 'INTEDG1', 'INTEDG0', 'nRBPU']],
+  // With RCON's IPEN set, GIE and PEIE are GIEH and GIEL.
+  ['INTCON', 0xff2, ['RBIF', 'INT0IF', 'TMR0IF', 'RBIE', 'INT0IE', 'TMR0IE', 'PEIE', 'GIE'], [...none(6), 'GIEL', 'GIEH']],
+  ['PRODL', 0xff3, []],
+  ['PRODH', 0xff4, []],
+  ['TABLAT', 0xff5, []],
+  ['TBLPTRL', 0xff6, []],
+  ['TBLPTRH', 0xff7, []],
+  ['TBLPTRU', 0xff8, []],
+  ['PCL', 0xff9, []],
+  ['PCLATH', 0xffa, []],
+  ['PCLATU', 0xffb, []],
+  ['STKPTR', 0xffc, [...none(6), 'STKUNF', 'STKFUL']],
+  ['TOSL', 0xffd, []],
+  ['TOSH', 0xffe, []],
+  ['TOSU', 0xfff, []],
+];
+
 /** Every name the C headers give programs: registers, their NAMEbits unions, and the bits with a name of their own. */
 export const REGISTER_NAMES: ReadonlySet<string> = new Set(
-  [...PIC16F877A_REGISTERS, ...PIC16F84A_REGISTERS].flatMap(([name, , bits]) => [
+  [...PIC16F877A_REGISTERS, ...PIC16F84A_REGISTERS, ...PIC18F4550_REGISTERS].flatMap(([name, , bits, aliases = []]) => [
     name,
     ...(bits.length ? [`${name}bits`] : []),
-    ...bits.filter((bit): bit is string => bit !== null && !NO_MACRO.has(bit)),
+    ...[...bits, ...aliases].filter((bit): bit is string => bit !== null && !NO_MACRO.has(bit)),
   ]),
 );

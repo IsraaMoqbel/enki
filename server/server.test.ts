@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'vitest';
-import { BOARD_IDS, type BoardId, type CompileResponse, PIC_CLOCK_HZ, type PicBoardId } from '../shared/compileApi.ts';
+import {
+  BOARD_IDS,
+  type BoardId,
+  type CompileResponse,
+  PIC_CLOCK_HZ,
+  type PicBoardId,
+  type TargetId,
+} from '../shared/compileApi.ts';
 import {
   BUTTON_COUNTER,
   COUNTER,
@@ -31,6 +38,9 @@ import { BOARDS, samePin, serialPins } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
+import { PIC18F4550 } from '../src/sim/pic18/chips.ts';
+import { Pic18Cpu } from '../src/sim/pic18/pic18Cpu.ts';
+import { loadPic18Hex } from '../src/sim/pic18/pic18Hex.ts';
 
 const SERVER = process.env.COMPILE_SERVER_URL ?? 'http://localhost:3001';
 const serverUp = await fetch(`${SERVER}/api/health`).then(
@@ -47,7 +57,7 @@ async function post(body: unknown): Promise<{ status: number; result: CompileRes
   return { status: response.status, result: (await response.json()) as CompileResponse };
 }
 
-async function compile(board: BoardId, source: string): Promise<string> {
+async function compile(board: TargetId, source: string): Promise<string> {
   const { status, result } = await post({ board, source });
   // A refusal such as "busy" has no compiler output, so show the whole reply.
   if (!result.ok) throw new Error(result.output ?? `${status} ${JSON.stringify(result)}`);
@@ -302,7 +312,7 @@ describe.skipIf(!serverUp)('compile server', () => {
     expect(status).toBe(400);
   });
 
-  describe.each(Object.keys(PIC_CLOCK_HZ) as PicBoardId[])('on the %s', (boardId) => {
+  describe.each(BOARD_IDS.filter((id): id is PicBoardId => Object.hasOwn(PIC_CLOCK_HZ, id)))('on the %s', (boardId) => {
     const create = async (source: string) => BOARDS[boardId].create(await compile(boardId, source));
 
     test('the starter program blinks RB0 every 500 ms', async () => {
@@ -344,6 +354,131 @@ describe.skipIf(!serverUp)('compile server', () => {
       for (const [index, micros] of asked.entries()) {
         expect(Math.abs(waited[index] - micros), `${delays[index][0]}(${delays[index][1]}) took ${waited[index]} µs`).toBeLessThanOrEqual(3);
       }
+    });
+  });
+
+  describe('on the pic18f4550, run on its CPU until its board comes in week 21', () => {
+    const CONFIG = '#pragma config FOSC = XT_XT, WDT = OFF, LVP = OFF, PBADEN = OFF, XINST = OFF\n';
+
+    /** Runs a program until it settles in a loop on itself, such as `while (1);`. */
+    function runToEnd(cpu: Pic18Cpu): Pic18Cpu {
+      for (let steps = 0; steps < 1_000_000; steps++) {
+        const pc = cpu.pc;
+        cpu.step();
+        if (cpu.pc === pc) return cpu;
+      }
+      throw new Error('The program never stopped');
+    }
+
+    const start = async (source: string) =>
+      new Pic18Cpu(PIC18F4550, loadPic18Hex(await compile('pic18f4550', CONFIG + source), PIC18F4550));
+
+    test('a C program runs: start values, cleared variables, tables in program memory and SDCC’s arithmetic', async () => {
+      const source = `#include <pic18f4550.h>
+int counter = 5;
+unsigned char table[3] = {1, 2, 3};
+long total = -100000;
+float half = 2.5;
+const unsigned char SQUARES[] = {0, 1, 4, 9, 16, 25};
+unsigned int zero;
+long product, quotient, remainder;
+int scaled;
+
+long times_over(long a, long b, long c) { return a * b / c; }
+
+void main(void) {
+  unsigned char i;
+  TRISB = 0;
+  LATB = table[1] + counter + SQUARES[4];
+  product = times_over(counter, 7000, 3);
+  quotient = total / 7;
+  remainder = total % 7;
+  scaled = (int)(half * 4.0);
+  for (i = 0; i < 3; i++) table[i] *= 10;
+  LATD = zero;
+  while (1);
+}
+`;
+      const { result } = await post({ board: 'pic18f4550', source: CONFIG + source, symbols: true });
+      if (!result.ok) throw new Error(result.output);
+      const cpu = runToEnd(new Pic18Cpu(PIC18F4550, loadPic18Hex(result.hex, PIC18F4550)));
+      const value = (name: string, signed = true) => {
+        const { address, size } = result.symbols![name];
+        const bytes = Array.from({ length: size }, (_, offset) => cpu.peek(address + offset));
+        const unsigned = bytes.reduceRight((sum, byte) => sum * 256 + byte, 0);
+        return signed && bytes[size - 1] & 0x80 ? unsigned - 2 ** (8 * size) : unsigned;
+      };
+      expect([cpu.peek(0xf8a), cpu.peek(0xf93), cpu.peek(0xf8c)]).toEqual([2 + 5 + 16, 0, 0]);
+      expect(value('counter')).toBe(5);
+      expect([value('product'), value('quotient'), value('remainder'), value('scaled')]).toEqual([11666, -14285, -5, 10]);
+      expect(result.symbols!.table.size).toBe(3);
+      expect([0, 1, 2].map((index) => cpu.peek(result.symbols!.table.address + index))).toEqual([10, 20, 30]);
+      expect(value('zero')).toBe(0);
+    });
+
+    test('delay_ms and delay_us wait as long as they say, to within 3 µs', async () => {
+      // LATB0 goes high and low around each delay, in turn; each write is timed in instruction cycles (1 µs).
+      const delays: [string, number][] = [
+        ['delay_us', 100],
+        ['delay_us', 255],
+        ['delay_us', 256],
+        ['delay_us', 544],
+        ['delay_us', 2400],
+        ['delay_us', 20000],
+        ['delay_ms', 1],
+        ['delay_ms', 250],
+      ];
+      const steps = delays.map(([delay, amount], index) => `  LATB0 = ${1 - (index % 2)}; ${delay}(${amount});`);
+      const cpu = await start(`#include <pic18f4550.h>\n#include <delay.h>\nvoid main(void) {\n  TRISB0 = 0;\n${steps.join('\n')}\n  LATB0 = 0;\n  while (1);\n}\n`);
+      const writes: number[] = [];
+      cpu.writeHooks[0xf8a] = () => void writes.push(cpu.cycles / 4);
+      runToEnd(cpu);
+      for (const [index, [delay, amount]] of delays.entries()) {
+        const waited = writes[index + 1] - writes[index];
+        const asked = delay === 'delay_ms' ? amount * 1000 : amount;
+        expect(Math.abs(waited - asked), `${delay}(${amount}) took ${waited} µs`).toBeLessThanOrEqual(3);
+      }
+    });
+
+    test('every function of Enki’s library compiles and links', async () => {
+      const source = `#include <enki.h>
+const unsigned char DIGIT_PINS[8] = {PIN_RD0, PIN_RD1, PIN_RD2, PIN_RD3, PIN_RD4, PIN_RD5, PIN_RD6, PIN_RD7};
+void main(void) {
+  enki_start();
+  delay(micros() + millis() + random(0, 10));
+  analog_write(PIN_RC2, analog_read(0) >> 2);
+  tone(PIN_RB3, 440);
+  no_tone(PIN_RB3);
+  servo_attach(PIN_RB4);
+  servo_write(PIN_RB4, 90);
+  show_digit(DIGIT_PINS, (int)read_distance_cm(PIN_RB5, PIN_RB6), false);
+  lcd_init(0x27);
+  lcd_clear(0x27);
+  lcd_set_cursor(0x27, 0, 1);
+  lcd_print_text(0x27, "Hi");
+  lcd_print_number(0x27, -42);
+  lcd_print_decimal(0x27, 3.14);
+  serial_begin(9600);
+  serial_print_text("Hi");
+  serial_print_number(-42);
+  serial_print_decimal(3.14);
+  serial_new_line();
+  if (serial_available()) serial_write(serial_read());
+  while (1);
+}
+`;
+      await expect(compile('pic18f4550', CONFIG + source)).resolves.toMatch(/^:/);
+    });
+
+    test('reports compile errors with their line, and a program too big for its RAM', async () => {
+      const wrong = await post({ board: 'pic18f4550', source: 'void main(void) {\n  PORTX = 1;\n}\n' });
+      expect(wrong.result.ok).toBe(false);
+      expect(wrong.result.diagnostics).toContainEqual(
+        expect.objectContaining({ line: 2, severity: 'error', message: expect.stringContaining('PORTX') }),
+      );
+      const big = await post({ board: 'pic18f4550', source: 'unsigned char a[300], b[300], c[300], d[300], e[300], f[300], g[300];\nvoid main(void) { a[0] = b[1] + c[2] + d[3] + e[4] + f[5] + g[6]; }\n' });
+      expect(big.result.ok).toBe(false);
+      expect(!big.result.ok && big.result.output).toMatch(/^The program needs more RAM than the PIC18F4550 has \(2048 bytes\)/);
     });
   });
 

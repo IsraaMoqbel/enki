@@ -1,0 +1,27 @@
+// PIC18F4550 memory for gplink, written for Enki from the PIC18F4550 datasheet (DS39632E): Figure 5-1 (program
+// memory), Figure 5-6 (data memory) and Table 25-1 (configuration bytes and device ID).
+
+// Program memory: the reset and interrupt vectors (0x0000, 0x0008 and 0x0018), 32 KB of flash, and the ID locations,
+// configuration bytes, device ID and data EEPROM, which only a programmer reaches.
+CODEPAGE   NAME=vectors   START=0x0        END=0x29       PROTECTED
+CODEPAGE   NAME=page      START=0x2A       END=0x7FFF
+CODEPAGE   NAME=idlocs    START=0x200000   END=0x200007   PROTECTED
+CODEPAGE   NAME=config    START=0x300000   END=0x30000D   PROTECTED
+CODEPAGE   NAME=devid     START=0x3FFFFE   END=0x3FFFFF   PROTECTED
+CODEPAGE   NAME=eedata    START=0xF00000   END=0xF000FF   PROTECTED
+
+// Data memory: the access RAM, banks 0 to 7 (banks 4 to 7 are the USB RAM, ordinary RAM while USB is off), and the
+// special function registers.
+ACCESSBANK NAME=accessram START=0x0        END=0x5F
+DATABANK   NAME=gpr0      START=0x60       END=0xFF
+DATABANK   NAME=gpr1      START=0x100      END=0x1FF
+DATABANK   NAME=gpr2      START=0x200      END=0x2FF
+DATABANK   NAME=gpr3      START=0x300      END=0x3FF
+DATABANK   NAME=gpr4      START=0x400      END=0x4FF
+DATABANK   NAME=gpr5      START=0x500      END=0x5FF
+DATABANK   NAME=gpr6      START=0x600      END=0x6FF
+DATABANK   NAME=gpr7      START=0x700      END=0x7FF
+ACCESSBANK NAME=accesssfr START=0xF60      END=0xFFF      PROTECTED
+
+// SDCC's stack is a 256-byte section of SDCC's libsdcc, which gplink places in one of these banks, as it needs: SDCC
+// moves only FSR1L, so the stack can't cross into another bank.

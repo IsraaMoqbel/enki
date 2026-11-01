@@ -16,7 +16,7 @@ void servo_attach(unsigned char pin) {
   GIE = 0;
   index = enki_servo_count;
   pins[index] = pin;
-  enki_servo_ports[index] = PORT_ADDRESS(pin);
+  enki_servo_ports[index] = LAT_ADDRESS(pin);
   enki_servo_masks[index] = enki_mask(pin);
   enki_servo_widths_high[index] = 1472 >> 8;  // 90°
   enki_servo_widths_low[index] = 1472 & 0xFF;

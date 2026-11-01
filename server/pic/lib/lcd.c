@@ -37,7 +37,11 @@ void enki_lcd_send(unsigned char address, unsigned char value, unsigned char mod
 }
 
 void lcd_init(unsigned char address) {
+#ifdef __SDCC_pic16
+  SSPCON1 = 0x28;  // I2C master
+#else
   SSPCON = 0x28;  // I2C master
+#endif
   SSPADD = 9;     // 100 kHz
   SSPSTAT = 0;
   delay_ms(50);

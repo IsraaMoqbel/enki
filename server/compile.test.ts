@@ -72,6 +72,31 @@ test('parsePicSymbols takes addresses from the map and sizes from the assembly, 
   });
 });
 
+test('parsePicSymbols reads a PIC18 program’s variables, whose start values begin on their own line', () => {
+  const map = [
+    '                     _big   0x000060       data     extern sketch.asm',
+    '                   _small   0x000074       data     extern sketch.asm',
+    '                 _nothing   0x000076       data     extern sketch.asm',
+    '                _sram_end   0x0007ff       data     extern sketch.asm',
+  ].join('\n');
+  const assembly = [
+    '\tidata',
+    '_big\tdb\t0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c',
+    '\tdb\t0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14',
+    '_small\tdb\t0x07, 0x00',
+    '',
+    'udata_sketch_0\tudata',
+    '_nothing\tres\t4',
+    'ustat_sketch_00\tudata\t0X07FF',
+    '_sram_end      \tres\t0',
+  ].join('\n');
+  expect(parsePicSymbols(map, assembly)).toEqual({
+    big: { address: 0x60, size: 20 },
+    small: { address: 0x74, size: 2 },
+    nothing: { address: 0x76, size: 4 },
+  });
+});
+
 test('explainLinkError says whether a PIC program ran out of RAM or of program memory', () => {
   const ram = 'error: No target memory available for section "UDL_isr_0".';
   expect(explainLinkError(ram, 'pic16f84a')).toMatch(/^The program needs more RAM than the PIC16F84A has \(68 bytes\)\..*\n\nerror: No target/s);

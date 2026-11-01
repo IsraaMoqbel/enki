@@ -1,7 +1,8 @@
 /*
- * Enki's library for PIC programs: what Arduino's core and libraries do for the parts, written for the PIC16F877A and
- * PIC16F84A on a 4 MHz crystal. Code made from flowcharts uses it; your own programs can too. The PIC16F84A has only
- * Timer0, so it has delay, tones, seven-segment displays and random, but not the functions that need more.
+ * Enki's library for PIC programs: what Arduino's core and libraries do for the parts, written for the PIC16F877A,
+ * PIC16F84A and PIC18F4550 on a 4 MHz crystal. Code made from flowcharts uses it; your own programs can too. The
+ * PIC16F84A has only Timer0, so it has delay, tones, seven-segment displays and random, but not the functions that need
+ * more.
  *
  * enki_start() must run first. It starts Timer1 counting microseconds and turns interrupts on; the library's
  * interrupt routine is the program's, so a program that includes enki.h can't have one of its own. Timers in use:
@@ -14,6 +15,8 @@
 #include <stdbool.h>
 #if defined(__SDCC_PIC16F84A)
 #include <pic16f84a.h>
+#elif defined(__SDCC_PIC18F4550)
+#include <pic18f4550.h>
 #else
 #include <pic16f877a.h>
 #endif
@@ -78,7 +81,8 @@ void delay(unsigned long ms);
 /* From low up to high − 1. */
 long random(long low, long high);
 
-/* Reads A/D channel 0 to 7 (AN0–AN7): 0 to 1023. ADCON1 must make the channel analog, right justified. */
+/* Reads A/D channel 0 to 7 (AN0–AN7), or 0 to 12 on the PIC18F4550: 0 to 1023. ADCON1 must make the channel analog
+ * (on the PIC16F877A, right justified too). */
 unsigned int analog_read(unsigned char channel);
 /* PWM at 1 kHz on PIN_RC2 (CCP1) or PIN_RC1 (CCP2): 0 is off, 255 always on. */
 void analog_write(unsigned char pin, unsigned char value);
@@ -99,7 +103,8 @@ long read_distance_cm(unsigned char trig, unsigned char echo);
  * point. */
 void show_digit(const unsigned char *pins, int digit, bool common_anode);
 
-/* A 16×2 LCD on an I2C backpack (PCF8574) at `address`, through the MSSP module on RC3 (SCL) and RC4 (SDA). */
+/* A 16×2 LCD on an I2C backpack (PCF8574) at `address`, through the MSSP module on RC3 (SCL) and RC4 (SDA), or on the
+ * PIC18F4550, RB1 (SCL) and RB0 (SDA). */
 void lcd_init(unsigned char address);
 void lcd_clear(unsigned char address);
 void lcd_set_cursor(unsigned char address, unsigned char column, unsigned char row);

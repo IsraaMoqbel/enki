@@ -19,6 +19,11 @@ export interface Pic18Chip {
   configBits: number[];
   /** DEVID2:DEVID1, read from 0x3FFFFF and 0x3FFFFE, with the revision as 0. */
   deviceId: number;
+  /**
+   * Three unimplemented data addresses where code made from a flowchart in debug mode reports each block, as on the
+   * PIC16 (`PicChip.debugPort`). They're in the access bank, so a write takes one instruction.
+   */
+  debugPort: number;
 }
 
 // PIC18F4550 values come from its datasheet (DS39632E): Figure 5-6 (data memory map), Table 5-1 (special function
@@ -91,4 +96,5 @@ export const PIC18F4550: Pic18Chip = {
   configDefaults: [0x00, 0x05, 0x1f, 0x1f, 0x00, 0x83, 0x85, 0x00, 0x0f, 0xc0, 0x0f, 0xe0, 0x0f, 0x40],
   configBits: [0x3f, 0xcf, 0x3f, 0x1f, 0x00, 0x87, 0xe5, 0x00, 0x0f, 0xc0, 0x0f, 0xe0, 0x0f, 0x40],
   deviceId: 0x1200,
+  debugPort: 0xf85,
 };

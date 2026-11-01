@@ -26,15 +26,21 @@ void tone(unsigned char pin, unsigned int frequency) {
   TMR0IE = 0;
   playing_pin = pin;
   playing_frequency = frequency;
-  enki_tone_port = PORT_ADDRESS(pin);
+  enki_tone_port = LAT_ADDRESS(pin);
   enki_tone_mask = enki_mask(pin);
   enki_tone_overflows = count;
   enki_tone_left = count;
   enki_tone_reload = 256 - period + TMR0_FIXED;
   enki_tone_last_reload = 256 - period - remainder + TMR0_FIXED;
+#ifdef __SDCC_pic16
+  T0CON = 0xC8;  // Timer0 on, 8 bits, on instruction cycles, without a prescaler
+  enki_pin_output(pin);
+  TMR0L = count == 1 ? enki_tone_last_reload : enki_tone_reload;
+#else
   OPTION_REG = (OPTION_REG & 0xC0) | 0x08;  // Timer0 on instruction cycles, the prescaler to the watchdog
   enki_pin_output(pin);
   TMR0 = count == 1 ? enki_tone_last_reload : enki_tone_reload;
+#endif
   TMR0IF = 0;
   TMR0IE = 1;
 }

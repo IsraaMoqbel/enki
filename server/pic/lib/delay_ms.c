@@ -2,9 +2,22 @@
  * Enki's delays (delay.h). They wait in assembly loops whose sizes the preprocessor works out from _XTAL_FREQ, so
  * each takes a known number of instruction cycles (FOSC / 4). The *_FIXED numbers are what SDCC's code around the
  * loops takes, measured on Enki's simulator; server/server.test.ts checks the delays. They differ by chip: gpasm's
- * BANKSEL is one instruction on the PIC16F84A, which has two banks, and two on the PIC16F877A, which has four.
+ * BANKSEL is one instruction on the PIC16F84A, which has two banks, and on the PIC18F4550 (MOVLB), and two on the
+ * PIC16F877A, which has four; and SDCC's PIC18 code is its own.
  */
 #include <delay.h>
+
+/* A PIC16 jumps with GOTO, and two cycles fit in a GOTO to the next instruction; a PIC18 branches with BRA, which
+ * takes two cycles too, and names the bank (B) of a register BSR reaches. The loops take the same cycles on both. */
+#ifdef __SDCC_pic16
+#define JUMP BRA
+#define TWO_CYCLES BRA $ + 2
+#define BANKED , B
+#else
+#define JUMP GOTO
+#define TWO_CYCLES GOTO $ + 1
+#define BANKED
+#endif
 
 #if defined(__SDCC_PIC16F84A)
 #define MS_FIXED 13
@@ -14,6 +27,14 @@
 /* SDCC's code for a chunk takes 17 cycles; 3 cycles of padding make it a whole number of 4 µs passes. */
 #define CHUNK_CYCLES 20
 #define CHUNK_PAD 3
+#elif defined(__SDCC_pic16)
+#define MS_FIXED 11
+#define CALL_FIXED 33
+#define SHORT_CYCLES 77
+#define LONG_CYCLES 90
+/* SDCC's code for a chunk takes 22 cycles; 2 cycles of padding make it a whole number of 4 µs passes. */
+#define CHUNK_CYCLES 24
+#define CHUNK_PAD 2
 #else
 #define MS_FIXED 16
 #define CALL_FIXED 23
@@ -47,60 +68,60 @@ void delay_ms(unsigned int ms) {
   __asm
     BANKSEL _count
     MOVLW   OUTER(FIRST)
-    MOVWF   _count + 1
+    MOVWF   _count + 1 BANKED
   delay_ms_first_outer:
     MOVLW   INNER(FIRST)
-    MOVWF   _count
+    MOVWF   _count BANKED
   delay_ms_first_inner:
-    DECFSZ  _count, F
-    GOTO    delay_ms_first_inner
-    DECFSZ  _count + 1, F
-    GOTO    delay_ms_first_outer
+    DECFSZ  _count, F BANKED
+    JUMP    delay_ms_first_inner
+    DECFSZ  _count + 1, F BANKED
+    JUMP    delay_ms_first_outer
 #if PAD(FIRST) & 1
     NOP
 #endif
 #if PAD(FIRST) & 2
-    GOTO    $ + 1
+    TWO_CYCLES
 #endif
 #if PAD(FIRST) & 4
-    GOTO    $ + 1
-    GOTO    $ + 1
+    TWO_CYCLES
+    TWO_CYCLES
 #endif
 #if PAD(FIRST) & 8
-    GOTO    $ + 1
-    GOTO    $ + 1
-    GOTO    $ + 1
-    GOTO    $ + 1
+    TWO_CYCLES
+    TWO_CYCLES
+    TWO_CYCLES
+    TWO_CYCLES
 #endif
   __endasm;
   while (--ms) {
     __asm
       BANKSEL _count
       MOVLW   OUTER(REST)
-      MOVWF   _count + 1
+      MOVWF   _count + 1 BANKED
     delay_ms_outer:
       MOVLW   INNER(REST)
-      MOVWF   _count
+      MOVWF   _count BANKED
     delay_ms_inner:
-      DECFSZ  _count, F
-      GOTO    delay_ms_inner
-      DECFSZ  _count + 1, F
-      GOTO    delay_ms_outer
+      DECFSZ  _count, F BANKED
+      JUMP    delay_ms_inner
+      DECFSZ  _count + 1, F BANKED
+      JUMP    delay_ms_outer
 #if PAD(REST) & 1
       NOP
 #endif
 #if PAD(REST) & 2
-      GOTO    $ + 1
+      TWO_CYCLES
 #endif
 #if PAD(REST) & 4
-      GOTO    $ + 1
-      GOTO    $ + 1
+      TWO_CYCLES
+      TWO_CYCLES
 #endif
 #if PAD(REST) & 8
-      GOTO    $ + 1
-      GOTO    $ + 1
-      GOTO    $ + 1
-      GOTO    $ + 1
+      TWO_CYCLES
+      TWO_CYCLES
+      TWO_CYCLES
+      TWO_CYCLES
 #endif
     __endasm;
   }
@@ -113,14 +134,14 @@ static void wait_passes(void) {
   delay_us_pass:
 #if CYCLES_PER_US > 1
     MOVLW   (4 * CYCLES_PER_US - 4) / 3
-    MOVWF   _count + 1
+    MOVWF   _count + 1 BANKED
   delay_us_padding:
-    DECFSZ  _count + 1, F
-    GOTO    delay_us_padding
+    DECFSZ  _count + 1, F BANKED
+    JUMP    delay_us_padding
 #endif
     NOP
-    DECFSZ  _count, F
-    GOTO    delay_us_pass
+    DECFSZ  _count, F BANKED
+    JUMP    delay_us_pass
   __endasm;
 }
 
@@ -149,7 +170,7 @@ void delay_us(unsigned int us) {
       NOP
 #endif
 #if CHUNK_PAD & 2
-      GOTO    $ + 1
+      TWO_CYCLES
 #endif
     __endasm;
 #endif

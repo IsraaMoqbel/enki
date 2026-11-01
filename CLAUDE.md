@@ -7,7 +7,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - TypeScript everywhere we write code; React 19 + Vite for the app; Vitest for tests.
 - `avr8js` simulates AVR chips. `@wokwi/elements` provides the board and part visuals (web components).
 - CodeMirror 6 is the code editor.
-- The compile server is plain Node (no framework, no runtime dependencies) running arduino-cli in Docker, and SDCC (built from source with only its PIC14 port) with gputils for PIC chips.
+- The compile server is plain Node (no framework, no runtime dependencies) running arduino-cli in Docker, and SDCC (built from source with only its PIC14 port, and its PIC16 port for the PIC18) with gputils for PIC chips.
 - The PIC simulator will be our own TypeScript code (do not use or port gpsim: GPL).
 
 ## Layout
@@ -25,7 +25,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - `src/project.ts` — a project as JSON for Save, Open and Share links, and the strict reader for files and links from anyone; `src/ProjectMenu.tsx` is its buttons. `src/SerialMonitor.tsx` shows what the program sends and sends it text.
 - `src/editor/` — the CodeMirror editor component.
 - `src/flowchart/` — the flowchart: `model.ts` (the program tree and pure functions that edit it), `expression.ts` (parser for what users type in blocks), `validate.ts` (problems shown on blocks, and the compiler's errors placed on blocks by `GeneratedCode.lineOwners`), `partCode.ts` (each part's actions, readings and Arduino code), `codegen.ts` (the generator, and its Arduino dialect: flowchart → Arduino sketch), `picCodegen.ts` and `picPartCode.ts` (the PIC dialect: flowchart → C with Enki's library, and the problems only a PIC has), and the editor UI (`FlowchartEditor.tsx`, `blocks.tsx`, `useBlockDrag.ts`, `flowchart.css`). The editor's React context lives in `editorContext.ts` so hot reloading `blocks.tsx` doesn't break it.
-- `server/` — compile server (`index.ts` HTTP, `compile.ts` arduino-cli and SDCC) and its `Dockerfile`; `pic/` holds Enki's own PIC files for SDCC (the register header, `delay.h` and the library's `enki.h` in `include/`; the library's sources in `lib/`, one feature a file, built into an archive once per server, with `ENKI_HAS_*` guards for what the PIC16F84A lacks; and per chip `registers-<chip>.c`, gputils equates `p<chip>.inc` and linker script `<chip>.lkr`).
+- `server/` — compile server (`index.ts` HTTP, `compile.ts` arduino-cli and SDCC) and its `Dockerfile`; `pic/` holds Enki's own PIC files for SDCC (the register header, `delay.h` and the library's `enki.h` in `include/`; the library's sources in `lib/`, one feature a file, built into an archive once per server, with `ENKI_HAS_*` guards for what the PIC16F84A lacks and `__SDCC_pic16` for the PIC18's differences; per chip `registers-<chip>.c` and linker script `<chip>.lkr`, plus gputils equates `p<chip>.inc` for the PIC16 chips; and the PIC18's start-up code, `startup18.c`).
 - `shared/` — types used by both the app and the server (the compile API, board ids).
 - `firmware/` — test programs and their compiled `.hex` files (committed, so tests run without a compiler).
 
@@ -36,7 +36,7 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - `npm test` — tests. `server/server.test.ts` (real sketches compiled and run on every board) runs only while the compile server is up; it is skipped otherwise.
 - `npm run typecheck` — checks the app (`tsconfig.json`) and the server (`tsconfig.node.json`)
 - `npm run build`, `npm run firmware`
-- `npm run pic-registers` — writes each PIC's register header, `registers-<chip>.c` and gputils equates in `server/pic` from the tables in `src/sim/pic/registers.ts`.
+- `npm run pic-registers` — writes each PIC's register header, `registers-<chip>.c` and (for the PIC16 chips) gputils equates in `server/pic` from the tables in `src/sim/pic/registers.ts`.
 - `npm run pic-comparison` — runs the PIC comparison programs in MPLAB X's simulator (needs MPLAB X installed) and records how each ends, the PIC16F877A's in `firmware/pic-comparison/mplab.json` and the PIC18F4550's in `firmware/pic18-comparison/mplab.json`. `npm run pic-comparison -- pic18` (or `pic16`) runs one family, in about 3 minutes. Run it after changing a comparison program; the tests then check Enki against those files.
 
 ## Adding things
@@ -57,4 +57,5 @@ Browser-based simulator for Arduino boards and microcontrollers (AVR and PIC), p
 - Simulation tests assert on chip time (`board.timeSeconds`), never wall-clock time.
 - Every roadmap week ends with its "Done when" check passing; mark it ✅ in `docs/ROADMAP.md`.
 - In Enki's PIC library (`server/pic/lib`), every SDCC routine a program links takes RAM of its own: the float multiply 70 bytes with what it calls, the long multiply 26. Where it's cheap, add, subtract or count instead (`hundredths.c`, `delay.c`), and check a change with a flowchart near the RAM limit, such as the Print test that divides and prints decimals.
-- No Microchip files go into the repository or the compile server's image: not SDCC's non-free PIC headers, gputils' header or linker scripts, nor anything from XC8 or MPLAB X. Reading MPLAB X's device files to check facts is fine.
+- No Microchip files go into the repository or the compile server's image: not SDCC's non-free PIC headers, nor its PIC16-port libraries other than libsdcc (they compile against those headers), gputils' header or linker scripts, nor anything from XC8 or MPLAB X. Reading MPLAB X's device files to check facts is fine.
+- On the PIC18, SDCC passes arguments on a software stack, so its code around Enki's delay loops is its own: `delay_ms.c` has PIC18 constants, and the PIC18 server test checks them.

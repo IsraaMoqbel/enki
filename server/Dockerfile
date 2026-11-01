@@ -1,9 +1,12 @@
 # Compile server: turns Arduino sketches into HEX files with arduino-cli, and C programs for PIC chips with SDCC.
 # Build from the repository root (`npm run server` does this through compose.yaml).
 
-# SDCC, built from source: Debian's package leaves out the PIC ports. Only the PIC14 port (mid-range PICs such as the
-# PIC16F877A) is built, and without SDCC's "non-free" PIC headers and libraries, which come from Microchip files
-# licensed only for use with Microchip devices. Enki's own register header and runtime are in server/pic.
+# SDCC, built from source: Debian's package leaves out the PIC ports. Only the two PIC ports are built: PIC14 (mid-range
+# PICs such as the PIC16F877A) and PIC16 (the PIC18 family). SDCC's "non-free" PIC headers and libraries come from
+# Microchip files licensed only for use with Microchip devices, so nothing in the image is built from them:
+# --disable-non-free leaves them out of the PIC14 port's libraries, and of the PIC16 port's libraries only libsdcc
+# (arithmetic, from SDCC's own sources) is built, as the others compile against those headers. Enki's own register
+# headers, start-up code and runtime are in server/pic.
 FROM node:24-slim AS sdcc
 ARG SDCC_VERSION=4.5.0
 ARG SDCC_SHA256=d5030437fb436bb1d93a8dbdbfb46baaa60613318f4fb3f5871d72815d1eed80
@@ -17,12 +20,14 @@ RUN set -eu; \
     echo "${SDCC_SHA256}  sdcc.tar.bz2" | sha256sum -c -; \
     tar -xjf sdcc.tar.bz2; \
     cd "sdcc-${SDCC_VERSION}"; \
+    sed -i 's/^SUBDIRS = .*/SUBDIRS = libsdcc/' device/lib/pic16/Makefile.in; \
     ports=""; \
-    for port in mcs51 z80 z180 r2k r2ka r3ka sm83 tlcs90 ez80_z80 z80n r800 ds390 ds400 pic16 hc08 s08 stm8 pdk13 pdk14 \
+    for port in mcs51 z80 z180 r2k r2ka r3ka sm83 tlcs90 ez80_z80 z80n r800 ds390 ds400 hc08 s08 stm8 pdk13 pdk14 \
       pdk15 mos6502 mos65c02 f8; do ports="$ports --disable-$port-port"; done; \
     ./configure --prefix=/opt/sdcc $ports --disable-non-free --disable-ucsim --disable-sdcdb; \
     make -j"$(nproc)"; \
-    make install
+    make install; \
+    test "$(ls /opt/sdcc/share/sdcc/lib/pic16)" = libsdcc.lib
 
 FROM node:24-slim
 
@@ -105,7 +110,7 @@ COPY server server
 # Compile a PIC program with Enki's library once per chip, so a broken toolchain or library stops the build, not a user.
 RUN node -e "import('./server/compile.ts').then(async ({ compileSketch }) => { \
       const source = '#include <enki.h>\\nvoid main(void) { enki_start(); delay(1); }\\n'; \
-      for (const board of ['pic16f877a', 'pic16f84a']) { \
+      for (const board of ['pic16f877a', 'pic16f84a', 'pic18f4550']) { \
         const result = await compileSketch(source, board); \
         if (!result.ok) { console.error(board, result.output); process.exit(1); } } })"
 EXPOSE 3001
