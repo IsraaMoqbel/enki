@@ -22,6 +22,7 @@ import {
 import { TYPED } from './codegen';
 import { PART_CODE } from './partCode';
 import { useBlockDrag } from './useBlockDrag';
+import { readingsNow } from './watch';
 import type { ChartProblems } from './validate';
 
 interface Props {
@@ -38,8 +39,16 @@ interface Props {
   /** The code made from the chart, to show, and what it is: "Arduino" or "C". */
   code: string;
   codeLanguage: string;
-  /** While the flowchart runs: the running block, whether it's paused there, and the variables' values. */
-  running: { block: string | null; paused: boolean; variables: Record<string, VariableValue> } | null;
+  /**
+   * While the flowchart runs: the running block, whether it's paused there, the variables' values, and the last input
+   * each part was given (see Circuit.inputs), for its readings.
+   */
+  running: {
+    block: string | null;
+    paused: boolean;
+    variables: Record<string, VariableValue>;
+    inputs: Record<string, number>;
+  } | null;
   breakpoints: ReadonlySet<string>;
   onToggleBreakpoint: (id: string) => void;
 }
@@ -153,7 +162,13 @@ export function FlowchartEditor(props: Props) {
             Drag a block into the flowchart, or click one to add it after the selected block. Click the circle to the
             left of a block to pause there when it runs.
           </p>
-          <VariablesPanel chart={chart} onChange={onChange} problems={problems} values={running?.variables} />
+          <VariablesPanel
+            chart={chart}
+            onChange={onChange}
+            problems={problems}
+            values={running?.variables}
+            readings={running && readingsNow(chart, parts, running.inputs)}
+          />
         </div>
 
         <div className="fc-lanes">
@@ -211,8 +226,10 @@ function VariablesPanel(props: {
   problems: ChartProblems;
   /** Each variable's value while the flowchart runs. */
   values: Record<string, VariableValue> | undefined;
+  /** While it runs, the part readings it uses and what each gives now. */
+  readings: { name: string; value: VariableValue }[] | null;
 }) {
-  const { chart, onChange, problems, values } = props;
+  const { chart, onChange, problems, values, readings } = props;
   // The name a variable had when its name field got focus. Blocks follow the rename when the field loses focus,
   // so they aren't renamed to every half-typed name on the way.
   const renamingFrom = useRef<string | null>(null);
@@ -290,6 +307,19 @@ function VariablesPanel(props: {
       <button className="fc-add-variable" onClick={add}>
         + Variable
       </button>
+      {readings && readings.length > 0 && (
+        <>
+          <h3>Readings</h3>
+          {readings.map((reading) => (
+            <div className="fc-reading" key={reading.name}>
+              <code>{reading.name}</code>
+              <span className="fc-now" aria-label={`${reading.name} is now`}>
+                now {formatValue(reading.value)}
+              </span>
+            </div>
+          ))}
+        </>
+      )}
     </section>
   );
 }

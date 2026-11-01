@@ -40,6 +40,12 @@ export interface I2cDevice {
   stop(): void;
 }
 
+/**
+ * What a debug build's Waits find at the chip's debug register (GPIOR0 on an AVR, the debug port's third address on a
+ * PIC) when the debugger steps over them; see Board.skipWait and codegen.ts.
+ */
+export const SKIP_WAIT = 2;
+
 /** A simulated board as parts see it, whatever chip it has. */
 export interface Board {
   /** Pins in the board's own numbering order. */
@@ -53,6 +59,11 @@ export interface Board {
    * If the listener returns true, run() stops right there. Null removes the listener.
    */
   onBlock(listener: ((index: number) => boolean) | null): void;
+  /**
+   * Tells code made from a flowchart in debug mode to end the Wait it's in, or the next it starts, at once rather than
+   * waiting it out, as when the debugger steps over a Wait. It stops when the program reports its next block.
+   */
+  skipWait(): void;
   /** Bytes of the chip's data memory, for reading variables. */
   readMemory(address: number, length: number): Uint8Array;
   level(pin: PinName): PinLevel;

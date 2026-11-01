@@ -1,5 +1,5 @@
 import type { PartConfig } from '../parts/types';
-import type { PinInfo, PinName } from '../sim/board';
+import { SKIP_WAIT, type PinInfo, type PinName } from '../sim/board';
 import { namesIn, parseExpression, type BinaryOperator, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart, type Variable } from './model';
 import { PART_CODE, isQuotedText, type CodePart } from './partCode';
@@ -46,6 +46,11 @@ export interface Dialect {
   reading(part: CodePart, id: string): { code: string; precedence?: number } | undefined;
   writePin(pin: PinName, level: 'HIGH' | 'LOW'): string;
   delay(milliseconds: string): string;
+  /**
+   * In debug mode, a Wait calls this instead, which ends at once when the debugger steps over it (Board.skipWait):
+   * the call, and the function, written into the program for flowcharts with a Wait.
+   */
+  debugWait: { call(milliseconds: string): string; helper: string[] };
   /** A Print block's statements, given its text or value written as code, and as typed. */
   print(value: string, typed: string, newLine: boolean): string[];
   /** Groups of lines before setup() when the flowchart reads `typed`, such as a function that reads lines. */
@@ -94,6 +99,19 @@ String readTyped() {
   return line;
 }`,
 ];
+
+// In debug mode a Wait is delay() with a check: the simulator puts SKIP_WAIT in GPIOR0 when the debugger steps over
+// it, and the next report writes 1 there, which ends that.
+const DEBUG_WAIT = `// Enki's debugger: waits as delay() does, but stops when the debugger steps over the Wait. Not part of your program.
+void enkiWait(unsigned long ms) {
+  unsigned long start = micros();
+  while (ms > 0 && GPIOR0 != ${SKIP_WAIT}) {
+    if (micros() - start >= 1000) {
+      ms--;
+      start += 1000;
+    }
+  }
+}`;
 
 // As in C: higher binds tighter. Matches the parser's table.
 const PRECEDENCE: Record<BinaryOperator, number> = {
@@ -223,8 +241,10 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
     switch (block.type) {
       case 'writePin':
         return write(depth, dialect.writePin(block.pin, block.level));
-      case 'delay':
-        return write(depth, dialect.delay(expression(block.milliseconds)));
+      case 'delay': {
+        const milliseconds = expression(block.milliseconds);
+        return write(depth, debug ? dialect.debugWait.call(milliseconds) : dialect.delay(milliseconds));
+      }
       case 'setVariable':
         return write(depth, `${block.variable} = ${expression(block.value)};`);
       case 'if':
@@ -274,6 +294,7 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
   owner = undefined;
   for (const helper of dialect.helpers(used)) section(helper);
   if (readsTyped) for (const group of dialect.typedDeclarations) section(group);
+  if (debug && allBlocks(chart).some(({ block }) => block.type === 'delay')) section(dialect.debugWait.helper);
 
   // Pins that Set pin blocks drive need to be outputs.
   const outputPins = [...new Set(allBlocks(chart).flatMap(({ block }) => (block.type === 'writePin' ? [block.pin] : [])))];
@@ -399,6 +420,7 @@ function arduinoDialect(pins: readonly PinInfo[]): Dialect {
     },
     writePin: (pin, level) => `digitalWrite(${pinCode(pin)}, ${level});`,
     delay: (milliseconds) => `delay(${milliseconds});`,
+    debugWait: { call: (milliseconds) => `enkiWait(${milliseconds});`, helper: DEBUG_WAIT.split('\n') },
     print: (value, _typed, newLine) => [`Serial.${newLine ? 'println' : 'print'}(${value});`],
     typedDeclarations: READ_TYPED.map((group) => group.split('\n')),
     readTyped: 'typed = readTyped();',

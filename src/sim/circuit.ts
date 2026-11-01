@@ -6,6 +6,8 @@ import type { Board } from './board';
 export class Circuit {
   readonly board: Board;
   private parts = new Map<string, { wiring: string; connected: ConnectedPart }>();
+  /** The last input each part was given (see setInput), by part id. */
+  private readonly lastInputs = new Map<string, number>();
 
   constructor(board: Board, parts: readonly PartConfig[] = []) {
     this.board = board;
@@ -27,13 +29,22 @@ export class Circuit {
     for (const part of parts) {
       if (this.parts.has(part.id) || !this.fits(part)) continue;
       const connected = PART_TYPES[part.kind].connect(this.board, part);
-      if (part.value !== undefined) connected.setInput?.(part.value);
+      if (part.value !== undefined) {
+        connected.setInput?.(part.value);
+        this.lastInputs.set(part.id, part.value);
+      }
       this.parts.set(part.id, { wiring: wiringKey(part), connected });
     }
   }
 
   setInput(partId: string, value: number): void {
     this.parts.get(partId)?.connected.setInput?.(value);
+    this.lastInputs.set(partId, value);
+  }
+
+  /** The last input each part was given: a knob's position, 1 or 0 for a button pressed or released, by part id. */
+  get inputs(): ReadonlyMap<string, number> {
+    return this.lastInputs;
   }
 
   /** Reads every part that shows something (see ConnectedPart.read). */

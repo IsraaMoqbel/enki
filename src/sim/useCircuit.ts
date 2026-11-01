@@ -24,6 +24,8 @@ export interface DebugState {
   /** The block running now, or about to run when paused. */
   current: string | null;
   variables: Record<string, VariableValue>;
+  /** The last input each part was given, by part id, for the readings in the watch (see Circuit.inputs). */
+  inputs: Record<string, number>;
 }
 
 interface Frame {
@@ -96,7 +98,12 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
         led13: hasLed13 && running.board.isHigh('13'),
         outputs,
         levels: Object.fromEntries(digitalPins.map((pin) => [pin, running.board.level(pin)])),
-        debug: debug && { mode: debug.mode, current: debug.current, variables: debug.readVariables() },
+        debug: debug && {
+          mode: debug.mode,
+          current: debug.current,
+          variables: debug.readVariables(),
+          inputs: Object.fromEntries(running.inputs),
+        },
       });
       request = requestAnimationFrame(step);
     });

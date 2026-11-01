@@ -1,7 +1,7 @@
 import type { PicBoardId } from '../../shared/compileApi';
 import { usesI2c, wiredToPins } from '../parts/lcd';
 import type { PartConfig } from '../parts/types';
-import type { PinInfo, PinName } from '../sim/board';
+import { SKIP_WAIT, type PinInfo, type PinName } from '../sim/board';
 import { TYPED, expressionsOf, generate, mapValues, usedParts, usesSerial, type Dialect, type GeneratedCode } from './codegen';
 import { namesIn, parseExpression, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart, type VariableType } from './model';
@@ -103,6 +103,28 @@ const DEBUG_REPORT = [
   '#define enki_at(block) (ENKI_BLOCK_LOW = (block) & 0xFF, ENKI_BLOCK_HIGH = (block) >> 8, ENKI_REPORT = 1)',
 ];
 
+// In debug mode a Wait is delay() with a check: the debug port's third address reads SKIP_WAIT (a real chip's reads 0)
+// when the debugger steps over it, until the next report.
+const DEBUG_WAIT = [
+  '// Enki\'s debugger: waits as delay() does, but stops when the debugger steps over the Wait. Not part of your program.',
+  'void enki_wait(unsigned long ms) {',
+  '  unsigned long start = micros();',
+  `  while (ms && ENKI_REPORT != ${SKIP_WAIT}) {`,
+  '    if (micros() - start < 1000) continue;',
+  '    start += 1000;',
+  '    ms--;',
+  '  }',
+  '}',
+];
+// Without Timer1 there's no micros(), so it waits 10 ms at a time.
+const DEBUG_WAIT_NO_TIMER1 = [
+  '// Enki\'s debugger: waits as delay() does, but stops when the debugger steps over the Wait. Not part of your program.',
+  'void enki_wait(unsigned long ms) {',
+  `  for (; ms >= 10 && ENKI_REPORT != ${SKIP_WAIT}; ms -= 10) delay(10);`,
+  `  if (ENKI_REPORT != ${SKIP_WAIT}) delay(ms);`,
+  '}',
+];
+
 /** Turns a flowchart into C for SDCC on the PIC board `chip`, with its `pins`; see generateArduino. */
 export function generatePic(
   chart: Flowchart,
@@ -161,6 +183,7 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
     reading: (part, id) => PIC_PART_CODE[part.kind].readings[id]?.(part),
     writePin: (pin, level) => `${output(pin)} = ${level};`,
     delay: (milliseconds) => `delay(${milliseconds});`,
+    debugWait: { call: (milliseconds) => `enki_wait(${milliseconds});`, helper: CHIPS[chip].timer1 ? DEBUG_WAIT : DEBUG_WAIT_NO_TIMER1 },
     // C has no print that takes any type, so the value's type picks the function.
     print: (value, typed, newLine) => [
       `${SERIAL_PRINT[isQuotedText(typed) ? 'text' : valueType(typed)] ?? 'serial_print_number'}(${value});`,

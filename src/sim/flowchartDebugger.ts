@@ -52,9 +52,10 @@ export class FlowchartDebugger {
     this.mode = 'running';
   }
 
-  /** Runs the current block, then pauses before the next one. */
+  /** Runs the current block, then pauses before the next one. A Wait ends at once rather than being waited out. */
   step(): void {
     this.mode = 'stepping';
+    this.board.skipWait();
   }
 
   readVariables(): Record<string, VariableValue> {

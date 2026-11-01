@@ -1,4 +1,4 @@
-import type { Board, I2cDevice, PinInfo, PinLevel, PinName } from '../board';
+import { SKIP_WAIT, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
 import { FLOAT_SECONDS } from '../inputs';
 import { Adc } from './adc';
 import { Ccp } from './ccp';
@@ -84,6 +84,7 @@ export class PicBoardBase implements Board {
   private readonly events: { at: number; callback: () => void }[] = [];
   private blockListener: ((index: number) => boolean) | null = null;
   private pauseRequested = false;
+  private skippingWait = false;
 
   constructor({ cpu, clockHz, pins, ports, usart, mssp, debugPort, random }: PicBoardParts) {
     this.core = cpu;
@@ -100,8 +101,11 @@ export class PicBoardBase implements Board {
     cpu.writeHooks[debugPort] = (value) => void (low = value);
     cpu.writeHooks[debugPort + 1] = (value) => void (high = value);
     cpu.writeHooks[debugPort + 2] = () => {
+      this.skippingWait = false;
       if (this.blockListener?.(low | (high << 8))) this.pauseRequested = true;
     };
+    // A debug build's Waits read the third to see whether to skip (see skipWait). A real chip reads it as 0.
+    cpu.readHooks[debugPort + 2] = () => (this.skippingWait ? SKIP_WAIT : 0);
 
     if (random) {
       const float = () => {
@@ -129,6 +133,10 @@ export class PicBoardBase implements Board {
 
   onBlock(listener: ((index: number) => boolean) | null): void {
     this.blockListener = listener;
+  }
+
+  skipWait(): void {
+    this.skippingWait = true;
   }
 
   readMemory(address: number, length: number): Uint8Array {

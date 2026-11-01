@@ -10,7 +10,7 @@ import {
   avrInstruction,
   type TWIEventHandler,
 } from 'avr8js';
-import type { Board, I2cDevice, PinInfo, PinLevel, PinName } from '../board';
+import { SKIP_WAIT, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
 import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inputs';
 import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
@@ -97,6 +97,8 @@ export class AvrBoard implements Board {
   private readonly floating = new Map<PinName, number>();
   private blockListener: ((index: number) => boolean) | null = null;
   private pauseRequested = false;
+  /** GPIOR0, where the program reports blocks and its Waits look for SKIP_WAIT (see codegen.ts). */
+  private readonly reportRegister: number;
 
   /** `random` makes pins with nothing holding them float (see BoardModel.create); without it, they're at 0 V. */
   constructor(spec: AvrBoardSpec, hex: string, random: (() => number) | null = null) {
@@ -141,6 +143,8 @@ export class AvrBoard implements Board {
     // registers, which Arduino cores leave alone: the block number goes in GPIOR1 (low byte) and GPIOR2 (high byte),
     // then a write to GPIOR0 says it's ready (see codegen.ts).
     const [GPIOR0, GPIOR1, GPIOR2] = chip.gpior;
+    this.reportRegister = GPIOR0;
+    // The write is stored, so a report ends skipWait's SKIP_WAIT.
     this.cpu.writeHooks[GPIOR0] = () => {
       const index = this.cpu.data[GPIOR1] | (this.cpu.data[GPIOR2] << 8);
       if (this.blockListener?.(index)) this.pauseRequested = true;
@@ -175,6 +179,11 @@ export class AvrBoard implements Board {
 
   onBlock(listener: ((index: number) => boolean) | null): void {
     this.blockListener = listener;
+  }
+
+  skipWait(): void {
+    // A program reports with 1, so a real chip, which nothing else writes GPIOR0 on, never skips.
+    this.cpu.data[this.reportRegister] = SKIP_WAIT;
   }
 
   readMemory(address: number, length: number): Uint8Array {

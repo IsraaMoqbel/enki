@@ -44,6 +44,11 @@ export interface PartReading {
   code(part: CodePart): string;
   /** How tightly the code's top operator binds (see codegen.ts), if it has one; a function call needs no parentheses. */
   precedence?: number;
+  /**
+   * What the reading gives with the part's input as it is now (a knob's position, 1 while a button is pressed, a
+   * distance), for the debugger's watch; undefined input is before the part has had one.
+   */
+  now(input: number | undefined): number | boolean | undefined;
 }
 
 export interface PartCode {
@@ -130,12 +135,15 @@ export const PART_CODE: Record<PartKind, PartCode> = {
         type: 'boolean',
         code: (part) => `digitalRead(${pin(part)}) == ${toFiveVolts(part) ? 'HIGH' : 'LOW'}`,
         precedence: 3,
+        now: (input) => input === 1,
       },
     ],
   },
   potentiometer: {
     actions: [],
-    readings: [{ id: 'position', description: '0 to 1023', type: 'whole', code: (part) => `analogRead(${part.analogPins.pin})` }],
+    readings: [
+      { id: 'position', description: '0 to 1023', type: 'whole', code: (part) => `analogRead(${part.analogPins.pin})`, now: (input) => input },
+    ],
   },
   buzzer: {
     // Flowcharts often start a tone on every pass through Loop. Calling tone() again restarts the note, which makes
@@ -188,7 +196,13 @@ export const PART_CODE: Record<PartKind, PartCode> = {
     helpers: { readDistanceCm: READ_DISTANCE },
     actions: [],
     readings: [
-      { id: 'distance', description: 'in cm', type: 'whole', code: (part) => `readDistanceCm(${part.pins.trig}, ${part.pins.echo})` },
+      {
+        id: 'distance',
+        description: 'in cm',
+        type: 'whole',
+        code: (part) => `readDistanceCm(${part.pins.trig}, ${part.pins.echo})`,
+        now: (input) => input,
+      },
     ],
   },
   sevenSegment: {

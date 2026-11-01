@@ -28,10 +28,10 @@ const CONSTANTS = new Set(['HIGH', 'LOW']);
 const RESERVED = new Set([
   ...'alignas alignof asm auto bool break case catch char class const constexpr continue default delete do double else enum explicit extern float for friend goto if inline int long namespace new operator private protected public register return short signed sizeof static struct switch template this throw try typedef typename union unsigned using virtual void volatile while'.split(' '),
   ...'and or not true false HIGH LOW INPUT OUTPUT INPUT_PULLUP LED_BUILTIN setup loop delay delayMicroseconds pinMode digitalWrite analogWrite tone noTone micros pulseIn bitRead Serial String Servo LiquidCrystal LiquidCrystal_I2C Wire byte word boolean'.split(' '),
-  ...'readDistanceCm showDigit readTyped i j k m n'.split(' '),
+  ...'readDistanceCm showDigit readTyped enkiAt enkiWait i j k m n'.split(' '),
   // Arduino.h's other macros: a variable named PI would become a number.
   ...'BIN CHANGE DEC DEFAULT DEG_TO_RAD DISPLAY EULER EXTERNAL FALLING HALF_PI HEX INTERNAL INTERNAL1V1 INTERNAL2V56 LSBFIRST MSBFIRST OCT PI RAD_TO_DEG RISING SERIAL TWO_PI PA PB PC PD PE PF PG PH PJ PK PL bit bitClear bitSet bitToggle bitWrite degrees highByte interrupts lowByte noInterrupts radians round sq'.split(' '),
-  ...'main config enki_at ENKI_BLOCK_LOW ENKI_BLOCK_HIGH ENKI_REPORT enki_start analog_read analog_write no_tone servo_attach servo_write read_distance_cm show_digit lcd_init lcd_init_pins LCD_PINS lcd_clear lcd_set_cursor lcd_print_text lcd_print_number lcd_print_decimal delay_ms delay_us'.split(' '),
+  ...'main config enki_at enki_wait ENKI_BLOCK_LOW ENKI_BLOCK_HIGH ENKI_REPORT enki_start analog_read analog_write no_tone servo_attach servo_write read_distance_cm show_digit lcd_init lcd_init_pins LCD_PINS lcd_clear lcd_set_cursor lcd_print_text lcd_print_number lcd_print_decimal delay_ms delay_us'.split(' '),
   ...'serial_begin serial_write serial_print_text serial_print_number serial_print_decimal serial_new_line serial_available serial_read serial_line serial_read_line serial_line_is'.split(' '),
   TYPED,
   ...REGISTER_NAMES,

@@ -255,3 +255,14 @@ test('typed: Enki’s library reads the line into serial_line, and compares it w
     'lcd_print_text(screen, serial_line);',
   ]);
 });
+
+test('debug mode: a Wait is enki_wait, which stops when the debug port says the debugger stepped over it', () => {
+  const wait = chart([{ id: 'w', type: 'delay', milliseconds: '500' }]);
+  const { code } = generatePic(wait, [], { pins, chip: 'pic16f877a', debug: true });
+  expect(loopBody(code)).toEqual(['enki_at(0);', 'enki_wait(500);']);
+  expect(code).toContain('  while (ms && ENKI_REPORT != 2) {\n    if (micros() - start < 1000) continue;\n');
+  // The PIC16F84A has no micros(): 10 ms at a time.
+  const bare = generatePic(wait, [], { pins: BOARDS.pic16f84a.pins, chip: 'pic16f84a', debug: true }).code;
+  expect(bare).toContain('  for (; ms >= 10 && ENKI_REPORT != 2; ms -= 10) delay(10);\n  if (ENKI_REPORT != 2) delay(ms);\n');
+  expect(generatePic(wait, [], { pins, chip: 'pic16f877a' }).code).not.toContain('enki_wait');
+});

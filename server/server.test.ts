@@ -29,6 +29,7 @@ import { generateArduino } from '../src/flowchart/codegen.ts';
 import { generatePic } from '../src/flowchart/picCodegen.ts';
 import { changePins, type Block, type Flowchart } from '../src/flowchart/model.ts';
 import { placeCompileErrors, validateChart } from '../src/flowchart/validate.ts';
+import { readingsNow } from '../src/flowchart/watch.ts';
 import type { LcdScreen } from '../src/parts/hd44780.ts';
 import { fitPartToBoard } from '../src/parts/partTypes.ts';
 import type { PartConfig } from '../src/parts/types.ts';
@@ -1030,7 +1031,7 @@ void main(void) {
       debug.run(0.5);
       expect(circuit.board.timeSeconds).toBe(pausedAt);
 
-      // Each step runs one block: yellow on, then the 1 s wait, then yellow off.
+      // Each step runs one block: yellow on, then the 1 s wait, which a step doesn't wait out, then yellow off.
       const stepToNextBlock = () => {
         debug.step();
         for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
@@ -1039,13 +1040,62 @@ void main(void) {
       expect(stepToNextBlock()).toBe(waitYellow);
       expect(circuit.board.isHigh(lights[1])).toBe(true);
       expect(stepToNextBlock()).toBe(yellowOff);
-      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(1, 1);
+      expect(circuit.board.timeSeconds - pausedAt).toBeLessThan(0.02);
 
-      // Continue runs to the breakpoint again, one full cycle (7 s) later.
+      // Continue runs to the breakpoint again, waiting out red's 3 s and green's 3 s.
       debug.resume();
       for (let i = 0; i < 200 && debug.mode !== 'paused'; i++) debug.run(0.05);
       expect(debug.current).toBe(yellowOn);
-      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(7, 1);
+      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(6, 1);
+    }, 30_000);
+
+    // Roadmap week 27. The PIC16F84A has no A/D for a knob.
+    test.skipIf(bare)('debugging: Step over a 3 s Wait takes no time, and the knob’s position shows in the watch', async () => {
+      const parts = onBoard([
+        { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A0' }, value: 100 },
+        { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } },
+      ]);
+      const chart: Flowchart = {
+        variables: [],
+        setup: [],
+        loop: [
+          {
+            id: 'check',
+            type: 'if',
+            condition: 'knob1.position > 500',
+            then: [{ id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }],
+            else: [{ id: 'off', type: 'partAction', partId: 'led', action: 'off', settings: {} }],
+          },
+          { id: 'wait', type: 'delay', milliseconds: '3000' },
+        ],
+      };
+      const { circuit, debug } = await debugFlowchart(boardId, chart, parts);
+      const runUntilPaused = () => {
+        for (let i = 0; i < 200 && debug.mode !== 'paused'; i++) debug.run(0.05);
+        return debug.current;
+      };
+      const watch = () => readingsNow(chart, parts, Object.fromEntries(circuit.inputs));
+      debug.breakpoints = new Set(['wait']);
+      expect(runUntilPaused()).toBe('wait');
+      expect(watch()).toEqual([{ name: 'knob1.position', value: 100 }]);
+
+      // Turned while paused, the knob shows what the If will read.
+      circuit.setInput('knob', 700);
+      expect(watch()).toEqual([{ name: 'knob1.position', value: 700 }]);
+      const pausedAt = circuit.board.timeSeconds;
+      debug.step();
+      expect(runUntilPaused()).toBe('check');
+      expect(circuit.board.timeSeconds - pausedAt).toBeLessThan(0.02);
+      debug.step();
+      expect(runUntilPaused()).toBe('on');
+      debug.step();
+      expect(runUntilPaused()).toBe('wait');
+      expect(circuit.board.isHigh(parts[1].pins.pin)).toBe(true);
+
+      // Continue waits the 3 s out.
+      debug.resume();
+      expect(runUntilPaused()).toBe('wait');
+      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(3, 1);
     }, 30_000);
 
     test.skipIf(bare)('debugging: the variable watch reads whole, decimal and true/false variables', async () => {

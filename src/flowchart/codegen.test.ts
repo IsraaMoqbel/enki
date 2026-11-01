@@ -180,13 +180,19 @@ test('debug mode reports every block before it runs, and every loop check', () =
     'count = count + 1;',
     'for (long i = 0; enkiAt(2), i < 2; i++) {',
     '  enkiAt(3);',
-    '  delay(10);',
+    '  enkiWait(10);',
     '}',
     'while (enkiAt(4), count < 5) {',
     '}',
   ]);
+  // A Wait checks GPIOR0, where the simulator says when the debugger steps over it.
+  expect(code).toContain('void enkiWait(unsigned long ms) {\n  unsigned long start = micros();\n  while (ms > 0 && GPIOR0 != 2) {\n');
   // Without debug mode the code is clean.
-  expect(generateArduino(chart([{ id: 'x', type: 'delay', milliseconds: '1' }]), []).code).not.toContain('enkiAt');
+  const clean = generateArduino(chart([{ id: 'x', type: 'delay', milliseconds: '1' }]), []).code;
+  expect(clean).not.toContain('enkiAt');
+  expect(clean).not.toContain('enkiWait');
+  // Nor is a debug build without a Wait given the function.
+  expect(generateArduino(chart([]), [], { debug: true }).code).not.toContain('enkiWait');
 });
 
 test('on a bare chip, pins become the numbers its Arduino core uses', () => {

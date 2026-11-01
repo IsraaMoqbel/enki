@@ -429,7 +429,12 @@ export function App() {
               code={generated.code}
               codeLanguage={arduino ? 'Arduino' : 'C'}
               running={
-                circuit.debug && { block: circuit.debug.current, paused, variables: circuit.debug.variables }
+                circuit.debug && {
+                  block: circuit.debug.current,
+                  paused,
+                  variables: circuit.debug.variables,
+                  inputs: circuit.debug.inputs,
+                }
               }
               breakpoints={breakpoints}
               onToggleBreakpoint={(id) =>
