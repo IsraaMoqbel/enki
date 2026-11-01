@@ -128,6 +128,40 @@ test('on the PIC16F84A: its own header and configuration word, and no A/D to set
   expect(code).toContain('void setup(void) {\n  TRISB0 = 0;  // RB0 is an output\n}');
 });
 
+test('on the PIC18F4550: its own header and configuration, outputs through the latch, and its ADCON1 settings', () => {
+  const parts: PartConfig[] = [
+    { id: 'led', kind: 'led', name: 'lamp', pins: { pin: 'RD0' } },
+    { id: 'button', kind: 'button', name: 'button', pins: { pin: 'RB2' } },
+    { id: 'knob', kind: 'potentiometer', name: 'knob', pins: { pin: 'RA2' } },
+  ];
+  const { code } = generatePic(
+    chart([
+      { id: 'a', type: 'writePin', pin: 'RB0', level: 'HIGH' },
+      { id: 'b', type: 'if', condition: 'button.pressed and knob.position > 500', then: [], else: [] },
+      { id: 'c', type: 'partAction', partId: 'led', action: 'on', settings: {} },
+    ]),
+    parts,
+    { pins: BOARDS.pic18f4550.pins, chip: 'pic18f4550' },
+  );
+  expect(code).toContain('#include <pic18f4550.h>\n#include <enki.h>\n');
+  expect(code).toContain('#pragma config FOSC = XT_XT, WDT = OFF, LVP = OFF, PBADEN = OFF, XINST = OFF\n');
+  // PCFG makes AN0 to AN2 analog together.
+  expect(code).toContain(`void setup(void) {
+  ADCON1 = 0x0C;  // AN0, AN1 and AN2 analog; the rest digital
+  TRISD0 = 0;  // lamp's pin is an output
+  nRBPU = 0;  // PORTB's pull-ups, for buttons
+  TRISB0 = 0;  // RB0 is an output
+}`);
+  // Pins read through the port and are written through the latch.
+  expect(loopBody(code)).toEqual(['LATB0 = HIGH;', 'if (RB2 == LOW && analog_read(2) > 500) {', '}', 'LATD0 = HIGH;']);
+
+  const digital = generatePic(chart([{ id: 'a', type: 'delay', milliseconds: '1' }]), [], {
+    pins: BOARDS.pic18f4550.pins,
+    chip: 'pic18f4550',
+  });
+  expect(digital.code).toContain('ADCON1 = 0x0F;  // all pins digital');
+});
+
 test('debug mode reports each block at the chip’s debug port, and makes variables volatile', () => {
   const { code, blockIds } = generatePic(
     chart([{ id: 'w', type: 'while', condition: 'count < 3', body: [{ id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' }] }], {

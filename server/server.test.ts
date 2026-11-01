@@ -5,7 +5,6 @@ import {
   type CompileResponse,
   PIC_CLOCK_HZ,
   type PicBoardId,
-  type TargetId,
 } from '../shared/compileApi.ts';
 import {
   BUTTON_COUNTER,
@@ -34,7 +33,7 @@ import type { LcdScreen } from '../src/parts/hd44780.ts';
 import { fitPartToBoard } from '../src/parts/partTypes.ts';
 import type { PartConfig } from '../src/parts/types.ts';
 import type { Board } from '../src/sim/board.ts';
-import { BOARDS, PIC18F4550_BOARD, samePin, serialPins } from '../src/sim/boards.ts';
+import { BOARDS, samePin, serialPins } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
@@ -57,7 +56,7 @@ async function post(body: unknown): Promise<{ status: number; result: CompileRes
   return { status: response.status, result: (await response.json()) as CompileResponse };
 }
 
-async function compile(board: TargetId, source: string): Promise<string> {
+async function compile(board: BoardId, source: string): Promise<string> {
   const { status, result } = await post({ board, source });
   // A refusal such as "busy" has no compiler output, so show the whole reply.
   if (!result.ok) throw new Error(result.output ?? `${status} ${JSON.stringify(result)}`);
@@ -330,6 +329,34 @@ describe.skipIf(!serverUp)('compile server', () => {
       }
     });
 
+    test.runIf(PIC_STARTER.boards.includes(boardId))('the starter project in C: the knob dims the LED and the button plays 440 Hz', async () => {
+      const circuit = await runExample(boardId, PIC_STARTER);
+      for (const [knob, brightness] of [[0, 0], [512, 0.5], [1023, 1]]) {
+        circuit.setInput('knob', knob);
+        expect(settle(circuit).get('led'), `LED brightness with the knob at ${knob}`).toBeCloseTo(brightness, 1);
+      }
+      expect(settle(circuit).get('buzzer')).toBe(0);
+      circuit.setInput('button', 1);
+      expect(settle(circuit).get('buzzer')).toBeCloseTo(440, 0);
+      circuit.setInput('button', 0);
+      expect(settle(circuit).get('buzzer')).toBe(0);
+    });
+
+    test.runIf(PIC_DISTANCE_METER.boards.includes(boardId))('the distance meter in C shows the distance on the LCD and turns the servo', async () => {
+      const circuit = await runExample(boardId, PIC_DISTANCE_METER);
+      circuit.board.run(0.2);
+      for (const [cm, angle] of [[120, 72], [30, 153]]) {
+        circuit.setInput('sensor', cm);
+        circuit.board.run(0.5);
+        const [top, bottom] = lcdText(circuit, 'lcd');
+        expect(top.trim()).toBe('Distance:');
+        const shown = Number(/^(\d+) cm/.exec(bottom)?.[1]);
+        expect(Math.abs(shown - cm), `LCD shows "${bottom}" for ${cm} cm`).toBeLessThanOrEqual(2);
+        const servoAngle = circuit.readOutputs().get('servo') as number;
+        expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
+      }
+    });
+
     test('delay_ms and delay_us wait as long as they say, to within 3 µs', async () => {
       // RB0 goes high and low around each delay, in turn.
       const delays: [string, number][] = [
@@ -360,9 +387,9 @@ describe.skipIf(!serverUp)('compile server', () => {
   describe('on the pic18f4550', () => {
     const CONFIG = '#pragma config FOSC = XT_XT, WDT = OFF, LVP = OFF, PBADEN = OFF, XINST = OFF\n';
 
-    /** A program running on the PIC18F4550 board with its parts, which join BOARDS in week 22. */
+    /** A program running on the PIC18F4550 board with its parts. */
     const circuit = async (source: string, parts: PartConfig[]) =>
-      new Circuit(PIC18F4550_BOARD.create(await compile('pic18f4550', CONFIG + source)), parts);
+      new Circuit(BOARDS.pic18f4550.create(await compile('pic18f4550', CONFIG + source)), parts);
 
     test('the Phase 1 parts: an LED blinks every 500 ms, and a button lights a lamp', async () => {
       const running = await circuit(
@@ -493,16 +520,6 @@ void main(void) {
       }
     });
 
-    test('the serial monitor shows what the program sends, and sends it text', async () => {
-      const board = PIC18F4550_BOARD.create(await compile('pic18f4550', CONFIG + PIC_ECHO));
-      const text = serialText(board);
-      board.run(0.1);
-      expect(text()).toBe('Ready\r\n');
-      board.sendSerial('Hello, PIC!\n');
-      board.run(0.1);
-      expect(text()).toBe('Ready\r\nHELLO, PIC!\n');
-    });
-
     /** Runs a program until it settles in a loop on itself, such as `while (1);`. */
     function runToEnd(cpu: Pic18Cpu): Pic18Cpu {
       for (let steps = 0; steps < 1_000_000; steps++) {
@@ -512,9 +529,6 @@ void main(void) {
       }
       throw new Error('The program never stopped');
     }
-
-    const start = async (source: string) =>
-      new Pic18Cpu(PIC18F4550, loadPic18Hex(await compile('pic18f4550', CONFIG + source), PIC18F4550));
 
     test('a C program runs: start values, cleared variables, tables in program memory and SDCC’s arithmetic', async () => {
       const source = `#include <pic18f4550.h>
@@ -557,30 +571,6 @@ void main(void) {
       expect(result.symbols!.table.size).toBe(3);
       expect([0, 1, 2].map((index) => cpu.peek(result.symbols!.table.address + index))).toEqual([10, 20, 30]);
       expect(value('zero')).toBe(0);
-    });
-
-    test('delay_ms and delay_us wait as long as they say, to within 3 µs', async () => {
-      // LATB0 goes high and low around each delay, in turn; each write is timed in instruction cycles (1 µs).
-      const delays: [string, number][] = [
-        ['delay_us', 100],
-        ['delay_us', 255],
-        ['delay_us', 256],
-        ['delay_us', 544],
-        ['delay_us', 2400],
-        ['delay_us', 20000],
-        ['delay_ms', 1],
-        ['delay_ms', 250],
-      ];
-      const steps = delays.map(([delay, amount], index) => `  LATB0 = ${1 - (index % 2)}; ${delay}(${amount});`);
-      const cpu = await start(`#include <pic18f4550.h>\n#include <delay.h>\nvoid main(void) {\n  TRISB0 = 0;\n${steps.join('\n')}\n  LATB0 = 0;\n  while (1);\n}\n`);
-      const writes: number[] = [];
-      cpu.writeHooks[0xf8a] = () => void writes.push(cpu.cycles / 4);
-      runToEnd(cpu);
-      for (const [index, [delay, amount]] of delays.entries()) {
-        const waited = writes[index + 1] - writes[index];
-        const asked = delay === 'delay_ms' ? amount * 1000 : amount;
-        expect(Math.abs(waited - asked), `${delay}(${amount}) took ${waited} µs`).toBeLessThanOrEqual(3);
-      }
     });
 
     test('every function of Enki’s library compiles and links', async () => {
@@ -650,34 +640,6 @@ void main(void) {
       const arduino = await printed('uno', sketch);
       expect(arduino.split('\r\n')).toContain('123.46');
       expect(await printed('pic16f877a', program)).toBe(arduino);
-    });
-
-    test('the starter project in C: the knob dims the LED and the button plays 440 Hz', async () => {
-      const circuit = await runExample('pic16f877a', PIC_STARTER);
-      for (const [knob, brightness] of [[0, 0], [512, 0.5], [1023, 1]]) {
-        circuit.setInput('knob', knob);
-        expect(settle(circuit).get('led'), `LED brightness with the knob at ${knob}`).toBeCloseTo(brightness, 1);
-      }
-      expect(settle(circuit).get('buzzer')).toBe(0);
-      circuit.setInput('button', 1);
-      expect(settle(circuit).get('buzzer')).toBeCloseTo(440, 0);
-      circuit.setInput('button', 0);
-      expect(settle(circuit).get('buzzer')).toBe(0);
-    });
-
-    test('the distance meter in C shows the distance on the LCD and turns the servo', async () => {
-      const circuit = await runExample('pic16f877a', PIC_DISTANCE_METER);
-      circuit.board.run(0.2);
-      for (const [cm, angle] of [[120, 72], [30, 153]]) {
-        circuit.setInput('sensor', cm);
-        circuit.board.run(0.5);
-        const [top, bottom] = lcdText(circuit, 'lcd');
-        expect(top.trim()).toBe('Distance:');
-        const shown = Number(/^(\d+) cm/.exec(bottom)?.[1]);
-        expect(Math.abs(shown - cm), `LCD shows "${bottom}" for ${cm} cm`).toBeLessThanOrEqual(2);
-        const servoAngle = circuit.readOutputs().get('servo') as number;
-        expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
-      }
     });
   });
 

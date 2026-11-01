@@ -23,7 +23,8 @@ export function BoardView({ board, led13, powered, levels }: Props) {
     case 'atmega328p':
     case 'attiny85':
     case 'pic16f877a':
-    case 'pic16f84a': {
+    case 'pic16f84a':
+    case 'pic18f4550': {
       const model = BOARDS[board];
       return <ChipView name={model.name} chip={model.chip!} levels={levels} />;
     }

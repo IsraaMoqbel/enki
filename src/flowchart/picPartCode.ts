@@ -20,6 +20,8 @@ export interface PicContext {
   types: Record<string, VariableType | 'text'>;
   /** Whether the flowchart sets this part's brightness, which takes its pin over with PWM. */
   dimmed: boolean;
+  /** The bit that sets a pin's output: RB0, or on a PIC18 its latch, LATB0. */
+  output: (pin: string) => string;
 }
 
 /** A pin as a number for Enki's library: PIN_RB0. */
@@ -38,8 +40,12 @@ export const PIC_PART_CODE: Record<PartKind, PicPartCode> = {
     setup: (part) => [`${trisBit(pin(part))} = 0;  // ${part.name}'s pin is an output`],
     // Once its brightness is set, PWM drives the pin, so on and off are full and no brightness.
     actions: {
-      on: (part, _, { dimmed }) => [dimmed ? `analog_write(${pinNumber(pin(part))}, 255);` : `${pin(part)} = HIGH;`],
-      off: (part, _, { dimmed }) => [dimmed ? `analog_write(${pinNumber(pin(part))}, 0);` : `${pin(part)} = LOW;`],
+      on: (part, _, { dimmed, output }) => [
+        dimmed ? `analog_write(${pinNumber(pin(part))}, 255);` : `${output(pin(part))} = HIGH;`,
+      ],
+      off: (part, _, { dimmed, output }) => [
+        dimmed ? `analog_write(${pinNumber(pin(part))}, 0);` : `${output(pin(part))} = LOW;`,
+      ],
       brightness: (part, v) => [`analog_write(${pinNumber(pin(part))}, ${v.level});`],
     },
     readings: {},

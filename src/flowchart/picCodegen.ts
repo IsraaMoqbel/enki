@@ -7,11 +7,28 @@ import { allBlocks, type Block, type Flowchart, type VariableType } from './mode
 import { PART_CODE, isQuotedText } from './partCode';
 import { PIC_PART_CODE, trisBit } from './picPartCode';
 
-// Flowcharts as C for SDCC on the PIC16F877A, with Enki's library (server/pic/include/enki.h). The code reads like
-// the Arduino version: setup() and loop(), with pins written as the chip's own bits (RB0 = HIGH;).
+// Flowcharts as C for SDCC on the PIC boards, with Enki's library (server/pic/include/enki.h). The code reads like the
+// Arduino version: setup() and loop(), with pins written as the chip's own bits (RB0 = HIGH; or LATB0 = HIGH;).
 
 /** What the code generator and checks need to know about each PIC chip. */
-const CHIPS: Record<PicBoardId, { name: string; header: string; config: string[]; timer1: boolean; adc: boolean; i2c: boolean }> = {
+interface PicChip {
+  name: string;
+  header: string;
+  /** The configuration bits, with a comment. */
+  config: string[];
+  timer1: boolean;
+  i2c: boolean;
+  /**
+   * The A/D's ADCON1 settings that keep VDD and VSS as its references, fewest analog channels first: the value, and
+   * the channels it makes analog (bit n for AN<n>). A setting makes a group analog, not just the channels a flowchart
+   * reads. `comment` says what a setting does, by the channels it makes analog. Null on a chip without an A/D.
+   */
+  adc: { settings: [number, number][]; comment: (analog: string[]) => string } | null;
+  /** The bit that sets a pin's output: the port bit on a PIC16 (RB0), the output latch on a PIC18 (LATB0). */
+  output: (pin: PinName) => string;
+}
+
+const CHIPS: Record<PicBoardId, PicChip> = {
   pic16f877a: {
     name: 'PIC16F877A',
     header: '#include <pic16f877a.h>',
@@ -20,8 +37,21 @@ const CHIPS: Record<PicBoardId, { name: string; header: string; config: string[]
       '__code unsigned int __at(_CONFIG) config = _XT_OSC & _WDT_OFF & _PWRTE_ON & _BOREN_OFF & _LVP_OFF;',
     ],
     timer1: true,
-    adc: true,
     i2c: true,
+    // Register 11-2: PCFG in the low four bits, and ADFM (bit 7) right justifies the result.
+    adc: {
+      settings: [
+        [0x06, 0x00],
+        [0x8e, 0x01],
+        [0x84, 0x0b],
+        [0x82, 0x1f],
+        [0x89, 0x3f],
+        [0x80, 0xff],
+      ],
+      comment: (analog) =>
+        analog.length ? `${listed(analog)} analog, right justified; the rest digital` : 'PORTA and PORTE digital',
+    },
+    output: (pin) => pin,
   },
   pic16f84a: {
     name: 'PIC16F84A',
@@ -31,8 +61,27 @@ const CHIPS: Record<PicBoardId, { name: string; header: string; config: string[]
       '__code unsigned int __at(_CONFIG) config = _XT_OSC & _WDT_OFF & _PWRTE_ON;',
     ],
     timer1: false,
-    adc: false,
     i2c: false,
+    adc: null,
+    output: (pin) => pin,
+  },
+  pic18f4550: {
+    name: 'PIC18F4550',
+    header: '#include <pic18f4550.h>',
+    config: [
+      '// XT oscillator for the 4 MHz crystal; the watchdog timer, low-voltage programming, PORTB\'s analog inputs and the',
+      '// extended instruction set off.',
+      '#pragma config FOSC = XT_XT, WDT = OFF, LVP = OFF, PBADEN = OFF, XINST = OFF',
+    ],
+    timer1: true,
+    i2c: true,
+    // Register 21-2: PCFG makes AN0 up to some channel analog; analog_read() right justifies the result, in ADCON2.
+    adc: {
+      settings: [0x0f, 0x0e, 0x0d, 0x0c, 0x0b, 0x0a, 0x09, 0x08, 0x07].map((pcfg): [number, number] => [pcfg, (1 << (15 - pcfg)) - 1]),
+      comment: (analog) => (analog.length ? `${listed(analog)} analog; the rest digital` : 'all pins digital'),
+    },
+    // Writing a PIC18's port bit reads the whole port and writes it back to the latch; the latch is written alone.
+    output: (pin) => `LAT${pin.slice(1)}`,
   },
 };
 
@@ -46,19 +95,6 @@ const SERIAL_PRINT: Partial<Record<VariableType | 'text', string>> = { text: 'se
 const DEBUG_REPORT = [
   '// Enki\'s debugger: reports which block runs next. Not part of your program.',
   '#define enki_at(block) (ENKI_BLOCK_LOW = (block) & 0xFF, ENKI_BLOCK_HIGH = (block) >> 8, ENKI_REPORT = 1)',
-];
-
-/**
- * ADCON1's PCFG settings that keep VDD and VSS as the A/D's references, by which channels they make analog (bit n for
- * AN<n>), fewest first (Register 11-2). A setting makes a whole group analog, not just the channels a flowchart reads.
- */
-const PCFG: [number, number][] = [
-  [0b0110, 0x00],
-  [0b1110, 0x01],
-  [0b0100, 0x0b],
-  [0b0010, 0x1f],
-  [0b1001, 0x3f],
-  [0b0000, 0xff],
 ];
 
 /** Turns a flowchart into C for SDCC on the PIC board `chip`, with its `pins`; see generateArduino. */
@@ -79,7 +115,8 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
       block.type === 'partAction' && block.action === 'brightness' ? [block.partId] : [],
     ),
   );
-  const analog = analogUse(chart, parts, pins);
+  const { adc, output } = CHIPS[chip];
+  const analog = analogUse(chart, parts, pins, chip);
   return {
     codePart: (part) => ({ ...part, analogPins: mapValues(part.pins, channel) }),
     declarations: (used, debug) => [
@@ -94,15 +131,13 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
     loopHeader: 'void loop(void)',
     setup: (used, outputPins, chart) => {
       const analogChannels = [0, 1, 2, 3, 4, 5, 6, 7].filter((n) => analog.mask & (1 << n)).map((n) => `AN${n}`);
-      const value = `0x${(0x80 | analog.pcfg).toString(16).toUpperCase()}`;
-      const adcon1 = analogChannels.length
-        ? `ADCON1 = ${value};  // ${listed(analogChannels)} analog, right justified; the rest digital`
-        : 'ADCON1 = 0x06;  // PORTA and PORTE digital';
+      const value = `0x${analog.adcon1.toString(16).toUpperCase().padStart(2, '0')}`;
+      // A chip with an A/D starts with PORTA analog.
+      const adcon1 = adc ? [`ADCON1 = ${value};  // ${adc.comment(analogChannels)}`] : [];
       const partSetup = used.flatMap((part) => PIC_PART_CODE[part.kind].setup?.(part) ?? []);
       const outputs = outputPins.map((pin) => `${trisBit(pin)} = 0;  // ${pin} is an output`);
-      // A chip with an A/D starts with PORTA analog.
       const serial = printsToSerial(chart) ? ['serial_begin(9600);'] : [];
-      return [...serial, ...(CHIPS[chip].adc ? [adcon1] : []), ...new Set(partSetup), ...outputs];
+      return [...serial, ...adcon1, ...new Set(partSetup), ...outputs];
     },
     footer: [MAIN],
     name: (name) => name,
@@ -117,7 +152,7 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
       return undefined;
     },
     reading: (part, id) => PIC_PART_CODE[part.kind].readings[id]?.(part),
-    writePin: (pin, level) => `${pin} = ${level};`,
+    writePin: (pin, level) => `${output(pin)} = ${level};`,
     delay: (milliseconds) => `delay(${milliseconds});`,
     // C has no print that takes any type, so the value's type picks the function.
     print: (value, typed, newLine) => [
@@ -128,7 +163,7 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
     partAction: (part, id, values, typed) => {
       const types: Record<string, VariableType | 'text'> = {};
       for (const [id, text] of Object.entries(typed)) types[id] = isQuotedText(text) ? 'text' : valueType(text);
-      return PIC_PART_CODE[part.kind].actions[id]?.(part, values, { types, dimmed: dimmed.has(part.id) });
+      return PIC_PART_CODE[part.kind].actions[id]?.(part, values, { types, dimmed: dimmed.has(part.id), output });
     },
   };
 }
@@ -175,10 +210,10 @@ function typeReader(chart: Flowchart, parts: readonly PartConfig[], pins: readon
 }
 
 /**
- * The A/D channels a flowchart reads (potentiometers and analogRead), the ADCON1 PCFG setting that makes the fewest
- * pins analog for them, and the channels that setting makes analog.
+ * The A/D channels a flowchart reads (potentiometers and analogRead), the ADCON1 setting that makes the fewest pins
+ * analog for them, and the channels that setting makes analog.
  */
-function analogUse(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[]) {
+function analogUse(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[], chip: PicBoardId) {
   const pinsByName = new Map(pins.map((pin) => [pin.name, pin]));
   const channelOf = (name: string) => {
     const code = pinsByName.get(name)?.analogCode;
@@ -197,8 +232,10 @@ function analogUse(chart: Flowchart, parts: readonly PartConfig[], pins: readonl
       if (channel !== undefined) wanted |= 1 << channel;
     }
   }
-  const [pcfg, mask] = PCFG.find(([, channels]) => (channels & wanted) === wanted)!;
-  return { wanted, pcfg, mask, channelOf };
+  // A chip without an A/D has no analog pins, so no channel is wanted.
+  const settings = CHIPS[chip].adc?.settings ?? [[0, 0]];
+  const [adcon1, mask] = settings.find(([, channels]) => (channels & wanted) === wanted)!;
+  return { wanted, adcon1, mask, channelOf };
 }
 
 function allExpressions(chart: Flowchart): Expression[] {
@@ -260,7 +297,7 @@ export function picProblems(
     const problem = missing(block);
     if (problem) problems.set(block.id, problem);
   }
-  const analog = analogUse(chart, parts, pins);
+  const analog = analogUse(chart, parts, pins, chip);
   const partsById = new Map(parts.map((part) => [part.id, part]));
   const partsByName = new Map(parts.map((part) => [part.name, part]));
   const used = usedParts(chart, parts);

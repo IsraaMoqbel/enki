@@ -4,17 +4,17 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  BOARD_IDS,
   PIC_CLOCK_HZ,
-  TARGET_IDS,
+  type BoardId,
   type CompileResponse,
   type Diagnostic,
-  type PicTargetId,
-  type TargetId,
+  type PicBoardId,
   type VariableLocation,
 } from '../shared/compileApi.ts';
 
 /** Arduino boards, by the FQBN arduino-cli compiles for. */
-const FQBN: Record<Exclude<TargetId, PicTargetId>, string> = {
+const FQBN: Record<Exclude<BoardId, PicBoardId>, string> = {
   uno: 'arduino:avr:uno',
   nano: 'arduino:avr:nano:cpu=atmega328',
   mega: 'arduino:avr:mega:cpu=atmega2560',
@@ -25,13 +25,13 @@ const FQBN: Record<Exclude<TargetId, PicTargetId>, string> = {
 };
 
 /** PIC boards, by the processor SDCC compiles for. */
-const PIC_PROCESSOR: Record<PicTargetId, string> = {
+const PIC_PROCESSOR: Record<PicBoardId, string> = {
   pic16f877a: '16f877a',
   pic16f84a: '16f84a',
   pic18f4550: '18f4550',
 };
 /** Each PIC's RAM in bytes and program memory in words, for saying what a program didn't fit in. */
-const PIC_MEMORY: Record<PicTargetId, { ram: number; program: number }> = {
+const PIC_MEMORY: Record<PicBoardId, { ram: number; program: number }> = {
   pic16f877a: { ram: 368, program: 8192 },
   pic16f84a: { ram: 68, program: 1024 },
   pic18f4550: { ram: 2048, program: 16384 },
@@ -55,8 +55,8 @@ const TIMEOUT_MS = 60_000;
 // AVR programs put data memory at this address in the compiled file, to tell it apart from program memory.
 const AVR_DATA_OFFSET = 0x800000;
 
-export function isTargetId(value: unknown): value is TargetId {
-  return (TARGET_IDS as readonly unknown[]).includes(value);
+export function isBoardId(value: unknown): value is BoardId {
+  return (BOARD_IDS as readonly unknown[]).includes(value);
 }
 
 /**
@@ -64,16 +64,16 @@ export function isTargetId(value: unknown): value is TargetId {
  * errors are a normal result; it throws only if the compiler can't run. With `symbols`, also returns where an
  * Arduino sketch's global variables are in memory.
  */
-export async function compileSketch(source: string, board: TargetId, symbols = false): Promise<CompileResponse> {
+export async function compileSketch(source: string, board: BoardId, symbols = false): Promise<CompileResponse> {
   return isPic(board) ? compilePic(source, board, symbols) : compileArduino(source, board, symbols);
 }
 
-function isPic(board: TargetId): board is PicTargetId {
+function isPic(board: BoardId): board is PicBoardId {
   return Object.hasOwn(PIC_CLOCK_HZ, board);
 }
 
 /** Whether SDCC compiles for the chip with its PIC16 port, which is for the PIC18 family. */
-function isPic18(board: PicTargetId): boolean {
+function isPic18(board: PicBoardId): boolean {
   return PIC_PROCESSOR[board].startsWith('18');
 }
 
@@ -112,7 +112,7 @@ export function parseSymbols(output: string): Record<string, VariableLocation> {
  * Compiles a C program for a PIC with SDCC, together with Enki's runtime (server/pic), then assembles and links it
  * with gputils.
  */
-async function compilePic(source: string, board: PicTargetId, symbols: boolean): Promise<CompileResponse> {
+async function compilePic(source: string, board: PicBoardId, symbols: boolean): Promise<CompileResponse> {
   const processor = PIC_PROCESSOR[board];
   const library = await picLibrary(board);
   const workDir = await mkdtemp(join(tmpdir(), 'enki-'));
@@ -147,7 +147,7 @@ async function compilePic(source: string, board: PicTargetId, symbols: boolean):
  * itself calls "slightly faulty": in 4.5.0 it drops loads of W that are still needed, which turned `256 - period` into
  * `256 - count` in tone.c.
  */
-function sdccOptions(board: PicTargetId): string[] {
+function sdccOptions(board: PicBoardId): string[] {
   const include = join(PIC_DIR, 'include');
   const clock = `-D_XTAL_FREQ=${PIC_CLOCK_HZ[board]}`;
   const port = isPic18(board) ? ['-mpic16'] : ['-mpic14', '--no-pcode-opt'];
@@ -155,18 +155,18 @@ function sdccOptions(board: PicTargetId): string[] {
 }
 
 /** The objects every program for a board links, from its library folder: its registers, and a PIC18's start-up code. */
-function picObjects(board: PicTargetId): string[] {
+function picObjects(board: PicBoardId): string[] {
   return [`registers-${PIC_PROCESSOR[board]}.o`, ...(isPic18(board) ? ['startup18.o'] : [])];
 }
 
-const picLibraries = new Map<PicTargetId, Promise<string>>();
+const picLibraries = new Map<PicBoardId, Promise<string>>();
 
 /**
  * Builds Enki's PIC library for a board once per server: each file in server/pic/lib becomes an object in enki.lib,
  * so gplink takes only the ones a program uses (SDCC gives every function RAM of its own, and the chip has little),
  * and the chip's registers-<processor>.c becomes an object every program links. Returns the folder they're in.
  */
-function picLibrary(board: PicTargetId): Promise<string> {
+function picLibrary(board: PicBoardId): Promise<string> {
   let library = picLibraries.get(board);
   if (!library) {
     library = buildPicLibrary(board);
@@ -177,7 +177,7 @@ function picLibrary(board: PicTargetId): Promise<string> {
   return library;
 }
 
-async function buildPicLibrary(board: PicTargetId): Promise<string> {
+async function buildPicLibrary(board: PicBoardId): Promise<string> {
   const folder = await mkdtemp(join(tmpdir(), `enki-${board}-`));
   const sources = (await readdir(join(PIC_DIR, 'lib'))).filter((file) => file.endsWith('.c'));
   const build = async (source: string) => {
@@ -200,7 +200,7 @@ async function buildPicLibrary(board: PicTargetId): Promise<string> {
  * 'No target memory available for section "UDL_isr_0"': SDCC's PIC14 variables are in UD_, UDL_ and IDD_ sections,
  * its PIC18 ones in udata_ and .idata sections, and the rest are code.
  */
-export function explainLinkError(output: string, board: PicTargetId): string {
+export function explainLinkError(output: string, board: PicBoardId): string {
   const section = /No target memory available for section "([^"]+)"/.exec(output)?.[1];
   if (!section) return output;
   const chip = `PIC${PIC_PROCESSOR[board].toUpperCase()}`;

@@ -367,7 +367,7 @@ export const BUTTON_COUNTER: Example = {
 export const DISTANCE_FLOWCHART: Example = {
   id: 'distance-flowchart',
   name: 'Distance meter (flowchart)',
-  boards: [...ATMEGA_BOARDS, 'pic16f877a'],
+  boards: [...ATMEGA_BOARDS, 'pic16f877a', 'pic18f4550'],
   parts: DISTANCE_METER.parts,
   flowchart: {
     variables: [{ name: 'cm', type: 'whole', initial: '0' }],
@@ -384,40 +384,50 @@ export const DISTANCE_FLOWCHART: Example = {
 };
 
 // The code examples in C for the PICs, written straight to the chip's registers as in a PIC course: Enki's library
-// (enki.h), which code made from flowcharts uses, is left out.
+// (enki.h), which code made from flowcharts uses, is left out. The PIC18F4550 writes outputs to its latches (LATB0),
+// as a PIC18 course does: writing a PIC18's port reads its pins first.
 
-/** The start of a C program for a PIC: the chip's register header, delays, and its configuration word. */
+/** The PIC18F4550, whose C differs from the PIC16s'. */
+const isPic18 = (board: BoardId) => board === 'pic18f4550';
+
+/** What C for `board` writes a pin or port's output to: itself (RB0, PORTB), or on the PIC18F4550 its latch (LATB0). */
+const output = (board: BoardId, name: string) => (isPic18(board) ? name.replace(/^(PORT|R)/, 'LAT') : name);
+
+/** The configuration on each PIC: what it sets, and the line that sets it. */
+const PIC_CONFIG: Record<PicBoardId, string> = {
+  pic16f877a: `// The configuration word: XT oscillator for the crystal, and the watchdog timer, brown-out reset and
+// low-voltage programming off. Leave it out and the watchdog resets the chip every 2.3 seconds.
+__code unsigned int __at(_CONFIG) config = _XT_OSC & _WDT_OFF & _PWRTE_ON & _BOREN_OFF & _LVP_OFF;`,
+  pic16f84a: `// The configuration word: XT oscillator for the crystal, and the watchdog timer off. Leave it out and the
+// watchdog resets the chip every 2.3 seconds.
+__code unsigned int __at(_CONFIG) config = _XT_OSC & _WDT_OFF & _PWRTE_ON;`,
+  pic18f4550: `// The configuration: XT oscillator for the crystal, and the watchdog timer, low-voltage programming, PORTB's
+// analog inputs and the extended instruction set off. Leave it out and RB0 to RB4 start as analog inputs, which
+// read 0, and the watchdog resets the chip every 2 minutes.
+#pragma config FOSC = XT_XT, WDT = OFF, LVP = OFF, PBADEN = OFF, XINST = OFF`,
+};
+
+/** The start of a C program for a PIC: the chip's register header, delays, and its configuration. */
 export function picHeader(board: PicBoardId): string {
-  const [header, settings, config] =
-    board === 'pic16f84a'
-      ? [
-          'pic16f84a.h',
-          'and the watchdog timer off. Leave it out and the\n// watchdog resets the chip every 2.3 seconds.',
-          '_XT_OSC & _WDT_OFF & _PWRTE_ON',
-        ]
-      : [
-          'pic16f877a.h',
-          'and the watchdog timer, brown-out reset and\n// low-voltage programming off. Leave it out and the watchdog resets the chip every 2.3 seconds.',
-          '_XT_OSC & _WDT_OFF & _PWRTE_ON & _BOREN_OFF & _LVP_OFF',
-        ];
+  const header = `${board}.h`;
   return `#include <${header}>${' '.repeat(Math.max(1, 14 - header.length))}// the chip's registers: PORTB, TRISB, RB0 and so on
 #include <delay.h>       // delay_ms and delay_us, timed for the board's 4 MHz crystal
 
-// The configuration word: XT oscillator for the crystal, ${settings}
-__code unsigned int __at(_CONFIG) config = ${config};
+${PIC_CONFIG[board]}
 `;
 }
 
 /** The program the Code tab starts with on a PIC chip. */
 export function picStarter(board: PicBoardId): string {
+  const rb0 = output(board, 'RB0');
   return `// Blinks an LED on RB0 (pin ${board === 'pic16f84a' ? 6 : 33}) once a second.
 ${picHeader(board)}
 void main(void) {
   TRISB0 = 0;  // RB0 is an output
   while (1) {
-    RB0 = 1;
+    ${rb0} = 1;${isPic18(board) ? '  // RB0\'s output latch' : ''}
     delay_ms(500);
-    RB0 = 0;
+    ${rb0} = 0;
     delay_ms(500);
   }
 }
@@ -431,7 +441,7 @@ void main(void) {
 export const PIC_STARTER: Example = {
   id: 'starter',
   name: 'Knob, LED and button',
-  boards: ['pic16f877a'],
+  boards: ['pic16f877a', 'pic18f4550'],
   code: (board) => `// Turn the knob to dim the LED. Hold the button to play a note.
 // The A/D converter reads the knob; the CCP modules make PWM for the LED and the buzzer.
 ${picHeader(board as PicBoardId)}
@@ -444,8 +454,14 @@ void main(void) {
   T2CON = 0x06;        // Timer2 on, prescaler 1:16
   CCP1CON = 0x0C;      // PWM
   CCP2CON = 0x0C;
-  ADCON1 = 0x8E;       // right justified, AN0 analog
-  ADCON0 = 0x41;       // FOSC/8, AN0, A/D on
+${
+    isPic18(board)
+      ? `  ADCON1 = 0x0E;       // AN0 analog
+  ADCON2 = 0x89;       // right justified, 2 TAD to acquire, FOSC/8
+  ADCON0 = 0x01;       // AN0, A/D on`
+      : `  ADCON1 = 0x8E;       // right justified, AN0 analog
+  ADCON0 = 0x41;       // FOSC/8, AN0, A/D on`
+  }
   while (1) {
     GO_DONE = 1;
     while (GO_DONE);
@@ -466,8 +482,11 @@ void main(void) {
   ],
 };
 
-/** I2C through the MSSP module, and an LCD on a PCF8574 backpack at 0x27, as LiquidCrystal_I2C drives it. */
-const PIC_LCD = `
+/**
+ * I2C through the MSSP module, and an LCD on a PCF8574 backpack at 0x27, as LiquidCrystal_I2C drives it. The PIC18 calls
+ * SSPCON SSPCON1.
+ */
+const picLcd = (board: BoardId) => `
 #define LCD_ADDRESS 0x27
 #define BACKLIGHT 0x08
 #define ENABLE 0x04
@@ -501,7 +520,7 @@ static void lcd_send(unsigned char value, unsigned char mode) {
 }
 
 static void lcd_init(void) {
-  SSPCON = 0x28;  // I2C master
+  ${isPic18(board) ? 'SSPCON1 = 0x28; ' : 'SSPCON = 0x28;  '}// I2C master
   SSPADD = 9;     // 100 kHz at 4 MHz
   delay_ms(50);
   nibble(0x30);
@@ -539,14 +558,14 @@ static void lcd_number(unsigned int number) {
 export const PIC_DISTANCE_METER: Example = {
   id: 'distance',
   name: 'Distance meter',
-  boards: ['pic16f877a'],
+  boards: ['pic16f877a', 'pic18f4550'],
   code: (board) => `// Measures distance with an ultrasonic sensor and shows it on the LCD.
 // The servo turns further the closer something is.
-${picHeader(board as PicBoardId)}${PIC_LCD}
+${picHeader(board as PicBoardId)}${picLcd(board)}
 static unsigned int distance_cm(void) {
-  RB4 = 1;
+  ${output(board, 'RB4')} = 1;
   delay_us(10);
-  RB4 = 0;
+  ${output(board, 'RB4')} = 0;
   while (!RB5);
   TMR1H = 0;
   TMR1L = 0;
@@ -559,9 +578,9 @@ static unsigned int distance_cm(void) {
 /** One pulse to the servo: 544 µs is 0°, 2400 µs is 180°, as in Arduino's Servo library. */
 static void servo_pulse(unsigned char angle) {
   unsigned int micros = 544 + (unsigned long)angle * 1856 / 180;
-  RB3 = 1;
+  ${output(board, 'RB3')} = 1;
   delay_us(micros);
-  RB3 = 0;
+  ${output(board, 'RB3')} = 0;
 }
 
 void main(void) {
@@ -591,11 +610,11 @@ void main(void) {
   ],
 };
 
-/** The counter in C: 0 to 9 on a seven-segment display on PORTB, one digit a second. Both PICs have PORTB. */
+/** The counter in C: 0 to 9 on a seven-segment display on PORTB, one digit a second. Every PIC has PORTB. */
 export const PIC_COUNTER: Example = {
   id: 'counter',
   name: 'Seven-segment counter',
-  boards: ['pic16f877a', 'pic16f84a'],
+  boards: ['pic16f877a', 'pic16f84a', 'pic18f4550'],
   code: (board) => `// Counts from 0 to 9 on a seven-segment display, one step per second.
 ${picHeader(board as PicBoardId)}
 // Which segments light for each digit: bit 0 is A on RB0, bit 1 is B on RB1, and so on.
@@ -616,7 +635,7 @@ void main(void) {
   unsigned char digit = 0;
   TRISB = 0;  // all of PORTB is outputs
   while (1) {
-    PORTB = DIGITS[digit];  // one write sets all seven segments
+    ${output(board, 'PORTB')} = DIGITS[digit];  // one write sets all seven segments
     delay_ms(1000);
     digit = digit == 9 ? 0 : digit + 1;
   }
