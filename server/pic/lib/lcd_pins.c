@@ -12,10 +12,19 @@
 static unsigned char rs_latch, rs_mask, e_latch, e_mask;
 static unsigned char d4_latch, d4_mask, d5_latch, d5_mask, d6_latch, d6_mask, d7_latch, d7_mask;
 
+/* With the interrupt routine waiting, as in enki_pin_write. */
+static void set(unsigned char latch, unsigned char mask, unsigned char high) {
+  bool interrupts = GIE;
+  GIE = 0;
+  if (high) PORT(latch) |= mask;
+  else PORT(latch) &= ~mask;
+  GIE = interrupts;
+}
+
 /* Makes pin an output at LOW, and gives its bit. */
 static unsigned char output(unsigned char pin) {
   unsigned char mask = 1 << (pin & 7);
-  PORT(LAT_ADDRESS(pin)) &= ~mask;
+  set(LAT_ADDRESS(pin), mask, 0);
   PORT(TRIS_ADDRESS(pin)) &= ~mask;
   return mask;
 }
@@ -35,11 +44,6 @@ void lcd_init_pins(unsigned char rs, unsigned char e, unsigned char d4, unsigned
   d7_latch = LAT_ADDRESS(d7);
   d7_mask = output(d7);
   enki_lcd_start(LCD_PINS);
-}
-
-static void set(unsigned char latch, unsigned char mask, unsigned char high) {
-  if (high) PORT(latch) |= mask;
-  else PORT(latch) &= ~mask;
 }
 
 /* The high four bits of value on D4–D7 and bit 0 on RS, latched as E falls. */

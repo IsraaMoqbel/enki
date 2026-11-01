@@ -229,3 +229,29 @@ test('an LCD wired to pins starts with its pins, and its address is LCD_PINS; a 
   const problems = picProblems(chart([print('lcd'), print('other')]), parts, pins, 'pic16f877a');
   expect(Object.fromEntries(problems)).toEqual({ other: 'On the PIC, one LCD can be wired to pins, and screen is. Put other on I2C.' });
 });
+
+test('typed: Enki’s library reads the line into serial_line, and compares it with serial_line_is', () => {
+  const lcd: PartConfig = { id: 'lcd', kind: 'lcd', name: 'screen', pins: {} };
+  const chart: Flowchart = {
+    variables: [],
+    setup: [],
+    loop: [
+      { id: 'off', type: 'if', condition: 'typed != "off" and typed != ""', then: [{ id: 'a', type: 'writePin', pin: 'RB0', level: 'HIGH' }], else: [] },
+      { id: 'r', type: 'repeat', times: '2', body: [{ id: 'p', type: 'print', text: 'typed', newLine: false }] },
+      { id: 's', type: 'partAction', partId: 'lcd', action: 'print', settings: { text: 'typed', column: '', row: '' } },
+    ],
+  };
+  const { code } = generatePic(chart, [lcd], { pins, chip: 'pic16f877a' });
+  expect(code).toContain('void setup(void) {\n  serial_begin(9600);\n');
+  expect(loopBody(code)).toEqual([
+    'serial_read_line();',
+    'if (!serial_line_is("off") && !serial_line_is("")) {',
+    '  RB0 = HIGH;',
+    '}',
+    'for (long i = 0; i < 2; i++) {',
+    '  serial_print_text(serial_line);',
+    '  serial_read_line();',
+    '}',
+    'lcd_print_text(screen, serial_line);',
+  ]);
+});

@@ -11,6 +11,8 @@ function grouped(text: string): string {
         return e.text;
       case 'boolean':
         return String(e.value);
+      case 'text':
+        return e.text;
       case 'name':
         return e.name;
       case 'call':
@@ -44,6 +46,11 @@ describe('parseExpression', () => {
     expect(grouped('analogRead(A0) > 512')).toBe('(analogRead(A0) > 512)');
     expect(grouped('random(1, 7)')).toBe('random(1, 7)');
     expect(grouped('millis()')).toBe('millis()');
+  });
+
+  test('reads text in quotes, spaces and all', () => {
+    expect(grouped('typed == "turn on" or typed != ""')).toBe('((typed == "turn on") || (typed != ""))');
+    expect(error('typed == "on')).toBe('Text in quotes needs a " at its end too');
   });
 
   test('explains mistakes in plain words', () => {

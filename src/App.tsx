@@ -86,6 +86,8 @@ export function App() {
   // The compiler's errors in code made from the flowchart, shown on blocks until the flowchart changes.
   const [compileErrors, setCompileErrors] = useState<{ chart: Flowchart; problems: ChartProblems } | null>(null);
   const [soundOn, setSoundOn] = useState(true);
+  // What the serial monitor ends each line it sends with; a newline, as Arduino's monitor does at first.
+  const [lineEnding, setLineEnding] = useState('\n');
   // Flowchart blocks to pause before, by block id.
   const [breakpoints, setBreakpoints] = useState<ReadonlySet<string>>(new Set());
   const circuit = useCircuit(program, parts, breakpoints);
@@ -422,6 +424,7 @@ export function App() {
               onChange={setFlowchart}
               pins={board.pins}
               parts={parts}
+              serial={board.serial !== null}
               problems={shownProblems}
               code={generated.code}
               codeLanguage={arduino ? 'Arduino' : 'C'}
@@ -504,6 +507,8 @@ export function App() {
             <SerialMonitor
               text={circuit.serial}
               running={status === 'running'}
+              lineEnding={lineEnding}
+              onLineEnding={setLineEnding}
               onSend={circuit.sendSerial}
               onClear={circuit.clearSerial}
             />

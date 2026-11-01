@@ -27,7 +27,7 @@ import {
 } from '../src/examples/examples.ts';
 import { generateArduino } from '../src/flowchart/codegen.ts';
 import { generatePic } from '../src/flowchart/picCodegen.ts';
-import { changePins, type Flowchart } from '../src/flowchart/model.ts';
+import { changePins, type Block, type Flowchart } from '../src/flowchart/model.ts';
 import { placeCompileErrors, validateChart } from '../src/flowchart/validate.ts';
 import type { LcdScreen } from '../src/parts/hd44780.ts';
 import { fitPartToBoard } from '../src/parts/partTypes.ts';
@@ -678,6 +678,56 @@ void main(void) {
       board.sendSerial('Hello, PIC!\n');
       board.run(0.1);
       expect(text()).toBe('Ready\r\nHELLO, PIC!\n');
+    });
+
+    const print = (id: string, text: string, newLine: boolean): Block => ({ id, type: 'print', text, newLine });
+
+    // Roadmap week 26. Lines come while the flowchart waits, as they would on a real board.
+    test('a flowchart turns an LED on when you type “on”, whatever the line ending', async () => {
+      const parts = onBoardOf(boardId).onBoard([{ id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } }]);
+      const chart: Flowchart = {
+        variables: [],
+        setup: [],
+        loop: [
+          { id: 'on', type: 'if', condition: 'typed == "on"', then: [{ id: 'lit', type: 'partAction', partId: 'led', action: 'on', settings: {} }], else: [] },
+          { id: 'off', type: 'if', condition: 'typed == "off"', then: [{ id: 'dark', type: 'partAction', partId: 'led', action: 'off', settings: {} }], else: [] },
+          { id: 'any', type: 'if', condition: 'typed != ""', then: [print('label', '"You typed: "', false), print('line', 'typed', true)], else: [] },
+          { id: 'wait', type: 'delay', milliseconds: '300' },
+        ],
+      };
+      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, chart, parts)), parts);
+      const text = serialText(circuit.board);
+      const lit = () => circuit.board.isHigh(parts[0].pins.pin);
+      circuit.board.run(0.1);
+      for (const ending of ['\n', '\r', '\r\n', '']) {
+        circuit.board.sendSerial(`on${ending}`);
+        circuit.board.run(0.6);
+        expect(lit(), `after on${JSON.stringify(ending)}`).toBe(true);
+        circuit.board.sendSerial(`off${ending}`);
+        circuit.board.run(0.6);
+        expect(lit(), `after off${JSON.stringify(ending)}`).toBe(false);
+      }
+      // A line keeps its first 16 characters.
+      circuit.board.sendSerial('this line is far too long\n');
+      circuit.board.run(0.6);
+      expect(text()).toBe(`${'You typed: on\r\nYou typed: off\r\n'.repeat(4)}You typed: this line is far\r\n`);
+    });
+
+    test('a While loop reads typed each time round, so it can wait for a line', async () => {
+      const chart: Flowchart = {
+        variables: [],
+        setup: [{ id: 'wait', type: 'while', condition: 'typed != "go"', body: [] }, print('go', '"Going"', true)],
+        loop: [],
+      };
+      const board = BOARDS[boardId].create(await compileFlowchart(boardId, chart, []));
+      const text = serialText(board);
+      board.run(0.3);
+      board.sendSerial('stop\n');
+      board.run(0.3);
+      expect(text()).toBe('');
+      board.sendSerial('go\n');
+      board.run(0.3);
+      expect(text()).toBe('Going\r\n');
     });
   });
 

@@ -1,11 +1,14 @@
 // Expressions in flowchart blocks use C-style syntax, so they read the same in the generated code:
 // numbers, true/false, names, function calls, ( ), and the operators below. "and", "or" and "not" also work.
+// "Text in quotes" is for comparing with what was typed in the serial monitor (typed == "on"; see validate.ts).
 
 export type BinaryOperator = '||' | '&&' | '==' | '!=' | '<' | '<=' | '>' | '>=' | '+' | '-' | '*' | '/' | '%';
 
 export type Expression =
   | { kind: 'number'; text: string }
   | { kind: 'boolean'; value: boolean }
+  /** "Text in quotes", quotes included. */
+  | { kind: 'text'; text: string }
   | { kind: 'name'; name: string }
   | { kind: 'call'; name: string; args: Expression[] }
   | { kind: 'unary'; operator: '!' | '-'; operand: Expression }
@@ -32,7 +35,7 @@ const PRECEDENCE: Record<BinaryOperator, number> = {
 
 const WORD_OPERATORS: Record<string, string> = { and: '&&', or: '||', not: '!' };
 
-type Token = { kind: 'number' | 'name' | 'operator' | 'end'; text: string };
+type Token = { kind: 'number' | 'name' | 'text' | 'operator' | 'end'; text: string };
 
 class SyntaxError extends Error {}
 
@@ -46,6 +49,7 @@ function tokenize(text: string): Token[] {
     // A name may have one dot, for a part's reading such as knob1.position.
     const name = /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?/.exec(rest);
     const operator = /^(==|!=|<=|>=|&&|\|\||[-+*/%<>!(),])/.exec(rest);
+    const quoted = /^"[^"]*"/.exec(rest);
     if (space) {
       i += space[0].length;
     } else if (number) {
@@ -59,6 +63,11 @@ function tokenize(text: string): Token[] {
     } else if (operator) {
       tokens.push({ kind: 'operator', text: operator[0] });
       i += operator[0].length;
+    } else if (quoted) {
+      tokens.push({ kind: 'text', text: quoted[0] });
+      i += quoted[0].length;
+    } else if (rest[0] === '"') {
+      throw new SyntaxError('Text in quotes needs a " at its end too');
     } else if (rest[0] === '=') {
       throw new SyntaxError('Use == to compare two values');
     } else if (rest[0] === '&' || rest[0] === '|') {
@@ -105,6 +114,7 @@ export function parseExpression(text: string): ParseResult {
     const parsePrimary = (): Expression => {
       const token = next();
       if (token.kind === 'number') return { kind: 'number', text: token.text };
+      if (token.kind === 'text') return { kind: 'text', text: token.text };
       if (token.kind === 'name') {
         if (token.text === 'true' || token.text === 'false') return { kind: 'boolean', value: token.text === 'true' };
         if (peek().text !== '(') return { kind: 'name', name: token.text };

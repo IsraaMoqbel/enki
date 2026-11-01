@@ -436,6 +436,7 @@ select {
 
 .serial-send {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 12px;
   border-top: 1px solid var(--border);
@@ -443,7 +444,7 @@ select {
 
 .serial-send input {
   flex: 1;
-  min-width: 0;
+  min-width: 10em;
   padding: 4px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;

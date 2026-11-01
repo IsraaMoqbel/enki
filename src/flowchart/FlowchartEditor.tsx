@@ -19,6 +19,7 @@ import {
   type ListKey,
   type Variable,
 } from './model';
+import { TYPED } from './codegen';
 import { PART_CODE } from './partCode';
 import { useBlockDrag } from './useBlockDrag';
 import type { ChartProblems } from './validate';
@@ -30,6 +31,8 @@ interface Props {
   pins: readonly PinInfo[];
   /** The project's parts, for part blocks and readings. */
   parts: readonly PartConfig[];
+  /** Whether the board has a serial monitor, which flowcharts can print to and read typed from. */
+  serial: boolean;
   /** What's wrong with the chart (see validateChart). */
   problems: ChartProblems;
   /** The code made from the chart, to show, and what it is: "Arduino" or "C". */
@@ -42,7 +45,7 @@ interface Props {
 }
 
 export function FlowchartEditor(props: Props) {
-  const { chart, onChange, pins, parts, problems, code, codeLanguage, running, breakpoints, onToggleBreakpoint } = props;
+  const { chart, onChange, pins, parts, serial, problems, code, codeLanguage, running, breakpoints, onToggleBreakpoint } = props;
   const [selected, setSelected] = useState<string | null>(null);
 
   const insert = (list: ListKey, index: number, type: BlockType, partId?: string) => {
@@ -84,9 +87,12 @@ export function FlowchartEditor(props: Props) {
   );
 
   const actionParts = partsWithActions(parts);
-  const readings = parts.flatMap((part) =>
-    PART_CODE[part.kind].readings.map((reading) => ({ name: `${part.name}.${reading.id}`, description: reading.description })),
-  );
+  const readings = [
+    ...parts.flatMap((part) =>
+      PART_CODE[part.kind].readings.map((reading) => ({ name: `${part.name}.${reading.id}`, description: reading.description })),
+    ),
+    ...(serial ? [{ name: TYPED, description: 'the line sent from the serial monitor, compared as in typed == "on"' }] : []),
+  ];
 
   const api: EditorApi = {
     chart,

@@ -289,3 +289,31 @@ test('an LCD wired to pins is Arduino’s LiquidCrystal, started with begin', ()
   expect(code).toContain('void setup() {\n  screen.begin(16, 2);\n}');
   expect(loopBody(code)).toEqual(['screen.setCursor(0, 1);', 'screen.print("Hi");']);
 });
+
+test('typed: read at the start of each pass of Loop and each time round a loop, and compared as a String', () => {
+  const chart = {
+    variables: [],
+    setup: [],
+    loop: [
+      { id: 'on', type: 'if', condition: 'typed == "on"', then: [{ id: 'a', type: 'writePin', pin: '13', level: 'HIGH' }], else: [] },
+      { id: 'w', type: 'while', condition: 'typed != "go"', body: [] },
+      { id: 'p', type: 'print', text: 'typed', newLine: true },
+    ],
+  } satisfies Flowchart;
+  const { code } = generateArduino(chart, []);
+  expect(code).toContain('String typed;\n');
+  expect(code).toContain('String readTyped() {\n');
+  expect(code).toContain("    if (c == '\\n' || c == '\\r') ended = typing.length() > 0;\n");
+  expect(code).toContain('void setup() {\n  Serial.begin(9600);\n  pinMode(13, OUTPUT);\n}');
+  expect(loopBody(code)).toEqual([
+    'typed = readTyped();',
+    'if (typed == "on") {',
+    '  digitalWrite(13, HIGH);',
+    '}',
+    'while (typed != "go") {',
+    '  typed = readTyped();',
+    '}',
+    'Serial.println(typed);',
+  ]);
+  expect(generateArduino({ ...chart, loop: [{ id: 'p', type: 'print', text: '"Hi"', newLine: true }] }, []).code).not.toContain('typed');
+});

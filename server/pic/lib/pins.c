@@ -15,9 +15,17 @@ void enki_pin_input(unsigned char pin) {
   TRIS(pin) |= enki_mask(pin);
 }
 
+/*
+ * SDCC reads the latch, changes the bit and writes the latch back in separate instructions. The interrupt routine
+ * changing a tone's or servo's pin on the same port in between would have its change undone, so it waits.
+ */
 void enki_pin_write(unsigned char pin, bool high) {
-  if (high) PORT(LAT_ADDRESS(pin)) |= enki_mask(pin);
-  else PORT(LAT_ADDRESS(pin)) &= ~enki_mask(pin);
+  unsigned char mask = enki_mask(pin);
+  bool interrupts = GIE;
+  GIE = 0;
+  if (high) PORT(LAT_ADDRESS(pin)) |= mask;
+  else PORT(LAT_ADDRESS(pin)) &= ~mask;
+  GIE = interrupts;
 }
 
 bool enki_pin_read(unsigned char pin) {

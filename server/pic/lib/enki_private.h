@@ -44,6 +44,14 @@ extern volatile unsigned char enki_servo_count;
  * end. */
 extern volatile unsigned char enki_servo_step;
 
+/* isr.c: lines from the serial monitor. Once serial_read_line has turned on the receiver's interrupt, the interrupt
+ * routine puts each byte received in the line at enki_serial_typing, up to SERIAL_LINE of them, until a newline or
+ * carriage return sets enki_serial_ended; then it leaves the bytes that come until the program reads the line.
+ * enki_serial_at is the low byte of Timer1's overflow count when the last byte came. */
+extern volatile __data char *enki_serial_typing;
+extern volatile unsigned char enki_serial_length, enki_serial_at;
+extern volatile bool enki_serial_ended;
+
 /* Timer1's count, read so a carry from TMR1L to TMR1H in between doesn't spoil it. */
 unsigned int enki_timer1(void);
 

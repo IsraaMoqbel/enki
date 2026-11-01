@@ -1,10 +1,21 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 
+/** What the monitor can end each line it sends with, as in Arduino's serial monitor. */
+export const LINE_ENDINGS = [
+  { text: '', name: 'No line ending' },
+  { text: '\n', name: 'Newline' },
+  { text: '\r', name: 'Carriage return' },
+  { text: '\r\n', name: 'Both NL & CR' },
+];
+
 interface Props {
   /** What the program has sent so far. */
   text: string;
   /** Whether a program is running, so it can be sent text. */
   running: boolean;
+  /** What each line sent ends with (see LINE_ENDINGS). */
+  lineEnding: string;
+  onLineEnding: (ending: string) => void;
   onSend: (text: string) => void;
   onClear: () => void;
 }
@@ -13,7 +24,7 @@ interface Props {
  * What the program sends from its serial port (Serial.print, or a flowchart's Print block), and a box to send it a
  * line of text, as Arduino's serial monitor does.
  */
-export function SerialMonitor({ text, running, onSend, onClear }: Props) {
+export function SerialMonitor({ text, running, lineEnding, onLineEnding, onSend, onClear }: Props) {
   const [line, setLine] = useState('');
   const output = useRef<HTMLPreElement>(null);
   // Follows new output while scrolled to the bottom; scrolling up to read stops that until scrolled back down.
@@ -47,8 +58,7 @@ export function SerialMonitor({ text, running, onSend, onClear }: Props) {
         className="serial-send"
         onSubmit={(event) => {
           event.preventDefault();
-          // Sent with a newline at the end, as Arduino's serial monitor does by default.
-          onSend(`${line}\n`);
+          onSend(line + lineEnding);
           setLine('');
         }}
       >
@@ -61,6 +71,13 @@ export function SerialMonitor({ text, running, onSend, onClear }: Props) {
           autoComplete="off"
           onChange={(event) => setLine(event.target.value)}
         />
+        <select aria-label="Line ending" value={lineEnding} onChange={(event) => onLineEnding(event.target.value)}>
+          {LINE_ENDINGS.map((ending) => (
+            <option key={ending.name} value={ending.text}>
+              {ending.name}
+            </option>
+          ))}
+        </select>
         <button type="submit" disabled={!running}>
           Send
         </button>

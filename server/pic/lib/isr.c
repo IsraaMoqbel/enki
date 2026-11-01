@@ -22,6 +22,15 @@ static volatile unsigned char tone_add;
 volatile unsigned int enki_timer1_overflows;
 #endif
 
+#ifdef ENKI_HAS_USART
+/* The line the interrupt routine receives into: a pointer, so its buffer is in serial_line.c, and only programs that
+ * read lines have it. */
+volatile __data char *enki_serial_typing;
+volatile unsigned char enki_serial_length, enki_serial_at;
+volatile bool enki_serial_ended;
+static volatile unsigned char received;
+#endif
+
 #ifdef ENKI_HAS_CCP
 volatile unsigned char enki_servo_ports[SERVOS], enki_servo_masks[SERVOS];
 volatile unsigned char enki_servo_widths_high[SERVOS], enki_servo_widths_low[SERVOS];
@@ -108,6 +117,27 @@ void enki_isr(void) __interrupt {
     __endasm;
 #endif
   }
+#ifdef ENKI_HAS_USART
+  // A line from the serial monitor (see serial_line.c), last, as it can wait a byte's time. Reading RCREG clears RCIF.
+  if (RCIF && RCIE) {
+    received = RCREG;
+    // A byte that found the buffer full stopped the receiver; clearing CREN starts it again (section 10.2.2).
+    if (OERR) {
+      CREN = 0;
+      CREN = 1;
+    }
+    enki_serial_at = enki_timer1_overflows;
+    if (enki_serial_ended) {
+      // The program hasn't read the last line yet, so this one is lost.
+    } else if (received == '\n' || received == '\r') {
+      // With both, the second ends an empty line, which isn't one.
+      if (enki_serial_length) enki_serial_ended = true;
+    } else if (enki_serial_length < SERIAL_LINE) {
+      enki_serial_typing[enki_serial_length] = received;
+      enki_serial_length++;
+    }
+  }
+#endif
 }
 
 void enki_start(void) {

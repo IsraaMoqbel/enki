@@ -2,7 +2,7 @@ import type { PicBoardId } from '../../shared/compileApi';
 import { usesI2c, wiredToPins } from '../parts/lcd';
 import type { PartConfig } from '../parts/types';
 import type { PinInfo, PinName } from '../sim/board';
-import { expressionsOf, generate, mapValues, printsToSerial, usedParts, type Dialect, type GeneratedCode } from './codegen';
+import { TYPED, expressionsOf, generate, mapValues, usedParts, usesSerial, type Dialect, type GeneratedCode } from './codegen';
 import { namesIn, parseExpression, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart, type VariableType } from './model';
 import { PART_CODE, isQuotedText } from './partCode';
@@ -142,11 +142,12 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
       const adcon1 = adc ? [`ADCON1 = ${value};  // ${adc.comment(analogChannels)}`] : [];
       const partSetup = used.flatMap((part) => PIC_PART_CODE[part.kind].setup?.(part) ?? []);
       const outputs = outputPins.map((pin) => `${trisBit(pin)} = 0;  // ${pin} is an output`);
-      const serial = printsToSerial(chart) ? ['serial_begin(9600);'] : [];
+      const serial = usesSerial(chart) ? ['serial_begin(9600);'] : [];
       return [...serial, ...adcon1, ...new Set(partSetup), ...outputs];
     },
     footer: [MAIN],
-    name: (name) => name,
+    // Enki's library keeps the line typed in serial_line.
+    name: (name) => (name === TYPED ? 'serial_line' : name),
     call: (name, args, print) => {
       const [first] = args;
       const pin = first?.kind === 'name' && pinsByName.has(first.name) ? first.name : undefined;
@@ -165,6 +166,9 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
       `${SERIAL_PRINT[isQuotedText(typed) ? 'text' : valueType(typed)] ?? 'serial_print_number'}(${value});`,
       ...(newLine ? ['serial_new_line();'] : []),
     ],
+    typedDeclarations: [],
+    readTyped: 'serial_read_line();',
+    typedIs: (text, equal) => ({ code: `${equal ? '' : '!'}serial_line_is(${text})` }),
     report: (index) => `enki_at(${index})`,
     partAction: (part, id, values, typed) => {
       const types: Record<string, VariableType | 'text'> = {};
@@ -179,19 +183,25 @@ function listed(names: string[]): string {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
-/** Works out the kind of value an expression typed in a block gives, as C would: a decimal makes arithmetic decimal. */
+/**
+ * Works out the kind of value an expression typed in a block gives, as C would: a decimal makes arithmetic decimal.
+ * `typed` is text.
+ */
 function typeReader(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[]) {
   const variables = new Map(chart.variables.map((v) => [v.name, v.type]));
   const partsByName = new Map(parts.map((part) => [part.name, part]));
   const pinNames = new Set(pins.map((pin) => pin.name));
-  const typeOf = (e: Expression): VariableType => {
+  const typeOf = (e: Expression): VariableType | 'text' => {
     switch (e.kind) {
       case 'number':
         return e.text.includes('.') ? 'decimal' : 'whole';
       case 'boolean':
         return 'boolean';
+      case 'text':
+        return 'text';
       case 'name': {
         if (variables.has(e.name)) return variables.get(e.name)!;
+        if (e.name === TYPED) return 'text';
         if (pinNames.has(e.name) || !e.name.includes('.')) return 'whole';
         const [partName, readingId] = e.name.split('.');
         const part = partsByName.get(partName);
@@ -209,7 +219,7 @@ function typeReader(chart: Flowchart, parts: readonly PartConfig[], pins: readon
         return typeOf(e.left) === 'decimal' || typeOf(e.right) === 'decimal' ? 'decimal' : 'whole';
     }
   };
-  return (text: string): VariableType => {
+  return (text: string): VariableType | 'text' => {
     const parsed = parseExpression(text);
     return parsed.ok ? typeOf(parsed.expression) : 'whole';
   };

@@ -135,4 +135,17 @@ void serial_new_line(void);
 bool serial_available(void);
 int serial_read(void);
 
+/*
+ * Lines typed in the serial monitor, as flowcharts read typed. serial_read_line() puts the line that has come since
+ * it was last called in serial_line, up to SERIAL_LINE characters, and gives true; with no new line, serial_line is ""
+ * and it gives false. A line ends with a newline or carriage return, or about 100 ms after its last character, for a
+ * monitor that sends no line ending. From its first call the interrupt routine receives the bytes as they come, even
+ * while the program waits, so serial_available and serial_read then find none; a line that comes before the one
+ * before it has been read is lost. serial_line_is compares the line with text.
+ */
+#define SERIAL_LINE 16
+extern char serial_line[SERIAL_LINE + 1];
+bool serial_read_line(void);
+bool serial_line_is(const char *text);
+
 #endif

@@ -2,8 +2,8 @@ import type { Diagnostic, PicBoardId } from '../../shared/compileApi';
 import type { PartConfig } from '../parts/types';
 import { serialPins, type BoardModel } from '../sim/boards';
 import { REGISTER_NAMES } from '../sim/pic/registers';
-import { usedParts, type LineOwner } from './codegen';
-import { namesIn, parseExpression } from './expression';
+import { TYPED, blockReadsTyped, usedParts, type LineOwner } from './codegen';
+import { namesIn, parseExpression, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart, type Variable } from './model';
 import { PART_CODE, isQuotedText, type PartAction } from './partCode';
 import { picProblems } from './picCodegen';
@@ -28,14 +28,17 @@ const CONSTANTS = new Set(['HIGH', 'LOW']);
 const RESERVED = new Set([
   ...'alignas alignof asm auto bool break case catch char class const constexpr continue default delete do double else enum explicit extern float for friend goto if inline int long namespace new operator private protected public register return short signed sizeof static struct switch template this throw try typedef typename union unsigned using virtual void volatile while'.split(' '),
   ...'and or not true false HIGH LOW INPUT OUTPUT INPUT_PULLUP LED_BUILTIN setup loop delay delayMicroseconds pinMode digitalWrite analogWrite tone noTone micros pulseIn bitRead Serial String Servo LiquidCrystal LiquidCrystal_I2C Wire byte word boolean'.split(' '),
-  ...'readDistanceCm showDigit i j k m n'.split(' '),
+  ...'readDistanceCm showDigit readTyped i j k m n'.split(' '),
   // Arduino.h's other macros: a variable named PI would become a number.
   ...'BIN CHANGE DEC DEFAULT DEG_TO_RAD DISPLAY EULER EXTERNAL FALLING HALF_PI HEX INTERNAL INTERNAL1V1 INTERNAL2V56 LSBFIRST MSBFIRST OCT PI RAD_TO_DEG RISING SERIAL TWO_PI PA PB PC PD PE PF PG PH PJ PK PL bit bitClear bitSet bitToggle bitWrite degrees highByte interrupts lowByte noInterrupts radians round sq'.split(' '),
   ...'main config enki_at ENKI_BLOCK_LOW ENKI_BLOCK_HIGH ENKI_REPORT enki_start analog_read analog_write no_tone servo_attach servo_write read_distance_cm show_digit lcd_init lcd_init_pins LCD_PINS lcd_clear lcd_set_cursor lcd_print_text lcd_print_number lcd_print_decimal delay_ms delay_us'.split(' '),
-  ...'serial_begin serial_write serial_print_text serial_print_number serial_print_decimal serial_new_line serial_available serial_read'.split(' '),
+  ...'serial_begin serial_write serial_print_text serial_print_number serial_print_decimal serial_new_line serial_available serial_read serial_line serial_read_line serial_line_is'.split(' '),
+  TYPED,
   ...REGISTER_NAMES,
   ...Object.keys(FUNCTIONS),
 ]);
+
+const NO_SERIAL = 'This board has no serial port that the serial monitor shows';
 
 // Text to show, as typed in a Print block or an LCD's print: "quoted text", or a value.
 const QUOTED_TEXT = /^\s*"[^"]*"\s*$/;
@@ -76,6 +79,7 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
   const partsByName = new Map(parts.map((part) => [part.name, part]));
 
   const checkName = (name: string): string | undefined => {
+    if (name === TYPED) return board.serial ? undefined : NO_SERIAL;
     if (!name.includes('.')) {
       if (variableNames.has(name) || CONSTANTS.has(name) || pinNames.has(name)) return undefined;
       if (partsByName.has(name)) return `Use one of ${name}’s readings, such as ${name}.${readingsOf(name)[0] ?? '…'}`;
@@ -94,7 +98,8 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
   };
   const readingsOf = (partName: string) => PART_CODE[partsByName.get(partName)!.kind].readings.map((r) => r.id);
 
-  const checkExpression = (block: Block, text: string): string | undefined => {
+  /** `shown`: the block shows the value, as Print does, so it can be the text typed. */
+  const checkExpression = (block: Block, text: string, shown = false): string | undefined => {
     if (!text.trim()) return EMPTY_FIELD[block.type];
     const result = parseExpression(text);
     if (!result.ok) return result.error;
@@ -111,7 +116,7 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
         return `${call.name}(…) takes ${count} value${takes.max === 1 ? '' : 's'}`;
       }
     }
-    return undefined;
+    return textProblem(result.expression, shown);
   };
 
   const checkPartAction = (block: Extract<Block, { type: 'partAction' }>): string | undefined => {
@@ -128,7 +133,7 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
         if (!QUOTED_TEXT.test(text)) return QUOTED_TEXT_PROBLEM;
         continue;
       }
-      const problem = checkExpression(block, text);
+      const problem = checkExpression(block, text, setting.kind === 'text');
       if (problem) return `${setting.label}: ${problem}`;
     }
     const optional = action.settings.filter((setting) => setting.optional);
@@ -157,8 +162,8 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
       case 'partAction':
         return checkPartAction(block);
       case 'print':
-        if (!board.serial) return 'This board has no serial port that the serial monitor shows';
-        if (!isQuotedText(block.text)) return checkExpression(block, block.text);
+        if (!board.serial) return NO_SERIAL;
+        if (!isQuotedText(block.text)) return checkExpression(block, block.text, true);
         return QUOTED_TEXT.test(block.text) ? undefined : QUOTED_TEXT_PROBLEM;
     }
   };
@@ -171,16 +176,19 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
   if (pic) {
     for (const [id, problem] of picProblems(chart, parts, pins, pic)) if (!blocks.has(id)) blocks.set(id, problem);
   }
-  const serialProblem = serialPinUser(chart, board, parts);
+  const serialUser = serialPinUser(chart, board, parts);
   for (const { block } of allBlocks(chart)) {
-    if (block.type === 'print' && serialProblem && !blocks.has(block.id)) blocks.set(block.id, serialProblem);
+    const serial = block.type === 'print' ? 'Print' : blockReadsTyped(block) ? TYPED : undefined;
+    if (serial && serialUser && !blocks.has(block.id)) {
+      blocks.set(block.id, `${serial} uses the serial port, on pins ${serialUser}. Move it to another pin.`);
+    }
   }
   return { blocks, variables: checkVariables(chart.variables), parts: checkPartNames(parts, variableNames) };
 }
 
 /**
- * When a flowchart prints, the serial port has its pins, as on a real board: a Set pin block or a part the flowchart
- * uses on one of them is a problem.
+ * When a flowchart prints or reads typed, the serial port has its pins, as on a real board: a Set pin block or a part
+ * the flowchart uses on one of them is a problem. Says which: "0 and 1, but led1 uses pin 0".
  */
 function serialPinUser(chart: Flowchart, board: BoardModel, parts: readonly PartConfig[]): string | undefined {
   const taken = serialPins(board);
@@ -192,7 +200,27 @@ function serialPinUser(chart: Flowchart, board: BoardModel, parts: readonly Part
   ];
   const user = users.find(({ pin }) => taken.includes(pin));
   if (!user) return undefined;
-  return `Print uses the serial port, on pins ${taken.join(' and ')}, but ${user.name} uses pin ${user.pin}. Move it to another pin.`;
+  return `${taken.join(' and ')}, but ${user.name} uses pin ${user.pin}`;
+}
+
+/**
+ * Where typed and "text in quotes" can go: typed compared with text (typed == "on"), or typed alone in a block that
+ * `shown` the value, as Print does. They're text, so they can't be worked out with, or be a condition on their own.
+ */
+function textProblem(e: Expression, shown: boolean): string | undefined {
+  const isTyped = (side: Expression) => side.kind === 'name' && side.name === TYPED;
+  if (shown && isTyped(e)) return undefined;
+  if (e.kind === 'binary' && (e.operator === '==' || e.operator === '!=')) {
+    if ((isTyped(e.left) && e.right.kind === 'text') || (e.left.kind === 'text' && isTyped(e.right))) return undefined;
+  }
+  if (isTyped(e)) return 'typed is text: compare it with text in quotes, as in typed == "on"';
+  if (e.kind === 'text') return 'Text in quotes is for comparing with typed, as in typed == "on"';
+  const parts = e.kind === 'call' ? e.args : e.kind === 'unary' ? [e.operand] : e.kind === 'binary' ? [e.left, e.right] : [];
+  for (const part of parts) {
+    const problem = textProblem(part, false);
+    if (problem) return problem;
+  }
+  return undefined;
 }
 
 /**

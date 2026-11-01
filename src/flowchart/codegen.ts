@@ -48,6 +48,12 @@ export interface Dialect {
   delay(milliseconds: string): string;
   /** A Print block's statements, given its text or value written as code, and as typed. */
   print(value: string, typed: string, newLine: boolean): string[];
+  /** Groups of lines before setup() when the flowchart reads `typed`, such as a function that reads lines. */
+  typedDeclarations: string[][];
+  /** The statement that reads the line typed into `typed` (see usesTyped). */
+  readTyped: string;
+  /** `typed` compared with "text in quotes": == when `equal`, else !=; with how tightly its top operator binds. */
+  typedIs(text: string, equal: boolean): { code: string; precedence?: number };
   /** A part action's statements, given its settings already written as code ('' when left empty). */
   partAction(
     part: CodePart,
@@ -64,6 +70,30 @@ export interface Dialect {
 // Variables are volatile so that every change is in memory, where the debugger reads them.
 const DEBUG_REPORT = `// Enki's debugger: reports which block runs next. Not part of your program.
 #define enkiAt(block) (GPIOR1 = (block) & 0xFF, GPIOR2 = (block) >> 8, GPIOR0 = 1)`;
+
+// What a flowchart that reads typed declares: the line, and a function that reads it without waiting.
+const READ_TYPED = [
+  `// The line typed in the serial monitor, while the pass of loop() after it came runs; "" the rest of the time.
+String typed;`,
+  `// Reads what has come from the serial monitor. Gives the line typed, up to 16 characters, once it has ended, or "".
+// A line ends with a newline or carriage return, or 100 ms after its last character, for a monitor that sends no line
+// ending.
+String readTyped() {
+  static String typing;
+  static unsigned long lastCame;
+  bool ended = false;
+  while (!ended && Serial.available()) {
+    char c = Serial.read();
+    lastCame = millis();
+    if (c == '\\n' || c == '\\r') ended = typing.length() > 0;
+    else if (typing.length() < 16) typing += c;
+  }
+  if (!ended && (typing.length() == 0 || millis() - lastCame < 100)) return "";
+  String line = typing;
+  typing = "";
+  return line;
+}`,
+];
 
 // As in C: higher binds tighter. Matches the parser's table.
 const PRECEDENCE: Record<BinaryOperator, number> = {
@@ -119,6 +149,8 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
         return e.text;
       case 'boolean':
         return String(e.value);
+      case 'text':
+        return e.text;
       case 'name': {
         if (!e.name.includes('.')) return dialect.name(e.name);
         const [partName, readingId] = e.name.split('.');
@@ -137,6 +169,11 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
         return `${e.operator}${e.operator === '-' && operand.startsWith('-') ? ' ' : ''}${operand}`;
       }
       case 'binary': {
+        const quoted = [e.left, e.right].find((side) => side.kind === 'text');
+        if (quoted && (e.operator === '==' || e.operator === '!=')) {
+          const compared = dialect.typedIs(quoted.text, e.operator === '==');
+          return compared.precedence !== undefined && compared.precedence < outer ? `(${compared.code})` : compared.code;
+        }
         const precedence = PRECEDENCE[e.operator];
         // Operators group left to right, so a right operand of equal precedence needs parentheses: a - (b - c).
         const text = `${print(e.left, precedence)} ${e.operator} ${print(e.right, precedence + 1)}`;
@@ -174,9 +211,12 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
       owner = outer;
     }
   };
+  const readsTyped = usesTyped(chart);
   const writeBody = (header: string, blocks: Block[], depth: number, repeatDepth: number) => {
     write(depth, `${header} {`);
     writeBlocks(blocks, depth + 1, repeatDepth);
+    // Each time round a loop, as at the start of each pass of Loop.
+    if (readsTyped) write(depth + 1, dialect.readTyped);
     write(depth, '}');
   };
   const writeBlock = (block: Block, depth: number, repeatDepth: number, loopReport: string) => {
@@ -233,6 +273,7 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
   });
   owner = undefined;
   for (const helper of dialect.helpers(used)) section(helper);
+  if (readsTyped) for (const group of dialect.typedDeclarations) section(group);
 
   // Pins that Set pin blocks drive need to be outputs.
   const outputPins = [...new Set(allBlocks(chart).flatMap(({ block }) => (block.type === 'writePin' ? [block.pin] : [])))];
@@ -243,6 +284,7 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
   write(0, '}');
   write(0, '');
   write(0, `${dialect.loopHeader} {`);
+  if (readsTyped) write(1, dialect.readTyped);
   writeBlocks(chart.loop, 1, 0);
   write(0, '}');
   for (const group of dialect.footer) section(group);
@@ -250,10 +292,29 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
   return { code: out.join('\n') + '\n', lines, lineOwners, blockIds };
 }
 
-/** Whether the flowchart prints to the serial monitor, so its program starts the serial port. */
-export function printsToSerial(chart: Flowchart): boolean {
-  return allBlocks(chart).some(({ block }) => block.type === 'print');
+/** Whether the flowchart prints to the serial monitor or reads what's typed there, so its program starts the serial port. */
+export function usesSerial(chart: Flowchart): boolean {
+  return allBlocks(chart).some(({ block }) => block.type === 'print') || usesTyped(chart);
 }
+
+/**
+ * Whether the flowchart reads `typed`, the line typed in the serial monitor. Its program then reads the line at the
+ * start of each pass of Loop and each time round a loop, so `typed` holds a line while the code after it runs once.
+ */
+export function usesTyped(chart: Flowchart): boolean {
+  return allBlocks(chart).some(({ block }) => blockReadsTyped(block));
+}
+
+/** Whether one of the block's expressions reads `typed`. */
+export function blockReadsTyped(block: Block): boolean {
+  return expressionsOf(block).some((text) => {
+    const parsed = parseExpression(text);
+    return parsed.ok && namesIn(parsed.expression).names.includes(TYPED);
+  });
+}
+
+/** The reading for the line typed in the serial monitor. */
+export const TYPED = 'typed';
 
 /** The ids of the parts the flowchart uses, in a part block or a reading. Only their code goes in the program. */
 export function usedParts(chart: Flowchart, parts: readonly PartConfig[]): Set<string> {
@@ -318,7 +379,7 @@ function arduinoDialect(pins: readonly PinInfo[]): Dialect {
     setupHeader: 'void setup()',
     loopHeader: 'void loop()',
     setup: (used, outputPins, chart) => [
-      ...(printsToSerial(chart) ? ['Serial.begin(9600);'] : []),
+      ...(usesSerial(chart) ? ['Serial.begin(9600);'] : []),
       ...used.flatMap((part) => PART_CODE[part.kind].setup?.(part) ?? []),
       ...outputPins.map((pin) => `pinMode(${pinCode(pin)}, OUTPUT);`),
     ],
@@ -339,6 +400,9 @@ function arduinoDialect(pins: readonly PinInfo[]): Dialect {
     writePin: (pin, level) => `digitalWrite(${pinCode(pin)}, ${level});`,
     delay: (milliseconds) => `delay(${milliseconds});`,
     print: (value, _typed, newLine) => [`Serial.${newLine ? 'println' : 'print'}(${value});`],
+    typedDeclarations: READ_TYPED.map((group) => group.split('\n')),
+    readTyped: 'typed = readTyped();',
+    typedIs: (text, equal) => ({ code: `typed ${equal ? '==' : '!='} ${text}`, precedence: PRECEDENCE['=='] }),
     partAction: (part, id, values) => PART_CODE[part.kind].actions.find((a) => a.id === id)?.code(part, values),
     report: (index) => `enkiAt(${index})`,
   };

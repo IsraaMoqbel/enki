@@ -261,6 +261,47 @@ describe('Print', () => {
   });
 });
 
+describe('typed, the line typed in the serial monitor', () => {
+  const when = (condition: string): Block => ({ id: 'if', type: 'if', condition, then: [], else: [] });
+  const problem = (block: Block, board = uno, parts: PartConfig[] = []) =>
+    validateChart({ variables: [{ name: 'count', type: 'whole', initial: '0' }], setup: [], loop: [block] }, board, parts).blocks.get(block.id);
+
+  test('is compared with text in quotes, or shown as it is', () => {
+    expect(problem(when('typed == "on" or "off" == typed'))).toBeUndefined();
+    expect(problem(when('typed != "" and count > 3'))).toBeUndefined();
+    expect(problem({ id: 'p', type: 'print', text: 'typed', newLine: true })).toBeUndefined();
+    const lcd: PartConfig = { id: 'lcd', kind: 'lcd', name: 'screen', pins: {} };
+    const show: Block = { id: 'show', type: 'partAction', partId: 'lcd', action: 'print', settings: { text: 'typed', column: '', row: '' } };
+    expect(problem(show, uno, [lcd])).toBeUndefined();
+  });
+
+  test('is text, so it can’t be worked out with or be a condition on its own', () => {
+    const compare = 'typed is text: compare it with text in quotes, as in typed == "on"';
+    expect(problem(when('typed'))).toBe(compare);
+    expect(problem(when('typed == 3'))).toBe(compare);
+    expect(problem({ id: 'set', type: 'setVariable', variable: 'count', value: 'typed + 1' })).toBe(compare);
+    const quoted = 'Text in quotes is for comparing with typed, as in typed == "on"';
+    expect(problem(when('count == "3"'))).toBe(quoted);
+    expect(problem(when('"on" == "on"'))).toBe(quoted);
+    expect(problem({ id: 'p', type: 'print', text: 'typed + "!"', newLine: true })).toBe(compare);
+  });
+
+  test('needs a serial port the serial monitor shows, and its pins', () => {
+    for (const board of [BOARDS.attiny85, BOARDS.pic16f84a]) {
+      expect(problem(when('typed == "on"'), board), board.id).toBe('This board has no serial port that the serial monitor shows');
+    }
+    const led: PartConfig = { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '0' } };
+    const on: Block = { id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} };
+    const blocks = validateChart({ variables: [], setup: [], loop: [when('typed == "on"'), on] }, uno, [led]).blocks;
+    expect(blocks.get('if')).toBe('typed uses the serial port, on pins 1 and 0, but lamp uses pin 0. Move it to another pin.');
+  });
+
+  test('isn’t a name variables or parts can have', () => {
+    const { variables } = problemsOf([], [{ name: 'typed', type: 'whole', initial: '0' }]);
+    expect(variables).toEqual(['“typed” already means something in Arduino or PIC code; pick another name']);
+  });
+});
+
 test('compiler errors go on the block or variable whose code they’re in', () => {
   const chart: Flowchart = {
     variables: [{ name: 'PI', type: 'whole', initial: '0' }],
