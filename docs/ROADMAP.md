@@ -2,7 +2,7 @@
 
 Enki is a browser-based simulator for Arduino boards and microcontrollers: build a program as a flowchart, then run it on a simulated chip with simulated parts (LEDs, sensors, displays).
 
-Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. The buffer weeks went to the PIC18F4550 (Phase 5).
+Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. The buffer weeks went to the PIC18F4550 (Phase 5). Phase 6 then closes the known gaps that matter most to students.
 
 ## Decisions
 
@@ -23,13 +23,15 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. Th
 15. **On a PIC, flowcharts become C with Enki's library** (`server/pic/include/enki.h`), which does what Arduino's core and libraries do: `delay` and `millis` by Timer1 counting microseconds, servos timed by CCP2, tones by Timer0, brightness by PWM on CCP1 and CCP2, the A/D, LCD and ultrasonic sensor, and the serial port (`serial_print_number`, `serial_read`). Pins are written as the chip's bits (`RB0 = HIGH;`), or on the PIC18 its latch bits (`LATB0 = HIGH;`), as writing a PIC18's port reads its pins first; and `src/flowchart/picPartCode.ts` mirrors each part's Arduino code. The library is built into an archive once per server, so a program links only what it uses: SDCC gives every function RAM of its own, and the chip has 368 bytes. Its interrupt routine indexes byte arrays only, since anything wider calls a library routine the program might be in the middle of.
 16. **The PIC16F84A gets the part of the library its Timer0 and ports can do:** pins, buttons, LEDs on and off, tones, the seven-segment display and delays (busy loops, as it has no Timer1). Its header defines what it lacks (`ENKI_HAS_TIMER1`, `_CCP`, `_ADC`, `_MSSP` are left out), and the flowchart says on the block when a part or `millis()` needs one of them. It has 68 bytes of RAM and 1K words of program memory, so the compile server says which of the two a program ran out of.
 17. **The serial monitor shows what a program sends from Arduino's Serial (USART0) or the PIC's USART, and sends it what you type, with a newline.** Flowcharts print with a Print block (`Serial.println`, or `serial_print_*` on a PIC), which starts the serial port at 9600 baud and takes its pins. Boards without a serial port the simulator reads (the ATtiny85, whose Serial is in software, and the PIC16F84A) have no monitor, and a Print block there has a problem. Output is decoded as UTF-8, so text in any language prints.
-18. **Projects are files and links, without accounts.** Save writes a `.enki` file (JSON: the board, flowchart, parts and Code tab programs) and Open reads one; Share puts the same JSON, compressed, after `#project=` in a link, which browsers don't send to any server. Reading a file or link checks every field and keeps only those Enki knows, since either can come from anyone. A change to the format that older Enki can't read increases `VERSION` in `src/project.ts`.
+18. **Projects are files and links, without accounts.** Save writes a `.enki` file (JSON: the board, flowchart, parts and Code tab programs) and Open reads one; Share puts the same JSON, compressed, after `#project=` in a link, which browsers don't send to any server. Reading a file or link checks every field and keeps only those Enki knows, since either can come from anyone. A change to the format that older Enki can't read increases `VERSION` in `src/project.ts`. The browser also keeps the project as it changes (localStorage, as a project file's JSON with its name and the example it came from) and opens it again on the next visit; a shared link asks first before it replaces a changed project.
 19. **Compiler errors in code made from a flowchart show on the block or variable they're in.** The generator records what wrote each line (`GeneratedCode.lineOwners`); errors with no line in the program, such as running out of memory, show as the compiler's output.
 20. **Each board offers the examples that run on it, at least three** (`examplesFor` in `src/examples/examples.ts`). Flowchart examples run on both families, their Code tab made from the flowchart for the board; code examples are Arduino sketches or C programs for the PICs, and a project's two versions share an id, so an example that hasn't been changed opens again in its other version when the board changes. The PIC programs write straight to the chip's registers, as a PIC course would; code made from flowcharts uses Enki's library instead. The PIC18F4550 runs the PIC16F877A's C programs with its own configuration (`#pragma config`), its latches for outputs, and its register names where they differ (ADCON2, SSPCON1).
 
 21. **The PIC18 has a CPU of its own** (`src/sim/pic18/pic18Cpu.ts`), as its instructions, memory map and interrupts share little with the PIC16's. It runs the standard instruction set; a program that turns on the extended set (XINST) is refused, as SDCC doesn't use it. MOVWF, CLRF and SETF don't read the register first (unlike the PIC16's read-modify-write), or writing TMR1L in 16-bit mode would spoil the high byte it takes from TMR1H. Its peripherals are mostly the PIC16's, which take their register addresses as a layout (`PIC18_TIMER1`, `pic18f4550Ports`) and see either CPU through `PicCore`; Timer0, the watchdog and the A/D, which work differently, are its own (`src/sim/pic18`). Its programs, peripherals included, are checked against MPLAB X like the PIC16's, with their own comparison programs (`src/sim/pic18/comparison`, `npm run pic-comparison -- pic18`).
 
 22. **On the PIC18, Enki brings what SDCC's non-free files would.** Of SDCC's PIC16-port libraries only libsdcc (arithmetic, from SDCC's own sources) is built, since the others compile against the non-free headers. Enki supplies the rest in `server/pic`: the register header and file (`pic18f4550.h`, `registers-18f4550.c`), a linker script (`18f4550.lkr`), start-up code (`startup18.c`: it clears RAM, copies variables' start values from gplink's `cinit` table, sets up SDCC's stack and calls `main`; assembly, as SDCC 4.5.0 crashes compiling the copy as C), and the routines that pick libsdcc's EEPROM pointer code for the chip (`lib/eeprom_pointers.c`). Programs set the configuration bytes with `#pragma config`, as in XC8, and gpasm knows the settings' names. The PIC18F4550 runs a 4 MHz crystal too (`FOSC = XT_XT`), so Enki's library times it as it does the PIC16s, writing outputs to the LAT registers.
+
+23. **Undo and Redo step through the board, flowchart and parts** (`src/history.ts`). Everything typed in one field, from when it gets focus until it loses it, is one step, with the renaming that follows a changed name, so Undo never leaves blocks using a name nothing has. The Code tab's editor keeps its own undo, and Ctrl+Z there is its. Opening an example, a file, a link or a new project starts Undo afresh, as it replaces the Code tab's programs too.
 
 ## Phase 1: AVR boards (weeks 1–4)
 
@@ -80,11 +82,28 @@ These were the buffer weeks; the PIC18 takes them.
 | 21 | Peripherals (ports with LAT, Timer0–3, EUSART, A/D, CCP, MSSP) and the 40-pin board | The Phase 1 parts work on the PIC18F4550 ✅ |
 | 22 | Flowcharts, debugger and examples on the PIC18 | Same flowchart runs on the Uno, the PIC16F877A and the PIC18F4550 ✅ |
 
+## Phase 6: Known gaps (weeks 23–28)
+
+The gaps students and teachers would meet first, most used first. The rest stay in Known gaps and Later.
+
+| Week | Build | Done when |
+|---|---|---|
+| 23 | Keeping your work: the project kept in the browser as you go, undo and redo, and the flowchart scrolling while a block is dragged to its edge | Reload the page and the project is still there; Ctrl+Z undoes the last change ✅ |
+| 24 | Inputs wired as real ones are: a button to 5 V with a pull-down resistor, inputs with nothing connected that float, and digitalRead on an analog pin with a knob on it | A button to 5 V lights an LED on every board |
+| 25 | The parallel LCD (6 pins): Arduino's LiquidCrystal, and Enki's library on the PICs | The distance meter shows on a parallel LCD on the Uno, the PIC16F877A and the PIC18F4550 |
+| 26 | Serial both ways in flowcharts (a reading for what was typed), and the monitor's line ending choice | A flowchart turns an LED on when you type "on" |
+| 27 | Debugger: part readings in the watch, and Step over a Wait without waiting | Stepping over a 3 s Wait takes no time, and the knob's position shows in the watch |
+| 28 | The compile server ready to be public: rate limiting, a read-only file system, a limit on program size | Too many programs from one address are told to wait, and the server runs read-only |
+
 ## Later
 
 - Arduino Leonardo (ATmega32u4, USB)
 - Wire drawing
 - MicroPython on the Raspberry Pi Pico (rp2040js)
+- Debugging code typed in the Code tab
+- Libraries users add themselves
+- The Mega's Serial1–3 and SPI; I2C and Servo on the ATtiny85; the ATmega328P's internal 8 MHz oscillator
+- The PICs' data EEPROM and comparators
 
 ## Known gaps
 
@@ -95,10 +114,9 @@ These were the buffer weeks; the PIC18 takes them.
 - The LCD comes only with an I2C backpack. A parallel-wired LCD (the LiquidCrystal library, 6 pins) isn't offered yet.
 - On the AVR boards, I2C transfers finish instantly instead of taking bus time.
 - Sketches can only use libraries installed on the compile server: Servo, LiquidCrystal I2C, and those in the Arduino core (Wire, SPI, EEPROM). Users can't add their own yet.
-- The flowchart editor has no undo yet, and dragging to the edge of the window doesn't scroll the page.
 - The ATtiny85 has no I2C here (its USI isn't connected to the I2C bus), so no LCD; the Servo library isn't installed for it; PB5 stays the reset pin. The bare ATmega328P has no option for its internal 8 MHz oscillator.
 - Debugging works for flowcharts, not for code typed in the Code tab. Stepping over a Wait takes as long as the wait, and the watch shows flowchart variables, not part readings.
-- Projects aren't kept in the browser: reloading the page loses what isn't saved to a file or a link. A link holds the whole project, so a big one makes a long link that some apps cut short.
+- A browser keeps one project: in two tabs, a reload opens whichever was changed last. A link holds the whole project, so a big one makes a long link that some apps cut short. Undo doesn't go back past opening an example, a file, a link or a new project.
 - The serial monitor has no baud rate setting (the simulator passes bytes whatever the rate) and no line ending choice: what you type goes with a newline. Flowcharts can print but not read what's sent. The ATtiny85's Serial, which ATTinyCore does in software on PB0 and PB1, doesn't reach it.
 - PIC: `delay_us` can't wait less than its call takes (about 30 µs at 4 MHz), and `millis()` starts again from 0 after about 71 minutes. `map`, `min`, `max`, `abs` and `constrain` are macros, as in Arduino, so an argument can be worked out twice. A flowchart with many parts can run out of the chip's RAM; the compile server says so. Decimals cost the most: SDCC's float routines each take RAM of their own (dividing alone 61 bytes), so a flowchart that divides and prints decimals uses over 300 of the PIC16F877A's 368 bytes. Printed decimals round an exact half up (0.125 shows as 0.13, where Arduino's float arithmetic prints 0.12). On the PIC16F84A that comes soon: whole numbers are 4 bytes, `%` and `/` on them take about 24 bytes of SDCC's library RAM, and decimals don't fit its program memory. Tones and the seven-segment display don't fit it either: Enki's `tone` and `show_digit`, with the pin functions they share, need more program memory and RAM than it has, so the doorbell and dice examples aren't offered on it. SDCC's start-up code alone takes 12 bytes of RAM and about 300 words of program memory, which code of Enki's own could save. Up to 4 servos; brightness on RC1 can't go with a servo (both need CCP2), and a pin that the A/D's setting makes analog along with a knob can't be used digitally (the flowchart says so on the block).
 - PIC18: its I2C is on RB0 and RB1, which stand for Arduino pins 2 and 3, so an LCD can't go with parts on those pins (the app shows the pin as shared). USB, the streaming parallel port, the comparators and the data EEPROM aren't simulated, and TBLWT moves TBLPTR but doesn't write program memory. The extended instruction set isn't simulated. RC4 and RC5 (USB's D− and D+) are inputs only, so parts aren't offered them; RA6 is OSC2 and RE3 the MCLR pin, so neither is a port. Buttons go only on PORTB, whose pull-ups Enki's code turns on, though RDPU gives PORTD pull-ups too. `delay_us` can't wait less than its call takes, about 55 µs (SDCC's PIC18 code passes arguments on its stack).

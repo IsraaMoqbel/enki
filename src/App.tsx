@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { BOARD_IDS, type BoardId, type Diagnostic, type PicBoardId } from '../shared/compileApi';
 import { unlockSound } from './audio/sound';
 import { BoardView } from './BoardView';
@@ -9,7 +9,7 @@ import { EXAMPLES, exampleOn, examplesFor, picStarter, type Example } from './ex
 import { generateArduino } from './flowchart/codegen';
 import { generatePic } from './flowchart/picCodegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
-import { changePins, renameVariable, type Flowchart } from './flowchart/model';
+import { EMPTY_FLOWCHART, changePins, renameVariable, type Flowchart } from './flowchart/model';
 import { mergeProblems, placeCompileErrors, problemCount, validateChart, type ChartProblems } from './flowchart/validate';
 import { PartCard } from './parts/PartCard';
 import { PART_TYPES, fitPartToBoard, newPart } from './parts/partTypes';
@@ -18,7 +18,8 @@ import type { PinName } from './sim/board';
 import { SerialMonitor } from './SerialMonitor';
 import { BOARDS, samePin, serialPins, type BoardModel } from './sim/boards';
 import { useCircuit, type Program } from './sim/useCircuit';
-import type { Project } from './project';
+import { change, editingGroup, redo, startHistory, undo, watchEditing, type History } from './history';
+import { keepProject, keptProject, type Project } from './project';
 
 type Status = 'idle' | 'compiling' | 'running' | 'failed';
 
@@ -27,21 +28,56 @@ interface OpenedExample extends ReturnType<typeof exampleOn> {
   example: Example;
 }
 
+/**
+ * What Undo and Redo step through: the board, flowchart and parts, and the example they were opened from (null after
+ * opening a project of your own, or moving to a board the example isn't for). The Code tab's editor has its own undo.
+ */
+interface Design {
+  board: BoardId;
+  flowchart: Flowchart;
+  parts: PartConfig[];
+  opened: OpenedExample | null;
+}
+
 const FIRST: OpenedExample = { example: EXAMPLES[0], ...exampleOn(EXAMPLES[0], BOARDS.uno) };
 
+/** Which of the Code tab's programs a board shows: the Arduino boards share one, and each PIC has its own. */
+const codeKey = (board: BoardModel) => (board.language === 'c' ? board.id : 'arduino');
+
+/** What the app opens with: the project this browser kept, or else the first example on the Uno. */
+function startingProject() {
+  const kept = keptProject();
+  if (!kept) {
+    const design: Design = { board: 'uno', flowchart: FIRST.flowchart, parts: FIRST.parts, opened: FIRST };
+    const view = FIRST.example.flowchart ? 'flowchart' : 'code';
+    return { design, view, sources: { arduino: FIRST.code }, name: FIRST.example.name } as const;
+  }
+  const { project, name, example, edited } = kept;
+  const board = BOARDS[project.board];
+  const from = examplesFor(project.board).find((e) => e.id === example);
+  // An example left unchanged is as it was opened; a changed one is compared with the example itself.
+  const opened: OpenedExample | null = !from
+    ? null
+    : edited
+      ? { example: from, ...exampleOn(from, board) }
+      : { example: from, flowchart: project.flowchart, parts: project.parts, code: project.code[codeKey(board)] ?? '' };
+  const design: Design = { board: project.board, flowchart: project.flowchart, parts: project.parts, opened };
+  return { design, view: project.view, sources: project.code, name };
+}
+
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent);
+
 export function App() {
-  const [boardId, setBoardId] = useState<BoardId>('uno');
-  // The example last opened; null after opening a project of your own, or moving to a board the example isn't for.
-  const [opened, setOpened] = useState<OpenedExample | null>(FIRST);
+  const [start] = useState(startingProject);
+  const [history, setHistory] = useState<History<Design>>(() => startHistory(start.design));
+  const { board: boardId, flowchart, parts, opened } = history.present;
   // What Save calls the project's file.
-  const [projectName, setProjectName] = useState(FIRST.example.name);
+  const [projectName, setProjectName] = useState(start.name);
   // Changing this reopens the editor with the example's sketch.
   const [editorKey, setEditorKey] = useState(0);
   // The Code tab's program for the Arduino boards and for each PIC chip, so switching boards keeps them all.
-  const [sources, setSources] = useState<Record<string, string>>({ arduino: FIRST.code });
-  const [view, setView] = useState<'code' | 'flowchart'>(FIRST.example.flowchart ? 'flowchart' : 'code');
-  const [flowchart, setFlowchart] = useState<Flowchart>(FIRST.flowchart);
-  const [parts, setParts] = useState<PartConfig[]>(FIRST.parts);
+  const [sources, setSources] = useState<Record<string, string>>(start.sources);
+  const [view, setView] = useState<'code' | 'flowchart'>(start.view);
   const [status, setStatus] = useState<Status>('idle');
   const [program, setProgram] = useState<Program | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
@@ -56,7 +92,7 @@ export function App() {
   const board = BOARDS[boardId];
   const arduino = board.language === 'arduino';
   const pic = arduino ? undefined : (boardId as PicBoardId);
-  const sourceKey = pic ?? 'arduino';
+  const sourceKey = codeKey(board);
   const source = sources[sourceKey] ?? (pic ? picStarter(pic) : '');
   const setSource = (text: string) => setSources((old) => ({ ...old, [sourceKey]: text }));
   const examples = examplesFor(boardId);
@@ -81,6 +117,66 @@ export function App() {
         : generateArduino(flowchart, parts, { pins: board.pins }),
     [pic, flowchart, parts, board],
   );
+
+  /** Changes the design as one step for Undo; changes made one after another in the same field join one step. */
+  function changeDesign(update: (design: Design) => Partial<Design>) {
+    const group = editingGroup();
+    setHistory((old) => {
+      const fields = update(old.present);
+      const same = (Object.keys(fields) as (keyof Design)[]).every((key) => fields[key] === old.present[key]);
+      return same ? old : change(old, { ...old.present, ...fields }, group);
+    });
+  }
+  const setFlowchart = (next: Flowchart | ((chart: Flowchart) => Flowchart)) =>
+    changeDesign((design) => ({ flowchart: typeof next === 'function' ? next(design.flowchart) : next }));
+  const setParts = (next: PartConfig[]) => changeDesign(() => ({ parts: next }));
+
+  /** Goes to an earlier or later design, stopping the program if it was compiled for another board. */
+  function travel(to: History<Design>) {
+    if (to === history) return;
+    if (to.present.board !== boardId) {
+      stop();
+      setDiagnostics([]);
+    }
+    setHistory(to);
+  }
+  const undoChange = () => travel(undo(history));
+  const redoChange = () => travel(redo(history));
+
+  // Ctrl+Z (⌘Z) undoes, and Ctrl+Y or Ctrl+Shift+Z (⇧⌘Z) redoes, except where typing has an undo of its own.
+  const latestTravel = useRef({ undoChange, redoChange });
+  useEffect(() => {
+    latestTravel.current = { undoChange, redoChange };
+  });
+  useEffect(() => {
+    const stopWatching = watchEditing();
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      const redoing = (key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey);
+      if (key !== 'z' && !redoing) return;
+      // The code editor, the serial monitor's text box and the share link have their own.
+      if ((event.target as Element).closest?.('.cm-editor, .serial, .project-message')) return;
+      event.preventDefault();
+      if (redoing) latestTravel.current.redoChange();
+      else latestTravel.current.undoChange();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      stopWatching();
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  // The browser keeps the project as it changes, so it's there again after a reload.
+  useEffect(() => {
+    keepProject({
+      project: { board: boardId, view, flowchart, parts, code: sources },
+      name: projectName,
+      example: opened?.example.id ?? null,
+      edited,
+    });
+  }, [boardId, view, flowchart, parts, sources, projectName, opened, edited]);
 
   /** Compiles and runs what's in the open tab: the sketch, or the code made from the flowchart. */
   async function run() {
@@ -133,19 +229,22 @@ export function App() {
   function changeBoard(id: BoardId) {
     // The running program was compiled for the old board.
     stop();
-    setBoardId(id);
     const to = BOARDS[id];
     // An example that hasn't been changed opens again for the new board, in its version for it if it has one.
     const same = opened && !edited ? examplesFor(id).find((e) => e.id === opened.example.id) : undefined;
     if (same) {
-      loadExample(same, to);
+      const loaded = loadExample(same, to);
+      changeDesign(() => ({ board: id, ...loaded }));
     } else {
       // Parts and Set pin blocks keep their Arduino pin number where the new board has it: 2 on an Uno is PB2 on an
       // ATtiny85. Parts with no such pin (moving to or from a PIC) spread over free pins, away from the serial port's.
       const taken = new Set(serialPins(to));
-      setParts(parts.map((part) => fitPartToBoard(part, to.pins, board.pins, taken)));
-      setFlowchart((chart) => changePins(chart, (pin) => samePin(pin, board.pins, to.pins) ?? pin));
-      setOpened(null);
+      changeDesign((design) => ({
+        board: id,
+        parts: design.parts.map((part) => fitPartToBoard(part, to.pins, board.pins, taken)),
+        flowchart: changePins(design.flowchart, (pin) => samePin(pin, board.pins, to.pins) ?? pin),
+        opened: null,
+      }));
     }
     if (same || to.language !== 'arduino' || !arduino) {
       // The editor shows the new board's program.
@@ -154,43 +253,51 @@ export function App() {
     }
   }
 
-  /** Makes `example` the project, on `to`. */
-  function loadExample(example: Example, to: BoardModel) {
+  /** `example` on `to`, as the design; the Code tab gets its program, and the project its name. */
+  function loadExample(example: Example, to: BoardModel): Omit<Design, 'board'> {
     const loaded = exampleOn(example, to);
-    setOpened({ example, ...loaded });
-    setFlowchart(loaded.flowchart);
-    setParts(loaded.parts);
-    setSources((old) => ({ ...old, [to.language === 'c' ? to.id : 'arduino']: loaded.code }));
+    setSources((old) => ({ ...old, [codeKey(to)]: loaded.code }));
     setBreakpoints(new Set());
     setCompileErrors(null);
     setProjectName(example.name);
+    return { opened: { example, ...loaded }, flowchart: loaded.flowchart, parts: loaded.parts };
   }
 
+  /** Opening an example, a project or a new one starts Undo afresh, as it replaces the Code tab's programs too. */
   function openExample(id: string) {
     const next = examples.find((e) => e.id === id);
     if (!next) return;
     if (edited && !confirm('Replace your program, flowchart and parts with this example?')) return;
     stop();
-    loadExample(next, board);
+    setHistory(startHistory({ board: boardId, ...loadExample(next, board) }));
     setView(next.flowchart ? 'flowchart' : 'code');
     setDiagnostics([]);
     setEditorKey((key) => key + 1);
   }
 
-  /** Replaces everything with a project from a file or a shared link. */
-  function openProject(next: Project, name: string) {
+  /**
+   * Replaces everything with a project from a file or a shared link. A link asks first if it would replace changes
+   * the browser keeps, and returns whether it opened.
+   */
+  function openProject(next: Project, name: string, shared = false): boolean {
+    const replace = 'Open the shared project? It takes the place of yours in this browser. To keep yours, Cancel and Save it first.';
+    if (shared && edited && !confirm(replace)) return false;
     stop();
-    setBoardId(next.board);
+    setHistory(startHistory({ board: next.board, flowchart: next.flowchart, parts: next.parts, opened: null }));
     setView(next.view);
-    setFlowchart(next.flowchart);
-    setParts(next.parts);
     setSources(next.code);
     setBreakpoints(new Set());
     setDiagnostics([]);
     setCompileErrors(null);
-    setOpened(null);
     setProjectName(name);
     setEditorKey((key) => key + 1);
+    return true;
+  }
+
+  /** An empty flowchart, no parts and the starting programs, on the same board. */
+  function newProject() {
+    if (edited && !confirm('Start a new project? It replaces your program, flowchart and parts.')) return;
+    openProject({ board: boardId, view: 'flowchart', flowchart: EMPTY_FLOWCHART, parts: [], code: {} }, 'project');
   }
 
   function addPart(kind: PartKind) {
@@ -247,8 +354,17 @@ export function App() {
         <ProjectMenu
           project={() => ({ board: boardId, view, flowchart, parts, code: sources })}
           name={projectName}
+          onNew={newProject}
           onOpen={openProject}
         />
+        <span className="project-buttons">
+          <button onClick={undoChange} disabled={!history.past.length} title={`Undo the last change to the flowchart, parts or board (${MAC ? '⌘Z' : 'Ctrl+Z'})`}>
+            Undo
+          </button>
+          <button onClick={redoChange} disabled={!history.future.length} title={`Redo what Undo took back (${MAC ? '⇧⌘Z' : 'Ctrl+Y'})`}>
+            Redo
+          </button>
+        </span>
         {status === 'running' ? (
           <button className="primary" onClick={stop}>
             Stop
@@ -310,8 +426,9 @@ export function App() {
               }
             />
           ) : (
-            // Reopens with the current sketch after the Flowchart tab; editorKey changes when an example loads.
-            <CodeEditor key={editorKey} initialValue={source} onChange={setSource} diagnostics={diagnostics} />
+            // Reopens with the current sketch after the Flowchart tab, and with another board's program; editorKey
+            // changes when an example loads.
+            <CodeEditor key={`${editorKey}:${sourceKey}`} initialValue={source} onChange={setSource} diagnostics={diagnostics} />
           )}
           {status === 'failed' && (
             <div className="problems" role="alert">

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { STARTER } from './examples/examples';
-import { projectFromHash, projectFromJson, projectLink, projectToJson, type Project } from './project';
+import { keptFromJson, keptToJson, projectFromHash, projectFromJson, projectLink, projectToJson, type Project } from './project';
 
 const project: Project = {
   board: 'pic16f877a',
@@ -99,4 +99,12 @@ test('blocks nested too deeply to be real aren’t read', () => {
   let loop: unknown[] = [];
   for (let i = 0; i < 60; i++) loop = [{ id: `b${i}`, type: 'while', condition: 'true', body: loop }];
   expect(() => projectFromJson(changed((json) => (json.flowchart.loop = loop)))).toThrow('nested too deeply');
+});
+
+test('a kept project reads back with its name and example; one kept without them reads as edited', () => {
+  const kept = { project, name: 'Dimmer (flowchart)', example: 'dimmer', edited: false };
+  expect(keptFromJson(keptToJson(kept))).toEqual(kept);
+  // A kept project is a project file with more fields, so it opens as one too.
+  expect(projectFromJson(keptToJson(kept))).toEqual(project);
+  expect(keptFromJson(projectToJson(project))).toEqual({ project, name: 'project', example: null, edited: true });
 });

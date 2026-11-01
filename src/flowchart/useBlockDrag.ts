@@ -15,11 +15,22 @@ export interface DragState {
 
 // The pointer must move this far before a press becomes a drag, so clicks still work.
 const DRAG_THRESHOLD = 6;
+// Within this many pixels of the window's top or bottom, the page scrolls, up to this many pixels a frame at the edge.
+const SCROLL_EDGE = 60;
+const SCROLL_SPEED = 18;
+
+/** How far to scroll this frame with the pointer at `y`: up near the top, down near the bottom, else 0. */
+function scrollStep(y: number): number {
+  const fromBottom = window.innerHeight - y;
+  const into = y < SCROLL_EDGE ? y - SCROLL_EDGE : fromBottom < SCROLL_EDGE ? SCROLL_EDGE - fromBottom : 0;
+  return Math.round((Math.max(-1, Math.min(1, into / SCROLL_EDGE)) || 0) * SCROLL_SPEED);
+}
 
 /**
  * Drag and drop with pointer events, so it works with a mouse, a trackpad or a touchscreen. Drop targets are
  * elements with a data-slot="<list>#<index>" attribute, and blocks with a data-place="<list>#<index>" attribute:
- * dropping on a block puts the new one before it or after it, whichever half the pointer is in.
+ * dropping on a block puts the new one before it or after it, whichever half the pointer is in. Dragging near the
+ * top or bottom of the window scrolls the page.
  */
 export function useBlockDrag(
   canDrop: (payload: DragPayload, list: ListKey) => boolean,
@@ -36,6 +47,8 @@ export function useBlockDrag(
     if (event.button !== 0 || (control && control !== event.currentTarget)) return;
     const origin = { x: event.clientX, y: event.clientY };
     let dragging = false;
+    let pointer = origin;
+    let frame = 0;
 
     const slotAt = (x: number, y: number): string | null => {
       const element = document.elementFromPoint(x, y);
@@ -48,12 +61,24 @@ export function useBlockDrag(
       }
       return slot && latest.current.canDrop(payload, slot.split('#')[0]) ? slot : null;
     };
+    // Each frame of a drag, the page scrolls if the pointer is near an edge, and what's under the pointer moves.
+    const scroll = () => {
+      const step = scrollStep(pointer.y);
+      if (step) {
+        window.scrollBy(0, step);
+        setDrag((now) => now && { ...now, over: slotAt(pointer.x, pointer.y) });
+      }
+      frame = requestAnimationFrame(scroll);
+    };
     const onMove = (e: PointerEvent) => {
       if (!dragging && Math.hypot(e.clientX - origin.x, e.clientY - origin.y) < DRAG_THRESHOLD) return;
+      if (!dragging) frame = requestAnimationFrame(scroll);
       dragging = true;
+      pointer = { x: e.clientX, y: e.clientY };
       setDrag({ payload, label, x: e.clientX, y: e.clientY, over: slotAt(e.clientX, e.clientY) });
     };
     const onEnd = (e: PointerEvent) => {
+      cancelAnimationFrame(frame);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onEnd);
       window.removeEventListener('pointercancel', onEnd);

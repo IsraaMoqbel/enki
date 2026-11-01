@@ -339,6 +339,11 @@ select {
   cursor: pointer;
 }
 
+.project-buttons button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .project-message {
   display: flex;
   flex-wrap: wrap;

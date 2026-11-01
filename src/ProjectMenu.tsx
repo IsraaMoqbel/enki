@@ -14,8 +14,10 @@ interface Props {
   project: () => Project;
   /** What the project is called, for the file name Save suggests. */
   name: string;
-  /** Replaces the project with one from a file or a shared link. */
-  onOpen: (project: Project, name: string) => void;
+  /** Starts a new, empty project. */
+  onNew: () => void;
+  /** Replaces the project with one from a file or a shared link; false if the user kept theirs instead. */
+  onOpen: (project: Project, name: string, shared?: boolean) => boolean;
 }
 
 // Some apps cut links longer than this when they're sent.
@@ -28,10 +30,10 @@ type SaveDialog = (options: {
 }) => Promise<FileSystemFileHandle>;
 
 /**
- * Save writes the project to a file and Open reads one back; Share makes a link that opens a copy of it. A link
- * opened in this page (on load, or pasted into the address bar) replaces the project.
+ * New starts an empty project. Save writes the project to a file and Open reads one back; Share makes a link that opens
+ * a copy of it. A link opened in this page (on load, or pasted into the address bar) replaces the project.
  */
-export function ProjectMenu({ project, name, onOpen }: Props) {
+export function ProjectMenu({ project, name, onNew, onOpen }: Props) {
   const [message, setMessage] = useState<{ error: boolean; text: string; link?: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const latestOpen = useRef(onOpen);
@@ -45,8 +47,9 @@ export function ProjectMenu({ project, name, onOpen }: Props) {
       try {
         const shared = await projectFromHash(window.location.hash);
         if (!shared || cancelled) return;
-        latestOpen.current(shared, 'shared project');
-        setMessage({ error: false, text: 'This is your own copy of a shared project. Save it to keep your changes.' });
+        if (latestOpen.current(shared, 'shared project', true)) {
+          setMessage({ error: false, text: 'This is your own copy of a shared project. Save it to keep a file of it.' });
+        }
       } catch (error) {
         if (!cancelled) setMessage({ error: true, text: (error as Error).message });
       }
@@ -116,6 +119,15 @@ export function ProjectMenu({ project, name, onOpen }: Props) {
   return (
     <>
       <span className="project-buttons">
+        <button
+          onClick={() => {
+            setMessage(null);
+            onNew();
+          }}
+          title="Start an empty project on this board"
+        >
+          New
+        </button>
         <button onClick={save} title={`Save the project as a ${PROJECT_EXTENSION} file`}>
           Save
         </button>

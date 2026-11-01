@@ -61,6 +61,54 @@ export function projectFromJson(text: string): Project {
   };
 }
 
+/** The project this browser keeps between visits, with what the app needs to show it as it was left. */
+export interface KeptProject {
+  project: Project;
+  /** What Save calls its file. */
+  name: string;
+  /** The example it was opened from, if it was, and whether it has been changed since. */
+  example: string | null;
+  edited: boolean;
+}
+
+const KEPT_KEY = 'enki-project';
+
+/** A kept project as JSON: a project file's JSON with the kept fields added, which projectFromJson leaves out. */
+export function keptToJson({ project, name, example, edited }: KeptProject): string {
+  return JSON.stringify({ enki: VERSION, ...project, name, example, edited });
+}
+
+/** Reads a project kept by keptToJson. Throws an Error that says what's wrong. */
+export function keptFromJson(text: string): KeptProject {
+  const project = projectFromJson(text);
+  const value = JSON.parse(text) as Record<string, unknown>;
+  return {
+    project,
+    name: typeof value.name === 'string' ? value.name : 'project',
+    example: typeof value.example === 'string' ? value.example : null,
+    edited: value.edited !== false,
+  };
+}
+
+/** Keeps the project in this browser. Does nothing where the browser keeps nothing (some private windows). */
+export function keepProject(kept: KeptProject): void {
+  try {
+    localStorage.setItem(KEPT_KEY, keptToJson(kept));
+  } catch {
+    // Not kept: storage is blocked or full.
+  }
+}
+
+/** The project this browser kept, or null if it kept none or can't read it. */
+export function keptProject(): KeptProject | null {
+  try {
+    const text = localStorage.getItem(KEPT_KEY);
+    return text ? keptFromJson(text) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A link that opens `project`: `page` (this page's address) with the project after #project=. */
 export async function projectLink(project: Project, page: string): Promise<string> {
   const json = new TextEncoder().encode(projectToJson(project));
