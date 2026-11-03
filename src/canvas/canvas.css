@@ -38,6 +38,7 @@
 .canvas {
   position: relative;
   height: 480px;
+  -webkit-touch-callout: none;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -197,12 +198,27 @@
 .canvas-area {
   --wire: #2da44e;
   --wire-misfit: #cf222e;
+  /* Each part's wires (Wires.tsx); none is the accent, which marks the selected wire. */
+  --wire-0: #2da44e;
+  --wire-1: #e16f24;
+  --wire-2: #8250df;
+  --wire-3: #1b7c83;
+  --wire-4: #bf3989;
+  --wire-5: #9a6700;
+  --wire-6: #cf222e;
 }
 
 @media (prefers-color-scheme: dark) {
   .canvas-area {
     --wire: #3fb950;
     --wire-misfit: #ff7b72;
+    --wire-0: #3fb950;
+    --wire-1: #f0883e;
+    --wire-2: #a371f7;
+    --wire-3: #39c5cf;
+    --wire-4: #f778ba;
+    --wire-5: #d29922;
+    --wire-6: #ff7b72;
   }
 }
 
@@ -216,7 +232,7 @@
 
 .wire-line {
   fill: none;
-  stroke: var(--wire);
+  stroke: var(--wire-colour, var(--wire));
   stroke-width: 3;
   stroke-linecap: round;
 }
@@ -258,7 +274,7 @@
 }
 
 .pin-handle.wired .pin-dot {
-  fill: var(--wire);
+  fill: var(--wire-colour, var(--wire));
   stroke: none;
 }
 
@@ -342,4 +358,34 @@
   stroke-width: 2;
   pointer-events: all;
   cursor: help;
+}
+
+/* Fingers need more room than a mouse to pick a wire. */
+@media (pointer: coarse) {
+  .wire-hit {
+    stroke-width: 24;
+  }
+}
+
+.palette .short-name {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .palette {
+    gap: 4px;
+  }
+
+  .palette button {
+    padding: 4px 7px;
+    font-size: 14px;
+  }
+
+  .palette .long-name {
+    display: none;
+  }
+
+  .palette .short-name {
+    display: inline;
+  }
 }

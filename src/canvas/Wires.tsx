@@ -1,6 +1,7 @@
 import {
   useMemo,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -30,6 +31,8 @@ interface Props {
   /** The board's I2C pins, which an LCD on I2C is wired to, if it has them. */
   i2c: BoardModel['i2c'];
   zoom: number;
+  /** Whether the screen is mainly touched, so pins are bigger to touch. */
+  touch: boolean;
   /** The canvas position under a point in the window. */
   toCanvas: (clientX: number, clientY: number) => Point;
   check: (part: PartConfig, pinId: string, to: PinName) => PinCheck;
@@ -43,8 +46,10 @@ interface Props {
   onSelectWire: (wire: string | null) => void;
 }
 
-/** How near a board pin, in screen pixels, a wire's end snaps to it. */
-const SNAP = 16;
+/** How near a board pin, in screen pixels, a wire's end snaps to it: farther for a finger, which hides what's under it. */
+const SNAP = { mouse: 16, touch: 28 };
+/** The wires' colours (--wire-0 …), each part's its own while there are enough. */
+const COLOURS = 7;
 
 interface Dragging {
   part: PartConfig;
@@ -53,6 +58,8 @@ interface Dragging {
   pointer: Point;
   /** The board pin the end has snapped to. */
   target: PinName | null;
+  /** Whether a finger drags it, so the tip goes higher, above the finger. */
+  touch: boolean;
 }
 
 /**
@@ -65,10 +72,10 @@ export function Wires(props: Props) {
   const { parts, boardSpots, zoom, toCanvas, check, onWire, onSelectPart, selected, onSelectWire } = props;
   const [dragging, setDragging] = useState<Dragging | null>(null);
 
-  /** The nearest board pin within SNAP of `point`, if any. */
-  function targetAt(point: Point): PinName | null {
+  /** The nearest board pin within `snap` screen pixels of `point`, if any. */
+  function targetAt(point: Point, snap: number): PinName | null {
     let nearest: PinName | null = null;
-    let distance = SNAP / zoom;
+    let distance = snap / zoom;
     for (const [name, spot] of boardSpots) {
       const d = Math.hypot(spot.x - point.x, spot.y - point.y);
       if (d < distance) [nearest, distance] = [name, d];
@@ -82,16 +89,18 @@ export function Wires(props: Props) {
     event.preventDefault();
     onSelectPart(part.id);
     onSelectWire(null);
+    const touch = event.pointerType === 'touch';
+    const snap = touch ? SNAP.touch : SNAP.mouse;
     const update = (e: PointerEvent) => {
       const pointer = toCanvas(e.clientX, e.clientY);
-      setDragging({ part, pinId, from, pointer, target: targetAt(pointer) });
+      setDragging({ part, pinId, from, pointer, target: targetAt(pointer, snap), touch });
     };
     const onEnd = (e: PointerEvent) => {
       window.removeEventListener('pointermove', update);
       window.removeEventListener('pointerup', onEnd);
       window.removeEventListener('pointercancel', onEnd);
       setDragging(null);
-      const target = e.type === 'pointerup' ? targetAt(toCanvas(e.clientX, e.clientY)) : null;
+      const target = e.type === 'pointerup' ? targetAt(toCanvas(e.clientX, e.clientY), snap) : null;
       if (target && target !== part.pins[pinId] && !check(part, pinId, target).problem) onWire(part.id, pinId, target);
     };
     window.addEventListener('pointermove', update);
@@ -140,6 +149,9 @@ export function Wires(props: Props) {
   const target = dragging?.target ? boardSpots.get(dragging.target)! : null;
   const targetCheck = dragging?.target ? check(dragging.part, dragging.pinId, dragging.target) : null;
   const shared = [...users].filter(([pin, names]) => names.length > 1 && boardSpots.has(pin));
+  const colour = new Map(
+    parts.map((part, index) => [part.id, { '--wire-colour': `var(--wire-${index % COLOURS})` } as CSSProperties]),
+  );
 
   return (
     <>
@@ -150,7 +162,7 @@ export function Wires(props: Props) {
           if (wire.part.id === props.selectedPart) classes.push('mine');
           if (wire.fixed) classes.push('fixed');
           return (
-            <g key={wire.key} className={classes.join(' ')}>
+            <g key={wire.key} className={classes.join(' ')} style={colour.get(wire.part.id)}>
               <path className="wire-line" d={wire.path} />
               {wire.fixed ? (
                 <path className="wire-hit" d={wire.path} onPointerDown={(event) => event.stopPropagation()}>
@@ -212,13 +224,13 @@ export function Wires(props: Props) {
         {handles.map(({ key, part, pinId, name, at }) => {
           const wired = part.pins[pinId] !== undefined;
           return (
-            <g key={key} className={wired ? 'pin-handle wired' : 'pin-handle'}>
+            <g key={key} className={wired ? 'pin-handle wired' : 'pin-handle'} style={colour.get(part.id)}>
               <circle className="pin-dot" cx={at.x} cy={at.y} r={wired ? 3 : 4} />
               <circle
                 className="pin-grab"
                 cx={at.x}
                 cy={at.y}
-                r={Math.max(7, 10 / zoom)}
+                r={Math.max(7, (props.touch ? 20 : 10) / zoom)}
                 onPointerDown={(event) => startWire(event, part, pinId, at)}
               >
                 <title>{`${name}${wired ? ` → ${part.pins[pinId]}` : ''}: drag to a board pin`}</title>
@@ -249,8 +261,12 @@ export function Wires(props: Props) {
       {target && targetCheck && (
         <div
           className={targetCheck.problem ? 'wire-tip misfit' : 'wire-tip'}
-          // The same size at every zoom, above and right of the pin.
-          style={{ left: target.x, top: target.y, transform: `scale(${1 / zoom}) translate(10px, calc(-100% - 10px))` }}
+          // The same size at every zoom, above and right of the pin, and above a finger dragging the wire.
+          style={{
+            left: target.x,
+            top: target.y,
+            transform: `scale(${1 / zoom}) translate(10px, calc(-100% - ${dragging!.touch ? 56 : 10}px))`,
+          }}
           role="status"
         >
           {targetCheck.problem ?? [`Pin ${dragging!.target}`, targetCheck.note].filter(Boolean).join(' · ')}

@@ -13,6 +13,7 @@ import type { PinName } from '../sim/board';
 import type { BoardModel } from '../sim/boards';
 import { FRAME, GRID, contentBounds, frameSize, pictureSize, snap, type Size } from './layout';
 import type { PinSpot } from './pins';
+import { MAX_ZOOM, MIN_ZOOM, clampZoom, pinched, zoomedAt, type View } from './view';
 import { Wires, type PinCheck } from './Wires';
 import './canvas.css';
 
@@ -50,21 +51,23 @@ interface Props {
   fitKey: unknown;
 }
 
-interface View {
-  /** Where the canvas's (0, 0) is in the viewport, and how many screen pixels a canvas pixel takes. */
-  x: number;
-  y: number;
-  zoom: number;
-}
-
-const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 2;
 /** The room left around everything when the view fits it, in screen pixels. */
 const MARGIN = 24;
 // The pointer must move this far before a press becomes a drag, so a click still selects.
 const DRAG_THRESHOLD = 4;
 /** Parts of a picture that work as the part does, so pressing them presses or turns it instead of moving the part. */
 const CONTROLS = 'wokwi-pushbutton, wokwi-potentiometer';
+/** What the palette calls each part on a phone, where the full names take several rows. */
+const SHORT_NAMES: Record<PartKind, string> = {
+  led: 'LED',
+  button: 'Button',
+  potentiometer: 'Knob',
+  buzzer: 'Buzzer',
+  servo: 'Servo',
+  ultrasonic: 'Distance',
+  sevenSegment: '7-segment',
+  lcd: 'LCD',
+};
 const ARROWS: Record<string, Point> = {
   ArrowLeft: { x: -1, y: 0 },
   ArrowRight: { x: 1, y: 0 },
@@ -92,10 +95,15 @@ export function Canvas(props: Props) {
   const keyGroup = useRef({});
   // Whether the part just selected was pressed, so it's in view already.
   const pressed = useRef(false);
+  // Phones and tablets get bigger pins to touch.
+  const [touch] = useState(() => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches);
   const latest = useRef(view);
   useEffect(() => {
     latest.current = view;
   });
+  // The fingers (or the mouse) panning or pinching the view: where each is, where each was when the gesture last
+  // started, and the view then.
+  const gesture = useRef<{ pointers: Map<number, Point>; from: Map<number, Point>; view: View; moved: boolean } | null>(null);
 
   /** The canvas position under a point in the window, with the view at `now`. */
   const toCanvas = (clientX: number, clientY: number, now: View): Point => {
@@ -118,27 +126,46 @@ export function Canvas(props: Props) {
   }
   useLayoutEffect(fit, [props.fitKey, boardSize]);
 
-  /** Zooms by `factor` keeping the canvas position at (x, y) in the viewport where it is. */
-  function zoomBy(factor: number, x?: number, y?: number) {
+  /** Zooms to what `zoom` gives for the view now, keeping the canvas position at `at` (the middle, left out) still. */
+  function zoomTo(zoom: (now: View) => number, at?: Point) {
     const element = viewport.current!;
-    setView((now) => {
-      const zoom = clampZoom(now.zoom * factor);
-      const [atX, atY] = [x ?? element.clientWidth / 2, y ?? element.clientHeight / 2];
-      return { x: atX - ((atX - now.x) * zoom) / now.zoom, y: atY - ((atY - now.y) * zoom) / now.zoom, zoom };
-    });
+    setView((now) => zoomedAt(now, zoom(now), at ?? { x: element.clientWidth / 2, y: element.clientHeight / 2 }));
   }
+  const zoomBy = (factor: number) => zoomTo((now) => now.zoom * factor);
 
-  // Pinching a trackpad comes as the scroll wheel with Ctrl held. Without Ctrl, the wheel scrolls the page.
+  // Pinching a trackpad comes as the scroll wheel with Ctrl held, except in Safari, which sends gesture events with
+  // how far the pinch has scaled. Without Ctrl, the wheel scrolls the page.
   useEffect(() => {
     const element = viewport.current!;
+    const inViewport = (event: MouseEvent) => {
+      const rect = element.getBoundingClientRect();
+      return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    };
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
-      const rect = element.getBoundingClientRect();
-      zoomBy(Math.exp(-event.deltaY * 0.01), event.clientX - rect.left, event.clientY - rect.top);
+      zoomTo((now) => now.zoom * Math.exp(-event.deltaY * 0.01), inViewport(event));
+    };
+    let startZoom = 1;
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+      startZoom = latest.current.zoom;
+    };
+    const onGestureChange = (event: Event) => {
+      event.preventDefault();
+      // Two fingers on a touchscreen pinch through pointer events too (see onPointerMove).
+      if ((gesture.current?.pointers.size ?? 0) > 1) return;
+      const { scale } = event as Event & { scale: number };
+      zoomTo(() => startZoom * scale, inViewport(event as MouseEvent));
     };
     element.addEventListener('wheel', onWheel, { passive: false });
-    return () => element.removeEventListener('wheel', onWheel);
+    element.addEventListener('gesturestart', onGestureStart);
+    element.addEventListener('gesturechange', onGestureChange);
+    return () => {
+      element.removeEventListener('wheel', onWheel);
+      element.removeEventListener('gesturestart', onGestureStart);
+      element.removeEventListener('gesturechange', onGestureChange);
+    };
   }, []);
 
   // A part selected by the keyboard or just added comes into view.
@@ -160,33 +187,49 @@ export function Canvas(props: Props) {
     });
   }, [selected]);
 
-  /** Pans the view while the pointer drags the background or the board; a click there selects nothing. */
-  function startPan(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.button !== 0) return;
-    const element = event.currentTarget;
-    const start = { x: event.clientX, y: event.clientY, view };
-    let dragged = false;
-    element.setPointerCapture(event.pointerId);
-    const onMovePointer = (e: PointerEvent) => {
-      const [dx, dy] = [e.clientX - start.x, e.clientY - start.y];
-      if (!dragged && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
-      dragged = true;
-      setPanning(true);
-      setView({ ...start.view, x: start.view.x + dx, y: start.view.y + dy });
-    };
-    const onEnd = () => {
-      element.removeEventListener('pointermove', onMovePointer);
-      element.removeEventListener('pointerup', onEnd);
-      element.removeEventListener('pointercancel', onEnd);
-      setPanning(false);
-      if (!dragged) {
-        onSelect(null);
-        setSelectedWire(null);
-      }
-    };
-    element.addEventListener('pointermove', onMovePointer);
-    element.addEventListener('pointerup', onEnd);
-    element.addEventListener('pointercancel', onEnd);
+  /**
+   * One finger or the mouse on the background or the board pans the view, and two fingers pinch it (see pinched); a
+   * click there selects nothing. Each time a finger goes down or up, what follows starts from where things are then.
+   */
+  function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const now = gesture.current ?? { pointers: new Map(), from: new Map(), view: latest.current, moved: false };
+    now.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    gesture.current = { ...now, from: new Map(now.pointers), view: latest.current };
+  }
+
+  function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const now = gesture.current;
+    if (!now?.pointers.has(event.pointerId)) return;
+    now.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const rect = event.currentTarget.getBoundingClientRect();
+    const local = (point: Point) => ({ x: point.x - rect.left, y: point.y - rect.top });
+    const [from, to] = [[...now.from.values()].map(local), [...now.pointers.values()].map(local)];
+    if (to.length === 1) {
+      const [dx, dy] = [to[0].x - from[0].x, to[0].y - from[0].y];
+      if (!now.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+      setView({ ...now.view, x: now.view.x + dx, y: now.view.y + dy });
+    } else {
+      setView(pinched(now.view, [from[0], from[1]], [to[0], to[1]]));
+    }
+    now.moved = true;
+    setPanning(true);
+  }
+
+  function onPointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
+    const now = gesture.current;
+    if (!now?.pointers.delete(event.pointerId)) return;
+    if (now.pointers.size) {
+      gesture.current = { ...now, from: new Map(now.pointers), view: latest.current };
+      return;
+    }
+    gesture.current = null;
+    setPanning(false);
+    if (!now.moved && event.type === 'pointerup') {
+      onSelect(null);
+      setSelectedWire(null);
+    }
   }
 
   /** Selects a part, and drags it unless the press is on one of its controls (a button's cap, a knob). */
@@ -298,7 +341,8 @@ export function Canvas(props: Props) {
               onPointerDown={(event) => startAdding(event, type.kind)}
               onClick={() => onAdd(type.kind)}
             >
-              + {type.name}
+              <span className="long-name">+ {type.name}</span>
+              <span className="short-name">+ {SHORT_NAMES[type.kind]}</span>
             </button>
           );
         })}
@@ -308,7 +352,10 @@ export function Canvas(props: Props) {
         ref={viewport}
         className={panning ? 'canvas panning' : 'canvas'}
         style={{ backgroundSize: `${grid}px ${grid}px`, backgroundPosition: `${view.x}px ${view.y}px` }}
-        onPointerDown={startPan}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={onPointerEnd}
         onPointerDownCapture={() => {
           // Typing in the settings ends before the canvas changes what they show (a rename reaches the flowchart).
           const active = document.activeElement;
@@ -325,6 +372,7 @@ export function Canvas(props: Props) {
             boardSpots={boardSpots}
             i2c={props.i2c}
             zoom={view.zoom}
+            touch={touch}
             toCanvas={(x, y) => toCanvas(x, y, latest.current)}
             check={props.checkPin}
             onWire={props.onWire}
@@ -404,8 +452,4 @@ export function Canvas(props: Props) {
       )}
     </div>
   );
-}
-
-function clampZoom(zoom: number): number {
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 }
