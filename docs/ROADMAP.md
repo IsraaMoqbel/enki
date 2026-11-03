@@ -2,7 +2,7 @@
 
 Enki is a browser-based simulator for Arduino boards and microcontrollers: build a program as a flowchart, then run it on a simulated chip with simulated parts (LEDs, sensors, displays).
 
-Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. The buffer weeks went to the PIC18F4550 (Phase 5). Phase 6 then closes the known gaps that matter most to students.
+Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. The buffer weeks went to the PIC18F4550 (Phase 5). Phase 6 then closes the known gaps that matter most to students, and Phase 7 puts the board and parts on a canvas you wire by dragging.
 
 ## Decisions
 
@@ -10,7 +10,7 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. Th
 2. **Real firmware runs on simulated chips.** User programs are compiled on a server (arduino-cli for AVR, SDCC for PIC) and the resulting HEX runs in the browser.
 3. **AVR simulation uses avr8js. PIC simulation is written here in TypeScript.** gpsim is GPL, so it is not used. The PIC simulator is checked against the free simulator in Microchip's MPLAB X by running the same programs in both (`npm run pic-comparison`). Where MPLAB X and the datasheet disagree, Enki follows the datasheet: MPLAB X drops a ninth return address instead of overwriting the first, reads PORTA as 0 once ADCON1 has made any of its pins analog, and doesn't capture when the program writes the CCP pin as an output. MPLAB X doesn't simulate the timing of the serial port or the I2C controller, so those follow the datasheet alone. On the PIC18F4550, MPLAB X works out DC (and OV after a borrow) for ADDWFC, SUBWFB and SUBFWB from a sum without the carry, keeps 30 return addresses instead of 31, counts 1 cycle for a write to PCL instead of 2, doesn't load PCLATH when ADDWF PCL reads PCL, lets the program clear RCON's TO and PD, reads the device ID and memory past program memory as 0xFF, doesn't simulate PORTD's pull-ups (RDPU), and makes a pulse instead of a toggle in compare mode 0010; each comparison program that shows it says why (`mplabDiffers`). Where the datasheet doesn't say, Enki follows MPLAB X, as with the PIC18's A/D conversions (12 TAD and a cycle) and its compare matches (which hold through the cycle after the timer reaches CCPRx).
 4. **One flowchart, two code generators:** Arduino C++ for AVR, C for SDCC on PIC, with a thin layer so the blocks look the same on both.
-5. **No wire drawing in v1.** Parts get their pins from a dropdown.
+5. **Wires carry signals only** (from week 30). A wire runs from a part's pin to a board pin and is the pin choice a dropdown makes, so the simulator and generated code don't change. 5 V and GND stay implied by each part's variant (a button wired to GND or to 5 V), as there's no circuit solver. Until week 30, parts get their pins from a dropdown.
 6. **Each part is written once** against a shared pin interface, so it works on every chip.
 7. **The code editor is CodeMirror 6, not Monaco.** It is a fraction of the size and bundles without a CDN, which matters on school laptops.
 8. **Expressions in blocks are typed, in C syntax** (`count < 10`), with `and`, `or` and `not` also accepted. They read the same in the generated code, and mistakes get plain-language messages on the block. Blocks for the parts' readings come in week 6.
@@ -42,6 +42,8 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. Th
 27. **Step skips the Wait it steps over; Continue waits.** In a debug build a Wait is the board's delay with a check for the debugger (`enkiWait`, or `enki_wait` on a PIC), which ends it at once when Step tells the board to (`Board.skipWait`): an AVR then finds `SKIP_WAIT` in GPIOR0, and a PIC reads it at the debug port's third address, until the program's next report. A real chip never sees it: an AVR's reports leave 1 in GPIOR0, and a PIC reads its unimplemented addresses as 0. The Wait's time doesn't pass, so `millis()` then runs behind. While the flowchart runs, the watch also shows the part readings it uses (`knob1.position`), worked out from each part's input as it is now (`PartReading.now`, `src/flowchart/watch.ts`), so a knob turned while paused shows what the next block will read.
 
 28. **The compile server can be public.** Its container runs read-only, with `/tmp` in memory, where each compile works and nothing can be run (`compose.yaml`); arduino-cli's build cache, warmed while the image is built, is copied there at start. The server won't start on a writable file system unless `ENKI_WRITABLE=1`. Each client address starts up to 10 compiles at once, then 20 a minute (`RATE_LIMIT_BURST`, `RATE_LIMIT_PER_MINUTE`); past that, the reply is 429 with how many seconds to wait, which the app shows. Behind a reverse proxy, `TRUST_PROXY=1` counts the address the proxy adds last to `X-Forwarded-For`. A program can be up to 64 KB. Running Enki locally, `compose.yaml` raises the limits, as the tests compile hundreds of programs.
+
+29. **The board and parts sit on a canvas** (`src/canvas`), which pans by dragging its background or the board, and zooms with its buttons or a pinch (Ctrl and the scroll wheel); the wheel alone scrolls the page, as the canvas sits in it. The board stays at (0, 0), and each part's position is saved with it (`PartConfig.at`, optional, so older Enki reads the project and leaves it out). Parts without one, from an example or an older project, are placed right of the board in columns as the app shows them (`placeParts`), and keep that place once any part changes; on a bigger board, parts that would be on it are placed again. Parts come from the palette, dragged to a spot or clicked to go where there's room. Pressing a button's cap or a knob works the part instead of moving it, so those drag by their frame. The selected part's settings show under the canvas; a part with focus moves with the arrow keys (one Undo step while it keeps focus) and goes with Delete. The canvas selects a part as it gets focus, so a name being typed is finished, and renamed in the flowchart, before another part's settings show.
 
 ## Phase 1: AVR boards (weeks 1–4)
 
@@ -105,10 +107,20 @@ The gaps students and teachers would meet first, most used first. The rest stay 
 | 27 | Debugger: part readings in the watch, and Step over a Wait without waiting | Stepping over a 3 s Wait takes no time, and the knob's position shows in the watch ✅ |
 | 28 | The compile server ready to be public: rate limiting, a read-only file system, a limit on program size | Too many programs from one address are told to wait, and the server runs read-only ✅ |
 
+## Phase 7: The canvas (weeks 29–32)
+
+The board and parts on a canvas, wired by dragging (decision 5).
+
+| Week | Build | Done when |
+|---|---|---|
+| 29 | A canvas: parts placed freely around the board, pan and zoom, a parts palette, the selected part's settings beside it, positions saved with the project | You drag a knob onto the canvas and it stays there after a reload ✅ |
+| 30 | Wires: drag from a part's pin to a board pin; it snaps, and a pin that doesn't fit says why (no pull-up, no PWM); delete a wire to unplug | Wiring an LED to pin 13 by dragging makes it blink |
+| 31 | Every board: pin positions for the bare chips, an I2C LCD's wires to SDA and SCL, shared and serial pins marked; older projects and the examples wired automatically | Every example opens wired on every board |
+| 32 | Polish: wire colours and bends, touch and pinch, small screens; the pin dropdowns stay in the part's settings for keyboard users | Wiring the distance meter works on a tablet |
+
 ## Later
 
 - Arduino Leonardo (ATmega32u4, USB)
-- Wire drawing
 - MicroPython on the Raspberry Pi Pico (rp2040js)
 - Debugging code typed in the Code tab
 - Libraries users add themselves
@@ -123,6 +135,7 @@ The gaps students and teachers would meet first, most used first. The rest stay 
 - Sketches can only use libraries installed on the compile server: Servo, LiquidCrystal, LiquidCrystal I2C, and those in the Arduino core (Wire, SPI, EEPROM). Users can't add their own yet.
 - The ATtiny85 has no I2C here (its USI isn't connected to the I2C bus), so no LCD; the Servo library isn't installed for it; PB5 stays the reset pin. The bare ATmega328P has no option for its internal 8 MHz oscillator.
 - Debugging works for flowcharts, not for code typed in the Code tab. Stepping over a part block that waits, such as Play a note, waits it out. The watch shows readings as the parts give them now, not what the program last read, and doesn't show typed.
+- The canvas: Safari's trackpad pinch doesn't zoom (it sends gesture events, not Ctrl and the wheel), nor does a two-finger pinch on a touchscreen; the buttons do. A part dropped on another stays there, on top. The palette takes several rows on a phone. Until week 30, the canvas shows which pins a part uses only as text by its name, and not for parts with more than two.
 - A browser keeps one project: in two tabs, a reload opens whichever was changed last. A link holds the whole project, so a big one makes a long link that some apps cut short. Undo doesn't go back past opening an example, a file, a link or a new project.
 - The serial monitor has no baud rate setting (the simulator passes bytes whatever the rate). The ATtiny85's Serial, which ATTinyCore does in software on PB0 and PB1, doesn't reach it. Flowcharts read only text typed, not a number (typed can't be worked out with), and keep a line's first 16 characters. On a PIC, a line that comes before the program has read the one before it is lost; an Arduino keeps 64 bytes of them.
 - PIC: `delay_us` can't wait less than its call takes (about 30 µs at 4 MHz), and `millis()` starts again from 0 after about 71 minutes. `map`, `min`, `max`, `abs` and `constrain` are macros, as in Arduino, so an argument can be worked out twice. A flowchart with many parts can run out of the chip's RAM; the compile server says so. Decimals cost the most: SDCC's float routines each take RAM of their own (dividing alone 61 bytes), so a flowchart that divides and prints decimals uses over 300 of the PIC16F877A's 368 bytes. Printed decimals round an exact half up (0.125 shows as 0.13, where Arduino's float arithmetic prints 0.12). On the PIC16F84A that comes soon: whole numbers are 4 bytes, `%` and `/` on them take about 24 bytes of SDCC's library RAM, and decimals don't fit its program memory. Tones and the seven-segment display don't fit it either: Enki's `tone` and `show_digit`, with the pin functions they share, need more program memory and RAM than it has, so the doorbell and dice examples aren't offered on it. Nor does an LCD, wired either way. SDCC's start-up code alone takes 12 bytes of RAM and about 300 words of program memory, which code of Enki's own could save. Up to 4 servos; brightness on RC1 can't go with a servo (both need CCP2), and a pin that the A/D's setting makes analog along with a knob, or a knob's own pin while its position is read, can't be used digitally (the flowchart says so on the block). One LCD can be wired to pins. A distance reading can be a few cm off (up to about 7) when a servo's interrupt comes just as the echo starts or ends, as the library times the echo by watching its pin.

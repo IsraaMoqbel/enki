@@ -1,0 +1,193 @@
+.canvas-area {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.palette {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.palette span {
+  color: var(--muted);
+}
+
+.palette button {
+  padding: 5px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  cursor: grab;
+  /* A drag from the palette moves the part, not the page. */
+  touch-action: none;
+}
+
+.palette button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.palette button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.canvas {
+  position: relative;
+  height: 480px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background-color: var(--surface);
+  background-image: radial-gradient(circle, var(--border) 1px, transparent 1.5px);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.canvas.panning {
+  cursor: grabbing;
+}
+
+.canvas-world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+
+.canvas-board {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.canvas-board .chip figcaption {
+  margin-top: 4px;
+  line-height: 20px;
+}
+
+.canvas-part {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: move;
+}
+
+.canvas-part:hover {
+  border-color: var(--border);
+}
+
+.canvas-part:focus {
+  outline: none;
+}
+
+.canvas-part:focus-visible,
+.canvas-part.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.canvas-part.warning {
+  border-color: var(--warning);
+}
+
+.canvas-part.moving {
+  z-index: 1;
+  opacity: 0.85;
+}
+
+.canvas-part wokwi-pushbutton,
+.canvas-part wokwi-potentiometer {
+  cursor: pointer;
+}
+
+.canvas-part-name {
+  align-self: stretch;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-part-name strong {
+  color: var(--text);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-weight: 600;
+}
+
+.canvas-part-picture {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.canvas-part-reading {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.canvas-zoom {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  gap: 4px;
+  cursor: default;
+}
+
+.canvas-zoom button {
+  min-width: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.canvas-zoom button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.canvas-ghost {
+  position: fixed;
+  z-index: 10;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--muted);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.canvas-ghost.over {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+}
+
+@media (max-width: 600px) {
+  .canvas {
+    height: 360px;
+  }
+}

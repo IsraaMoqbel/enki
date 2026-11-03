@@ -1,7 +1,7 @@
 import { BOARD_IDS, PIC_CLOCK_HZ, type BoardId } from '../shared/compileApi';
 import type { Block, Flowchart, Variable } from './flowchart/model';
 import { PART_TYPES, partPins } from './parts/partTypes';
-import type { PartConfig, PartKind } from './parts/types';
+import type { PartConfig, PartKind, Point } from './parts/types';
 
 // A project as a file (Save and Open) and as a link (Share). Both hold the same JSON; a link carries it compressed
 // after #project=, and browsers don't send what's after # to any server. Files and links can come from anyone, so
@@ -27,6 +27,8 @@ const LINK_PREFIX = '#project=';
 // Deeper nesting than this isn't something people build, and reading it could overflow the stack.
 const MAX_DEPTH = 50;
 const CODE_KEYS = ['arduino', ...Object.keys(PIC_CLOCK_HZ)];
+/** How far from the board a part can be on the canvas, in each direction. */
+const FARTHEST = 100_000;
 
 export function projectToJson(project: Project): string {
   return JSON.stringify({ enki: VERSION, ...project });
@@ -211,7 +213,16 @@ function readPart(value: unknown): PartConfig {
     read.value = Math.min(Math.max(part.value, type.value.min), type.value.max);
   }
   if (variant !== undefined) read.variant = variant;
+  const at = readPoint(part.at);
+  if (at) read.at = at;
   return read;
+}
+
+/** A position on the canvas, in whole pixels no farther than FARTHEST, or undefined if `value` isn't one. */
+function readPoint(value: unknown): Point | undefined {
+  if (!isRecord(value) || !Number.isFinite(value.x) || !Number.isFinite(value.y)) return undefined;
+  const near = (n: number) => Math.round(Math.min(Math.max(n, -FARTHEST), FARTHEST));
+  return { x: near(value.x as number), y: near(value.y as number) };
 }
 
 function readBlocks(value: unknown, ids: Set<string>, depth: number): Block[] {

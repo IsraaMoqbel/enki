@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BOARD_IDS, type BoardId, type Diagnostic, type PicBoardId } from '../shared/compileApi';
 import { unlockSound } from './audio/sound';
 import { BoardView } from './BoardView';
+import { Canvas } from './canvas/Canvas';
+import { boardSize, clearOfBoard, placeParts } from './canvas/layout';
 import { ProjectMenu } from './ProjectMenu';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
@@ -11,10 +13,11 @@ import { generatePic } from './flowchart/picCodegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
 import { EMPTY_FLOWCHART, changePins, renameVariable, type Flowchart } from './flowchart/model';
 import { mergeProblems, placeCompileErrors, problemCount, validateChart, type ChartProblems } from './flowchart/validate';
-import { PartCard } from './parts/PartCard';
+import { PartSettings } from './parts/PartSettings';
+import { PartVisual, partReading } from './parts/PartVisual';
 import { PIN_WIRING, usesI2c } from './parts/lcd';
-import { PART_TYPES, fitPartToBoard, fitsOnBoard, newPart } from './parts/partTypes';
-import type { PartConfig, PartKind } from './parts/types';
+import { PART_TYPES, boardPinsUsed, fitPartToBoard, fitsOnBoard, newPart, partPins } from './parts/partTypes';
+import type { PartConfig, PartKind, Point } from './parts/types';
 import type { PinName } from './sim/board';
 import { SerialMonitor } from './SerialMonitor';
 import { BOARDS, samePin, serialPins, type BoardModel } from './sim/boards';
@@ -90,6 +93,8 @@ export function App() {
   const [lineEnding, setLineEnding] = useState('\n');
   // Flowchart blocks to pause before, by block id.
   const [breakpoints, setBreakpoints] = useState<ReadonlySet<string>>(new Set());
+  // The part on the canvas whose settings show.
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const circuit = useCircuit(program, parts, breakpoints);
   const paused = circuit.debug?.mode === 'paused';
   const board = BOARDS[boardId];
@@ -111,6 +116,16 @@ export function App() {
     () => validateChart(flowchart, board, parts),
     [flowchart, board, parts],
   );
+  const size = useMemo(() => boardSize(board), [board]);
+  // Every part with its place on the canvas. Parts from an example or an older project get theirs here, and keep them
+  // once any part changes, as changes start from these.
+  const placed = useMemo(() => placeParts(parts, size), [parts, size]);
+  const selectedPart = placed.find((part) => part.id === selectedId);
+  const warnings = new Set(
+    placed
+      .filter((part) => chartProblems.parts.has(part.id) || boardPinsUsed(part, board).some((pin) => sharedPins.has(pin)))
+      .map((part) => part.id),
+  );
   const shownProblems =
     compileErrors?.chart === flowchart ? mergeProblems(chartProblems, compileErrors.problems) : chartProblems;
   const generated = useMemo(
@@ -121,9 +136,11 @@ export function App() {
     [pic, flowchart, parts, board],
   );
 
-  /** Changes the design as one step for Undo; changes made one after another in the same field join one step. */
-  function changeDesign(update: (design: Design) => Partial<Design>) {
-    const group = editingGroup();
+  /**
+   * Changes the design as one step for Undo; changes made one after another in the same field, or in the same `group`,
+   * join one step.
+   */
+  function changeDesign(update: (design: Design) => Partial<Design>, group: unknown = editingGroup()) {
     setHistory((old) => {
       const fields = update(old.present);
       const same = (Object.keys(fields) as (keyof Design)[]).every((key) => fields[key] === old.present[key]);
@@ -242,9 +259,10 @@ export function App() {
       // Parts and Set pin blocks keep their Arduino pin number where the new board has it: 2 on an Uno is PB2 on an
       // ATtiny85. Parts with no such pin (moving to or from a PIC) spread over free pins, away from the serial port's.
       const taken = new Set(serialPins(to));
+      // Parts that would be on a bigger board move off it.
       changeDesign((design) => ({
         board: id,
-        parts: design.parts.map((part) => fitPartToBoard(part, to.pins, board.pins, taken)),
+        parts: clearOfBoard(design.parts.map((part) => fitPartToBoard(part, to.pins, board.pins, taken)), boardSize(to)),
         flowchart: changePins(design.flowchart, (pin) => samePin(pin, board.pins, to.pins) ?? pin),
         opened: null,
       }));
@@ -262,6 +280,7 @@ export function App() {
     setSources((old) => ({ ...old, [codeKey(to)]: loaded.code }));
     setBreakpoints(new Set());
     setCompileErrors(null);
+    setSelectedId(null);
     setProjectName(example.name);
     return { opened: { example, ...loaded }, flowchart: loaded.flowchart, parts: loaded.parts };
   }
@@ -290,6 +309,7 @@ export function App() {
     setView(next.view);
     setSources(next.code);
     setBreakpoints(new Set());
+    setSelectedId(null);
     setDiagnostics([]);
     setCompileErrors(null);
     setProjectName(name);
@@ -306,18 +326,36 @@ export function App() {
   /** The variant a new part of `kind` starts as, if not its first: on a chip without I2C, an LCD is wired to pins. */
   const newVariant = (kind: PartKind) => (kind === 'lcd' && !board.i2c ? PIN_WIRING : undefined);
 
-  function addPart(kind: PartKind) {
+  /** Why a part of `kind` can't go on the board, or null if it can. */
+  function cantAdd(kind: PartKind): string | null {
+    if (fitsOnBoard(kind, board.pins, newVariant(kind))) return null;
+    if (kind === 'lcd') return `${board.name} has no I2C, and too few pins to wire an LCD to`;
+    return `${board.name} doesn’t have the pins a ${PART_TYPES[kind].name.toLowerCase()} needs`;
+  }
+
+  /** Adds a part of `kind` on free pins, at `at` on the canvas or else where there's room, and selects it. */
+  function addPart(kind: PartKind, at?: Point) {
     const names = new Set(parts.map((part) => part.name));
     const used = new Set([...serialPins(board), ...pinUsers.keys()]);
-    setParts([...parts, newPart(kind, board.pins, used, names, newVariant(kind))]);
+    const part = newPart(kind, board.pins, used, names, newVariant(kind));
+    setParts(placeParts([...placed, at ? { ...part, at } : part], size));
+    setSelectedId(part.id);
   }
 
   /** Saves a part's changed settings. A pin that doesn't fit its new variant (a button wired differently) moves to a free one. */
   function changePart(changed: PartConfig) {
     const others = parts.filter((part) => part.id !== changed.id);
     const taken = new Set([...serialPins(board), ...countPinUsers(others, board).keys()]);
-    setParts(parts.map((part) => (part.id === changed.id ? fitPartToBoard(changed, board.pins, [], taken) : part)));
+    setParts(placed.map((part) => (part.id === changed.id ? fitPartToBoard(changed, board.pins, [], taken) : part)));
   }
+
+  /** Moves a part on the canvas. */
+  function movePart(id: string, at: Point, group?: object) {
+    const move = (design: Design) => placeParts(design.parts, size).map((part) => (part.id === id ? { ...part, at } : part));
+    changeDesign((design) => ({ parts: move(design) }), group);
+  }
+
+  const removePart = (id: string) => setParts(placed.filter((part) => part.id !== id));
 
   const errors = diagnostics.filter((d) => d.severity === 'error');
 
@@ -463,50 +501,55 @@ export function App() {
         </section>
 
         <section className="bench">
-          <div className="board">
-            <BoardView board={boardId} led13={circuit.led13} powered={program !== null} levels={circuit.levels} />
-          </div>
-
-          <div className="parts">
-            {parts.map((part) => (
-              <PartCard
-                key={part.id}
+          <Canvas
+            board={<BoardView board={boardId} led13={circuit.led13} powered={program !== null} levels={circuit.levels} />}
+            boardSize={size}
+            parts={placed}
+            selected={selectedPart?.id ?? null}
+            onSelect={setSelectedId}
+            onMove={movePart}
+            onRemove={removePart}
+            onAdd={addPart}
+            cantAdd={cantAdd}
+            picture={(part) => (
+              <PartVisual
                 part={part}
-                board={board}
                 output={circuit.outputs.get(part.id)}
-                sharedPins={sharedPins}
-                nameProblem={chartProblems.parts.get(part.id)}
                 soundOn={soundOn && !paused}
-                onChange={changePart}
-                onRename={(from, to) => setFlowchart((chart) => renameVariable(chart, from, to))}
                 onInput={(value) => circuit.setInput(part.id, value)}
-                onRemove={() => setParts(parts.filter((p) => p.id !== part.id))}
+                onTurn={(value) => {
+                  changePart({ ...part, value });
+                  circuit.setInput(part.id, value);
+                }}
               />
-            ))}
-          </div>
+            )}
+            reading={(part) => partReading(part, circuit.outputs.get(part.id))}
+            pins={(part) => pinText(part, board)}
+            warnings={warnings}
+            // Changes as an example or project opens.
+            fitKey={editorKey}
+          />
 
-          <div className="add-part">
-            <span>Add</span>
-            {Object.values(PART_TYPES).map((type) => {
-              const fits = fitsOnBoard(type.kind, board.pins, newVariant(type.kind));
-              return (
-                <button
-                  key={type.kind}
-                  onClick={() => addPart(type.kind)}
-                  disabled={!fits}
-                  title={
-                    fits
-                      ? undefined
-                      : type.kind === 'lcd'
-                        ? `${board.name} has no I2C, and too few pins to wire an LCD to`
-                        : `${board.name} doesn’t have the pins a ${type.name.toLowerCase()} needs`
-                  }
-                >
-                  + {type.name}
-                </button>
-              );
-            })}
-          </div>
+          {selectedPart ? (
+            <PartSettings
+              key={selectedPart.id}
+              part={selectedPart}
+              board={board}
+              output={circuit.outputs.get(selectedPart.id)}
+              sharedPins={sharedPins}
+              nameProblem={chartProblems.parts.get(selectedPart.id)}
+              onChange={changePart}
+              onRename={(from, to) => setFlowchart((chart) => renameVariable(chart, from, to))}
+              onInput={(value) => circuit.setInput(selectedPart.id, value)}
+              onRemove={() => removePart(selectedPart.id)}
+            />
+          ) : (
+            <p className="bench-hint">
+              {placed.length
+                ? 'Click a part to change its name, pins and settings. Drag parts to move them, and the background to look around.'
+                : 'Drag a part from Add onto the canvas, or click it.'}
+            </p>
+          )}
 
           {board.serial && (
             <SerialMonitor
@@ -534,8 +577,15 @@ const STATUS_TEXT: Record<Exclude<Status, 'running'>, string> = {
 function countPinUsers(parts: readonly PartConfig[], board: BoardModel): Map<PinName, number> {
   const users = new Map<PinName, number>();
   for (const part of parts) {
-    const pins = usesI2c(part) ? (board.i2c ? [board.i2c.sda, board.i2c.scl] : []) : Object.values(part.pins);
-    for (const pin of new Set(pins)) users.set(pin, (users.get(pin) ?? 0) + 1);
+    for (const pin of new Set(boardPinsUsed(part, board))) users.set(pin, (users.get(pin) ?? 0) + 1);
   }
   return users;
+}
+
+/** The board pins a part uses, after its name on the canvas: "pin 13", "TRIG 12 · ECHO 11", "I2C"; none past 2. */
+function pinText(part: PartConfig, board: BoardModel): string {
+  if (usesI2c(part)) return board.i2c ? 'I2C' : '';
+  const pins = partPins(part);
+  if (pins.length === 1) return `pin ${part.pins[pins[0].id]}`;
+  return pins.length === 2 ? pins.map((pin) => `${pin.label} ${part.pins[pin.id]}`).join(' · ') : '';
 }

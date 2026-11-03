@@ -14,7 +14,15 @@ const LEG = 14;
 const LABEL_WIDTH = 92;
 const MARGIN = 14;
 
+// The caption under the chip: its line and the space above it (.chip figcaption).
+const CAPTION = 24;
+
 const LEVEL_TEXT: Record<PinLevel, string> = { high: 'HIGH', low: 'LOW', input: 'input' };
+
+/** How big ChipView draws a chip with `pins` pins, caption included. */
+export function chipSize(pins: number): { width: number; height: number } {
+  return { width: 2 * (LABEL_WIDTH + LEG) + BODY_WIDTH, height: (pins / 2) * PITCH + 3 * MARGIN + CAPTION };
+}
 
 /**
  * A chip in a dual in-line package seen from above: pin 1 at the top left, numbering down the left side and back up
@@ -23,13 +31,13 @@ const LEVEL_TEXT: Record<PinLevel, string> = { high: 'HIGH', low: 'LOW', input: 
 export function ChipView({ name, chip, levels }: Props) {
   const perSide = chip.pins.length / 2;
   const bodyHeight = perSide * PITCH + MARGIN;
-  const width = 2 * (LABEL_WIDTH + LEG) + BODY_WIDTH;
-  const height = bodyHeight + 2 * MARGIN;
+  const { width, height } = chipSize(chip.pins.length);
+  const svgHeight = height - CAPTION;
   const bodyLeft = LABEL_WIDTH + LEG;
 
   return (
     <figure className="chip">
-      <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} role="img" aria-label={`${name}, ${chip.package}`}>
+      <svg viewBox={`0 0 ${width} ${svgHeight}`} width={width} height={svgHeight} role="img" aria-label={`${name}, ${chip.package}`}>
         <rect className="chip-body" x={bodyLeft} y={MARGIN} width={BODY_WIDTH} height={bodyHeight} rx={4} />
         {/* The notch marks the end with pin 1. */}
         <path className="chip-notch" d={`M ${bodyLeft + BODY_WIDTH / 2 - 10} ${MARGIN} a 10 10 0 0 0 20 0`} />

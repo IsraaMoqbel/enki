@@ -1,7 +1,7 @@
 import type { PinInfo, PinName } from '../sim/board';
-import { samePin } from '../sim/boards';
+import { samePin, type BoardModel } from '../sim/boards';
 import { button, buzzer, led, potentiometer } from './basic';
-import { lcd } from './lcd';
+import { lcd, usesI2c } from './lcd';
 import { servo } from './servo';
 import { sevenSegment } from './sevenSegment';
 import type { PartConfig, PartKind, PartPin, PartType } from './types';
@@ -23,6 +23,11 @@ export function partPins(part: Pick<PartConfig, 'kind' | 'variant'>): PartPin[] 
   const type = PART_TYPES[part.kind];
   const variant = part.variant ?? type.variants?.[0].id ?? '';
   return type.pins.filter((pin) => !pin.variants || pin.variants.includes(variant));
+}
+
+/** The board pins a part uses: its own, or the board's SDA and SCL for a part on I2C. */
+export function boardPinsUsed(part: PartConfig, board: Pick<BoardModel, 'i2c'>): PinName[] {
+  return usesI2c(part) ? (board.i2c ? [board.i2c.sda, board.i2c.scl] : []) : Object.values(part.pins);
 }
 
 /** Identifies how a part is connected. When it changes, the part has to be reconnected. */

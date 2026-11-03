@@ -1,0 +1,119 @@
+import { chipSize } from '../ChipView';
+import type { PartConfig, PartKind, Point } from '../parts/types';
+import type { BoardModel } from '../sim/boards';
+
+// Where things are on the canvas: the board with its top left corner at (0, 0), and each part in a frame around its
+// picture, with its name above and a reading below. Positions are CSS pixels at 100% zoom.
+
+export interface Size {
+  width: number;
+  height: number;
+}
+
+interface Rect extends Point, Size {}
+
+/** Parts snap to this grid as they're dragged, and the arrow keys move them this far. */
+export const GRID = 10;
+/** The room left between parts, and between a part and the board, when Enki places them. */
+const GAP = 20;
+/** Parts go in columns right of the board, starting a new one past this height or the board's, whichever is more. */
+const COLUMN_HEIGHT = 480;
+
+/** The frame around a part's picture: padding, the line with its name, and the line with its reading. */
+export const FRAME = { padding: 6, name: 18, reading: 16, minWidth: 100 };
+
+/** The size of each part's picture, as the Wokwi element draws it. */
+const PICTURES: Record<PartKind, Size> = {
+  led: { width: 40, height: 50 },
+  button: { width: 68, height: 49 },
+  potentiometer: { width: 76, height: 80 },
+  buzzer: { width: 75, height: 84 },
+  servo: { width: 171, height: 123 },
+  ultrasonic: { width: 171, height: 98 },
+  sevenSegment: { width: 48, height: 87 },
+  lcd: { width: 303, height: 140 },
+};
+
+/** The Arduino boards' pictures; bare chips are drawn by ChipView. */
+const BOARD_PICTURES: Partial<Record<string, Size>> = {
+  uno: { width: 275, height: 206 },
+  nano: { width: 170, height: 71 },
+  mega: { width: 388, height: 196 },
+};
+
+export function boardSize(board: BoardModel): Size {
+  return BOARD_PICTURES[board.id] ?? chipSize(board.chip!.pins.length);
+}
+
+export function pictureSize(kind: PartKind): Size {
+  return PICTURES[kind];
+}
+
+/** The size of a part's frame on the canvas. */
+export function frameSize(kind: PartKind): Size {
+  const picture = PICTURES[kind];
+  return {
+    width: Math.max(FRAME.minWidth, picture.width + 2 * FRAME.padding),
+    height: picture.height + FRAME.name + FRAME.reading + 2 * FRAME.padding,
+  };
+}
+
+export function snap(value: number): number {
+  return Math.round(value / GRID) * GRID;
+}
+
+function frameAt(part: PartConfig, at: Point): Rect {
+  return { ...at, ...frameSize(part.kind) };
+}
+
+/** Whether `a` and `b` come within `gap` of each other. */
+function near(a: Rect, b: Rect, gap: number): boolean {
+  return a.x < b.x + b.width + gap && b.x < a.x + a.width + gap && a.y < b.y + b.height + gap && b.y < a.y + a.height + gap;
+}
+
+/** The first spot for a frame of `size` that's clear of `taken`: in columns right of the board, each top to bottom. */
+function freeSpot(size: Size, taken: readonly Rect[], board: Size): Point {
+  const bottom = Math.max(board.height, COLUMN_HEIGHT);
+  for (let x = Math.ceil((board.width + GAP) / GRID) * GRID; ; x += GRID) {
+    for (let y = 0; y === 0 || y + size.height <= bottom; y += GRID) {
+      if (!taken.some((rect) => near(rect, { x, y, ...size }, GAP))) return { x, y };
+    }
+  }
+}
+
+/**
+ * The parts, each with a position: those without one (from an example, or a project saved before the canvas) get a
+ * spot clear of the board and the other parts, in the order they're listed. The same array if every part has one.
+ */
+export function placeParts(parts: readonly PartConfig[], board: Size): PartConfig[] {
+  if (parts.every((part) => part.at)) return parts as PartConfig[];
+  const taken: Rect[] = [{ x: 0, y: 0, ...board }, ...parts.filter((p) => p.at).map((p) => frameAt(p, p.at!))];
+  return parts.map((part) => {
+    if (part.at) return part;
+    const at = freeSpot(frameSize(part.kind), taken, board);
+    taken.push(frameAt(part, at));
+    return { ...part, at };
+  });
+}
+
+/** The parts, without the positions of those that would be on the board, so placeParts finds them room. */
+export function clearOfBoard(parts: readonly PartConfig[], board: Size): PartConfig[] {
+  const onBoard = (part: PartConfig) => part.at && near(frameAt(part, part.at), { x: 0, y: 0, ...board }, 0);
+  if (!parts.some(onBoard)) return parts as PartConfig[];
+  return parts.map((part) => {
+    if (!onBoard(part)) return part;
+    const moved = { ...part };
+    delete moved.at;
+    return moved;
+  });
+}
+
+/** The smallest rectangle around the board and the placed parts. */
+export function contentBounds(parts: readonly PartConfig[], board: Size): Rect {
+  const rects = [{ x: 0, y: 0, ...board }, ...parts.filter((p) => p.at).map((p) => frameAt(p, p.at!))];
+  const left = Math.min(...rects.map((r) => r.x));
+  const top = Math.min(...rects.map((r) => r.y));
+  const right = Math.max(...rects.map((r) => r.x + r.width));
+  const bottom = Math.max(...rects.map((r) => r.y + r.height));
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}

@@ -15,6 +15,14 @@ export interface PartConfig {
   value?: number;
   /** Which version of the part, for parts that come in several (see PartType.variants). */
   variant?: string;
+  /** Where the part's top left corner is on the canvas, with the board's at (0, 0). Left out, it goes where there's room (see placeParts). */
+  at?: Point;
+}
+
+/** A position on the canvas, in CSS pixels at 100% zoom. */
+export interface Point {
+  x: number;
+  y: number;
 }
 
 /** What a running part shows: a number (LED brightness, buzzer Hz, servo angle), segment brightnesses, or an LCD screen. */
