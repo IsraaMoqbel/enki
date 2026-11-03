@@ -1,4 +1,5 @@
 import type { Diagnostic, PicBoardId } from '../../shared/compileApi';
+import { isWired, unwiredPins } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { serialPins, type BoardModel } from '../sim/boards';
 import { REGISTER_NAMES } from '../sim/pic/registers';
@@ -94,7 +95,7 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
         ? `${partName} has no reading called “${reading}”; it has ${readings.join(', ')}`
         : `${partName} has no readings`;
     }
-    return undefined;
+    return notWired(part);
   };
   const readingsOf = (partName: string) => PART_CODE[partsByName.get(partName)!.kind].readings.map((r) => r.id);
 
@@ -122,6 +123,8 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
   const checkPartAction = (block: Extract<Block, { type: 'partAction' }>): string | undefined => {
     const part = parts.find((p) => p.id === block.partId);
     if (!part) return 'This part isn’t in the project any more';
+    const unwired = notWired(part);
+    if (unwired) return unwired;
     const action: PartAction | undefined = PART_CODE[part.kind].actions.find((a) => a.id === block.action);
     if (!action) return `${part.name} can’t do that`;
     const problem = action.problem?.(part, pins);
@@ -173,10 +176,12 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
     const problem = checkBlock(block);
     if (problem) blocks.set(block.id, problem);
   }
+  // What a PIC can't do, and who has the serial port's pins, are about the parts the code has: those wired.
+  const wired = parts.filter(isWired);
   if (pic) {
-    for (const [id, problem] of picProblems(chart, parts, pins, pic)) if (!blocks.has(id)) blocks.set(id, problem);
+    for (const [id, problem] of picProblems(chart, wired, pins, pic)) if (!blocks.has(id)) blocks.set(id, problem);
   }
-  const serialUser = serialPinUser(chart, board, parts);
+  const serialUser = serialPinUser(chart, board, wired);
   for (const { block } of allBlocks(chart)) {
     const serial = block.type === 'print' ? 'Print' : blockReadsTyped(block) ? TYPED : undefined;
     if (serial && serialUser && !blocks.has(block.id)) {
@@ -184,6 +189,18 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
     }
   }
   return { blocks, variables: checkVariables(chart.variables), parts: checkPartNames(parts, variableNames) };
+}
+
+/** What a block that uses `part` says while any of its pins isn't wired. */
+function notWired(part: PartConfig): string | undefined {
+  const pins = unwiredPins(part);
+  if (!pins.length) return undefined;
+  const labels = pins.map((pin) => pin.label);
+  const which =
+    labels.length === 1 && labels[0] === 'Pin'
+      ? 'pin'
+      : `${labels.length > 1 ? `${labels.slice(0, -1).join(', ')} and ${labels.at(-1)}` : labels[0]} pin${labels.length > 1 ? 's' : ''}`;
+  return `${part.name} isn’t wired: drag a wire from its ${which} to the board`;
 }
 
 /**

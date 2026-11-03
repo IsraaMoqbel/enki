@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import type { PartConfig } from '../parts/types';
 import { BOARDS } from '../sim/boards';
 import { generateArduino } from './codegen';
+import { generatePic } from './picCodegen';
 import type { Block, Flowchart } from './model';
 
 const chart = (loop: Block[], extra: Partial<Flowchart> = {}): Flowchart => ({ variables: [], setup: [], loop, ...extra });
@@ -148,6 +149,23 @@ test('part blocks and readings bring in only the parts they use', () => {
     'screen.print("Knob:");',
     'screen.print(analogRead(A0));',
   ]);
+});
+
+test('a part with a pin that isn’t wired gets no code', () => {
+  const parts: PartConfig[] = [
+    { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '9' } },
+    { id: 'sensor', kind: 'ultrasonic', name: 'sensor1', pins: { trig: '12' } },
+  ];
+  const blocks: Block[] = [
+    { id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} },
+    { id: 'show', type: 'print', text: 'sensor1.distance', newLine: true },
+  ];
+  const { code } = generateArduino(chart(blocks), parts);
+  expect(code).toContain('pinMode(9, OUTPUT);');
+  expect(code).not.toContain('pinMode(12');
+  expect(code).not.toContain('readDistanceCm');
+  const pic = generatePic(chart(blocks), parts, { pins: BOARDS.pic16f877a.pins, chip: 'pic16f877a' }).code;
+  expect(pic).not.toContain('read_distance_cm');
 });
 
 test('a reading keeps its meaning inside a bigger expression', () => {

@@ -3,6 +3,8 @@ import { PinMonitor } from '../sim/pinMonitor';
 import type { PartConfig, PartPin, PartType } from './types';
 
 export const digitalPin = (pin: PinInfo) => pin.digital;
+/** Why a part can't use a pin that isn't digital. */
+export const notDigital = (pin: PinInfo) => `Pin ${pin.name} is an analog input only, without HIGH and LOW`;
 
 /** The one pin of a single-pin part. */
 export const SINGLE_PIN: PartPin[] = [{ id: 'pin', label: 'Pin', fits: digitalPin }];
@@ -12,7 +14,12 @@ export const led: PartType = {
   name: 'LED',
   baseName: 'led',
   wiring: 'Pin → LED → resistor → GND. analogWrite dims it on ~ pins.',
-  pins: SINGLE_PIN,
+  pins: [
+    {
+      ...SINGLE_PIN[0],
+      note: (pin) => (pin.pwm ? 'PWM: it can dim' : 'No PWM: it’s on or off'),
+    },
+  ],
   variants: [
     { id: 'red', name: 'Red' },
     { id: 'yellow', name: 'Yellow' },
@@ -45,7 +52,15 @@ export const button: PartType = {
     },
   ],
   // Wired to GND, it needs the pin's pull-up to read HIGH while released; wired to 5 V, its own resistor pulls it down.
-  pins: [{ id: 'pin', label: 'Pin', fits: (pin, variant) => pin.digital && (variant === '5v' || pin.pullUp !== false) }],
+  pins: [
+    {
+      id: 'pin',
+      label: 'Pin',
+      fits: (pin, variant) => pin.digital && (variant === '5v' || pin.pullUp !== false),
+      why: (pin) =>
+        pin.digital ? `Pin ${pin.name} has no pull-up. Wire the button to 5 V, in its settings, to use it` : notDigital(pin),
+    },
+  ],
   connect(board, part) {
     const { pin } = part.pins;
     const fiveVolts = toFiveVolts(part);
@@ -63,7 +78,14 @@ export const potentiometer: PartType = {
   name: 'Potentiometer',
   baseName: 'knob',
   wiring: 'Outer legs to 5 V and GND, middle leg to the pin. analogRead gives 0–1023.',
-  pins: [{ id: 'pin', label: 'Pin', fits: (pin) => pin.analog }],
+  pins: [
+    {
+      id: 'pin',
+      label: 'Pin',
+      fits: (pin) => pin.analog,
+      why: (pin) => `Pin ${pin.name} can’t measure a voltage: a knob needs an analog pin`,
+    },
+  ],
   value: { initial: 512, min: 0, max: 1023 },
   connect(board, part) {
     const { pin } = part.pins;

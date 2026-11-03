@@ -69,9 +69,14 @@ export function PartSettings(props: Props) {
               {partPin.label}{' '}
               <select
                 className={sharedPins.has(part.pins[partPin.id]) ? 'shared' : undefined}
-                value={part.pins[partPin.id]}
-                onChange={(event) => onChange({ ...part, pins: { ...part.pins, [partPin.id]: event.target.value } })}
+                value={part.pins[partPin.id] ?? ''}
+                onChange={(event) => {
+                  const pins = { ...part.pins, [partPin.id]: event.target.value };
+                  if (!event.target.value) delete pins[partPin.id];
+                  onChange({ ...part, pins });
+                }}
               >
+                <option value="">Not wired</option>
                 {board.pins.filter((pin) => partPin.fits(pin, part.variant)).map((pin) => (
                   <option key={pin.name} value={pin.name}>
                     {pin.pwm ? `${pin.name} ~` : pin.name}

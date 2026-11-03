@@ -82,6 +82,28 @@ test('part blocks and readings: correct uses pass', () => {
   ).toEqual([]);
 });
 
+test('a part with a pin that isn’t wired says so where it’s used', () => {
+  const parts: PartConfig[] = [
+    { id: 'l', kind: 'led', name: 'lamp', pins: {} },
+    { id: 's', kind: 'ultrasonic', name: 'sensor1', pins: { trig: '12' } },
+    { id: 'd', kind: 'lcd', name: 'screen', pins: { rs: '7', e: '8', d4: '9' }, variant: 'pins' },
+  ];
+  expect(
+    partProblems(
+      [
+        { id: '1', type: 'partAction', partId: 'l', action: 'on', settings: {} },
+        { id: '2', type: 'if', condition: 'sensor1.distance < 10', then: [], else: [] },
+        { id: '3', type: 'partAction', partId: 'd', action: 'clear', settings: {} },
+      ],
+      parts,
+    ),
+  ).toEqual([
+    'lamp isn’t wired: drag a wire from its pin to the board',
+    'sensor1 isn’t wired: drag a wire from its ECHO pin to the board',
+    'screen isn’t wired: drag a wire from its D5, D6 and D7 pins to the board',
+  ]);
+});
+
 test('part blocks and readings: explains each problem', () => {
   expect(
     partProblems([

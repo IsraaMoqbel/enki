@@ -19,8 +19,8 @@ const GAP = 20;
 /** Parts go in columns right of the board, starting a new one past this height or the board's, whichever is more. */
 const COLUMN_HEIGHT = 480;
 
-/** The frame around a part's picture: padding, the line with its name, and the line with its reading. */
-export const FRAME = { padding: 6, name: 18, reading: 16, minWidth: 100 };
+/** The frame around a part's picture: its border, padding, the line with its name, and the line with its reading. */
+export const FRAME = { border: 1, padding: 6, name: 18, reading: 16, minWidth: 100 };
 
 /** The size of each part's picture, as the Wokwi element draws it. */
 const PICTURES: Record<PartKind, Size> = {
@@ -52,10 +52,14 @@ export function pictureSize(kind: PartKind): Size {
 /** The size of a part's frame on the canvas. */
 export function frameSize(kind: PartKind): Size {
   const picture = PICTURES[kind];
-  return {
-    width: Math.max(FRAME.minWidth, picture.width + 2 * FRAME.padding),
-    height: picture.height + FRAME.name + FRAME.reading + 2 * FRAME.padding,
-  };
+  const edge = 2 * (FRAME.border + FRAME.padding);
+  return { width: Math.max(FRAME.minWidth, picture.width + edge), height: picture.height + FRAME.name + FRAME.reading + edge };
+}
+
+/** Where a part's picture is in its frame: under its name, in the middle. */
+export function pictureOffset(kind: PartKind): Point {
+  const inside = FRAME.border + FRAME.padding;
+  return { x: inside + (frameSize(kind).width - 2 * inside - PICTURES[kind].width) / 2, y: inside + FRAME.name };
 }
 
 export function snap(value: number): number {

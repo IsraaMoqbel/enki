@@ -1,3 +1,4 @@
+import { isWired } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { SKIP_WAIT, type PinInfo, type PinName } from '../sim/board';
 import { namesIn, parseExpression, type BinaryOperator, type Expression } from './expression';
@@ -145,7 +146,8 @@ export function generateArduino(
   parts: readonly PartConfig[],
   { debug = false, pins = [] as readonly PinInfo[] } = {},
 ): GeneratedCode {
-  return generate(chart, parts, arduinoDialect(pins), debug);
+  // A part with a pin that isn't wired gets no code; blocks that use it have a problem (validateChart).
+  return generate(chart, parts.filter(isWired), arduinoDialect(pins), debug);
 }
 
 /** Turns a flowchart into code in `dialect`; see generateArduino. */
@@ -265,7 +267,7 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
       case 'partAction': {
         const part = partsById.get(block.partId);
         const action = part && PART_CODE[part.kind].actions.find((a) => a.id === block.action);
-        if (!part || !action) return write(depth, '// (a block for a part that is no longer in the project)');
+        if (!part || !action) return write(depth, '// (a block for a part that isn’t in the project, or isn’t wired)');
         const values = Object.fromEntries(
           action.settings.map((setting) => {
             const text = block.settings[setting.id] ?? '';

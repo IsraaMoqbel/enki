@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { BOARDS } from '../sim/boards';
-import { fitPartToBoard, fitsOnBoard, newPart } from './partTypes';
+import { PART_TYPES, fitPartToBoard, fitsOnBoard, isWired, newPart, pinMisfit, unwiredPins } from './partTypes';
 
 describe('newPart', () => {
   test('puts each of a part’s pins on a different free pin that fits', () => {
@@ -60,9 +60,8 @@ test('an LCD on I2C has no pins of its own; wired to pins, it has six, which go 
   expect(onI2c).toMatchObject({ pins: {}, variant: '0x27' });
   const wired = newPart('lcd', uno, new Set(['0', '1']), new Set(), 'pins');
   expect(wired.pins).toEqual({ rs: '2', e: '3', d4: '4', d5: '5', d6: '6', d7: '7' });
-  expect(fitPartToBoard({ ...onI2c, variant: 'pins' }, uno, [], new Set(['0', '1', '2'])).pins).toEqual({
-    rs: '3', e: '4', d4: '5', d5: '6', d6: '7', d7: '8',
-  });
+  // Changed to be wired to pins, its six pins aren't wired yet.
+  expect(fitPartToBoard({ ...onI2c, variant: 'pins' }, uno, [], new Set(['0', '1', '2'])).pins).toEqual({});
   expect(fitPartToBoard({ ...wired, variant: '0x3F' }, uno).pins).toEqual({});
 });
 
@@ -73,4 +72,36 @@ test('fitsOnBoard needs a different pin for each of the part’s pins', () => {
   expect(fitsOnBoard('sevenSegment', tiny)).toBe(false);
   expect(fitsOnBoard('ultrasonic', tiny)).toBe(true);
   expect(fitsOnBoard('lcd', BOARDS.pic16f84a.pins, 'pins')).toBe(true);
+});
+
+describe('unwired pins', () => {
+  const sensor = { id: 's', kind: 'ultrasonic', name: 'sensor1', pins: { trig: '12' } } as const;
+
+  test('a part works only once every one of its pins is wired', () => {
+    expect(unwiredPins(sensor).map((pin) => pin.label)).toEqual(['ECHO']);
+    expect(isWired(sensor)).toBe(false);
+    expect(isWired({ ...sensor, pins: { trig: '12', echo: '11' } })).toBe(true);
+    // An LCD on I2C has no pins of its own to wire.
+    expect(isWired({ id: 'l', kind: 'lcd', name: 'lcd1', pins: {} })).toBe(true);
+  });
+
+  test('stay unwired on another board', () => {
+    expect(fitPartToBoard(sensor, BOARDS.pic16f877a.pins, BOARDS.uno.pins).pins).toEqual({ trig: 'RD0' });
+  });
+});
+
+test('a pin that doesn’t fit says why', () => {
+  const pin = (board: keyof typeof BOARDS, name: string) => BOARDS[board].pins.find((p) => p.name === name)!;
+  const misfit = (kind: 'led' | 'button' | 'potentiometer', board: keyof typeof BOARDS, name: string, variant?: string) =>
+    pinMisfit(PART_TYPES[kind].pins[0], pin(board, name), variant);
+  expect(misfit('potentiometer', 'uno', '7')).toBe('Pin 7 can’t measure a voltage: a knob needs an analog pin');
+  expect(misfit('potentiometer', 'uno', 'A0')).toBeNull();
+  expect(misfit('led', 'nano', 'A6')).toBe('Pin A6 is an analog input only, without HIGH and LOW');
+  expect(misfit('button', 'pic16f877a', 'RD0')).toBe(
+    'Pin RD0 has no pull-up. Wire the button to 5 V, in its settings, to use it',
+  );
+  expect(misfit('button', 'pic16f877a', 'RD0', '5v')).toBeNull();
+  // An LED fits any digital pin, and says whether it can dim there.
+  expect(PART_TYPES.led.pins[0].note!(pin('uno', '9'))).toBe('PWM: it can dim');
+  expect(PART_TYPES.led.pins[0].note!(pin('uno', '13'))).toBe('No PWM: it’s on or off');
 });

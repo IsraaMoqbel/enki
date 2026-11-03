@@ -1,5 +1,6 @@
 import type { PicBoardId } from '../../shared/compileApi';
 import { usesI2c, wiredToPins } from '../parts/lcd';
+import { isWired } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { SKIP_WAIT, type PinInfo, type PinName } from '../sim/board';
 import { TYPED, expressionsOf, generate, mapValues, usedParts, usesSerial, type Dialect, type GeneratedCode } from './codegen';
@@ -131,7 +132,8 @@ export function generatePic(
   parts: readonly PartConfig[],
   { pins, chip, debug = false }: { pins: readonly PinInfo[]; chip: PicBoardId; debug?: boolean },
 ): GeneratedCode {
-  return generate(chart, parts, picDialect(chart, parts, pins, chip), debug);
+  const wired = parts.filter(isWired);
+  return generate(chart, wired, picDialect(chart, wired, pins, chip), debug);
 }
 
 function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[], chip: PicBoardId): Dialect {

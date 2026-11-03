@@ -18,8 +18,11 @@ export interface Project {
   code: Record<string, string>;
 }
 
-/** The project format's version, saved in the "enki" field. A change that older Enki can't read increases it. */
-const VERSION = 1;
+/**
+ * The project format's version, saved in the "enki" field. A change that older Enki can't read increases it: in 2, a
+ * part's pins can be unwired.
+ */
+const VERSION = 2;
 export const PROJECT_EXTENSION = '.enki';
 /** Files and links bigger than this aren't read: a project is a few kilobytes. */
 export const MAX_PROJECT_BYTES = 2_000_000;
@@ -205,9 +208,8 @@ function readPart(value: unknown): PartConfig {
     id: string(part.id, 'a part’s id'),
     kind,
     name: string(part.name, 'a part’s name'),
-    pins: Object.fromEntries(
-      partPins({ kind, variant }).map((pin) => [pin.id, pins[pin.id] ?? damaged(`a part has no ${pin.label} pin`)]),
-    ),
+    // A pin left out isn't wired.
+    pins: Object.fromEntries(partPins({ kind, variant }).filter((pin) => pin.id in pins).map((pin) => [pin.id, pins[pin.id]])),
   };
   if (type.value && typeof part.value === 'number' && Number.isFinite(part.value)) {
     read.value = Math.min(Math.max(part.value, type.value.min), type.value.max);

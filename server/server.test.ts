@@ -31,7 +31,7 @@ import { changePins, type Block, type Flowchart } from '../src/flowchart/model.t
 import { placeCompileErrors, validateChart } from '../src/flowchart/validate.ts';
 import { readingsNow } from '../src/flowchart/watch.ts';
 import type { LcdScreen } from '../src/parts/hd44780.ts';
-import { fitPartToBoard } from '../src/parts/partTypes.ts';
+import { fitPartToBoard, newPart } from '../src/parts/partTypes.ts';
 import type { PartConfig } from '../src/parts/types.ts';
 import type { Board } from '../src/sim/board.ts';
 import { BOARDS, samePin, serialPins } from '../src/sim/boards.ts';
@@ -119,10 +119,11 @@ function onBoardOf(boardId: BoardId) {
       return parts.map((part) => fitPartToBoard(part, pins, uno, taken));
     },
     chartOnBoard: (chart: Flowchart) => changePins(chart, (name) => samePin(name, uno, pins) ?? name),
-    /** `parts` with the LCD `id` wired to free pins, as the app wires it when it's switched to pins. */
+    /** `parts` with the LCD `id` wired to pins: the first free ones that fit, as newPart picks them. */
     wiredToPins: (parts: PartConfig[], id: string) => {
       const taken = new Set([...serialPins(BOARDS[boardId]), ...parts.flatMap((part) => Object.values(part.pins))]);
-      return parts.map((part) => (part.id === id ? fitPartToBoard({ ...part, variant: 'pins' }, pins, [], taken) : part));
+      const lcdPins = newPart('lcd', pins, taken, new Set(), 'pins').pins;
+      return parts.map((part) => (part.id === id ? { ...part, variant: 'pins', pins: lcdPins } : part));
     },
     tiny: boardId === 'attiny85',
     bare: boardId === 'pic16f84a',
@@ -879,7 +880,7 @@ void main(void) {
       }
     });
 
-    // Roadmap week 25. The LCD's pins go where the app puts them when it's switched to pins: the first free ones.
+    // Roadmap week 25. The LCD wired to the first free pins.
     test.runIf(DISTANCE_FLOWCHART.boards.includes(boardId))('the distance meter flowchart shows on an LCD wired to pins', async () => {
       const { flowchart, parts: onI2c } = exampleOn(DISTANCE_FLOWCHART, BOARDS[boardId]);
       const parts = wiredToPins(onI2c, 'lcd');

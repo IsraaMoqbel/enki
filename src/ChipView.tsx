@@ -24,6 +24,20 @@ export function chipSize(pins: number): { width: number; height: number } {
   return { width: 2 * (LABEL_WIDTH + LEG) + BODY_WIDTH, height: (pins / 2) * PITCH + 3 * MARGIN + CAPTION };
 }
 
+/** The middle of pin `index`'s leg (from 0, for pin 1), of `pins`, and the line its leg is on. */
+function pinRow(index: number, pins: number): { left: boolean; y: number } {
+  const perSide = pins / 2;
+  const left = index < perSide;
+  const row = left ? index : pins - 1 - index;
+  return { left, y: MARGIN + MARGIN / 2 + row * PITCH + PITCH / 2 };
+}
+
+/** Where a wire meets pin `index` (from 0) of a chip with `pins` pins: the outer end of its leg, and which side it's on. */
+export function chipPinEnd(index: number, pins: number): { x: number; y: number; left: boolean } {
+  const { left, y } = pinRow(index, pins);
+  return { x: left ? LABEL_WIDTH : LABEL_WIDTH + 2 * LEG + BODY_WIDTH, y, left };
+}
+
 /**
  * A chip in a dual in-line package seen from above: pin 1 at the top left, numbering down the left side and back up
  * the right. Each pin's leg is coloured by its level while a program runs.
@@ -45,9 +59,7 @@ export function ChipView({ name, chip, levels }: Props) {
           {name.split(' ')[0]}
         </text>
         {chip.pins.map((label, index) => {
-          const left = index < perSide;
-          const row = left ? index : chip.pins.length - 1 - index;
-          const y = MARGIN + MARGIN / 2 + row * PITCH + PITCH / 2;
+          const { left, y } = pinRow(index, chip.pins.length);
           const pinName = label.split(' ')[0];
           const level = levels[pinName];
           const legX = left ? bodyLeft - LEG : bodyLeft + BODY_WIDTH;

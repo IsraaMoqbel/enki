@@ -9,13 +9,18 @@ import {
 } from 'react';
 import { PART_TYPES } from '../parts/partTypes';
 import type { PartConfig, PartKind, Point } from '../parts/types';
+import type { PinName } from '../sim/board';
 import { FRAME, GRID, contentBounds, frameSize, pictureSize, snap, type Size } from './layout';
+import type { PinSpot } from './pins';
+import { Wires, type PinCheck } from './Wires';
 import './canvas.css';
 
 interface Props {
   /** What the board looks like, drawn with its top left corner at (0, 0), and its size there. */
   board: ReactNode;
   boardSize: Size;
+  /** The board's pins that parts can be wired to, by name, and where they are. */
+  boardSpots: ReadonlyMap<PinName, PinSpot>;
   /** Every part, each with its position (see placeParts). */
   parts: readonly PartConfig[];
   /** The part whose settings show, by id. */
@@ -28,6 +33,10 @@ interface Props {
   onAdd: (kind: PartKind, at?: Point) => void;
   /** Why a part of `kind` can't go on the board, or null if it can. */
   cantAdd: (kind: PartKind) => string | null;
+  /** What wiring a part's pin to a board pin would mean (see Wires). */
+  checkPin: (part: PartConfig, pinId: string, to: PinName) => PinCheck;
+  /** A part's pin was wired to a board pin, or unplugged (null). */
+  onWire: (partId: string, pinId: string, to: PinName | null) => void;
   /** The part's picture (see PartVisual), its reading under it, and the board pins it uses, after its name. */
   picture: (part: PartConfig) => ReactNode;
   reading: (part: PartConfig) => string;
@@ -63,10 +72,10 @@ const ARROWS: Record<string, Point> = {
 /**
  * The board and parts on a canvas that pans (drag the background or the board) and zooms (the buttons, or pinch or
  * Ctrl and the scroll wheel). Parts drag around it, and come from the palette above it, dragged or clicked. A part
- * with focus moves with the arrow keys and goes with Delete.
+ * with focus moves with the arrow keys and goes with Delete. Wires run from parts' pins to the board's (see Wires).
  */
 export function Canvas(props: Props) {
-  const { board, boardSize, parts, selected, onSelect, onMove, onRemove, onAdd, cantAdd, warnings, fitKey } = props;
+  const { board, boardSize, boardSpots, parts, selected, onSelect, onMove, onRemove, onAdd, cantAdd, warnings } = props;
   const viewport = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: MARGIN, y: MARGIN, zoom: 1 });
   const [panning, setPanning] = useState(false);
@@ -74,6 +83,8 @@ export function Canvas(props: Props) {
   const [moving, setMoving] = useState<{ id: string; at: Point } | null>(null);
   // A part being dragged from the palette, where the pointer is, and whether it's over the canvas.
   const [adding, setAdding] = useState<{ kind: PartKind; x: number; y: number; over: boolean } | null>(null);
+  // The selected wire (see Wires).
+  const [selectedWire, setSelectedWire] = useState<string | null>(null);
   // Moves with the arrow keys while a part keeps focus, so Undo takes them back at once.
   const keyGroup = useRef({});
   // Whether the part just selected was pressed, so it's in view already.
@@ -102,7 +113,7 @@ export function Canvas(props: Props) {
       zoom,
     });
   }
-  useLayoutEffect(fit, [fitKey, boardSize]);
+  useLayoutEffect(fit, [props.fitKey, boardSize]);
 
   /** Zooms by `factor` keeping the canvas position at (x, y) in the viewport where it is. */
   function zoomBy(factor: number, x?: number, y?: number) {
@@ -165,7 +176,10 @@ export function Canvas(props: Props) {
       element.removeEventListener('pointerup', onEnd);
       element.removeEventListener('pointercancel', onEnd);
       setPanning(false);
-      if (!dragged) onSelect(null);
+      if (!dragged) {
+        onSelect(null);
+        setSelectedWire(null);
+      }
     };
     element.addEventListener('pointermove', onMovePointer);
     element.addEventListener('pointerup', onEnd);
@@ -176,6 +190,7 @@ export function Canvas(props: Props) {
   function startMove(event: ReactPointerEvent<HTMLDivElement>, part: PartConfig) {
     event.stopPropagation();
     if (event.button !== 0) return;
+    setSelectedWire(null);
     pressed.current = selected !== part.id;
     // A control takes focus as it's pressed, which selects the part (see onFocus).
     if ((event.target as Element).closest(CONTROLS)) return;
@@ -262,6 +277,8 @@ export function Canvas(props: Props) {
   }
 
   const grid = GRID * 2 * view.zoom;
+  // The parts as they're drawn: one being dragged where it is now.
+  const drawn = moving ? parts.map((part) => (part.id === moving.id ? { ...part, at: moving.at } : part)) : parts;
   const ghost = adding && frameSize(adding.kind);
 
   return (
@@ -289,13 +306,18 @@ export function Canvas(props: Props) {
         className={panning ? 'canvas panning' : 'canvas'}
         style={{ backgroundSize: `${grid}px ${grid}px`, backgroundPosition: `${view.x}px ${view.y}px` }}
         onPointerDown={startPan}
+        onPointerDownCapture={() => {
+          // Typing in the settings ends before the canvas changes what they show (a rename reaches the flowchart).
+          const active = document.activeElement;
+          if (active instanceof HTMLElement && !viewport.current!.contains(active)) active.blur();
+        }}
       >
         <div className="canvas-world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}>
           <div className="canvas-board" style={{ width: boardSize.width, height: boardSize.height }}>
             {board}
           </div>
-          {parts.map((part) => {
-            const at = moving?.id === part.id ? moving.at : part.at!;
+          {drawn.map((part) => {
+            const at = part.at!;
             const size = frameSize(part.kind);
             const type = PART_TYPES[part.kind];
             const pins = props.pins(part);
@@ -310,8 +332,8 @@ export function Canvas(props: Props) {
                 style={{ left: at.x, top: at.y, width: size.width, height: size.height, padding: FRAME.padding }}
                 tabIndex={0}
                 role="group"
-                aria-label={`${part.name}, ${type.name}${pins ? ` on ${pins}` : ''}. Arrow keys move it.`}
-                title={`${part.name}: ${type.name}${pins ? ` on ${pins}` : ''}`}
+                aria-label={`${part.name}, ${type.name}${pins ? `, ${pins}` : ''}. Arrow keys move it.`}
+                title={`${part.name}: ${type.name}${pins ? `, ${pins}` : ''}`}
                 onPointerDown={(event) => startMove(event, part)}
                 onFocus={(event) => {
                   if (event.target === event.currentTarget) keyGroup.current = {};
@@ -331,6 +353,17 @@ export function Canvas(props: Props) {
               </div>
             );
           })}
+          <Wires
+            parts={drawn}
+            boardSpots={boardSpots}
+            zoom={view.zoom}
+            toCanvas={(x, y) => toCanvas(x, y, latest.current)}
+            check={props.checkPin}
+            onWire={props.onWire}
+            onSelectPart={onSelect}
+            selected={selectedWire}
+            onSelectWire={setSelectedWire}
+          />
         </div>
 
         <div className="canvas-zoom" onPointerDown={(event) => event.stopPropagation()}>

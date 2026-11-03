@@ -9,7 +9,7 @@ export interface PartConfig {
   kind: PartKind;
   /** What flowcharts and generated code call the part, such as "led1". */
   name: string;
-  /** The board pin each of the part's pins connects to, by part pin id (see PartType.pins). */
+  /** The board pin each of the part's pins is wired to, by part pin id (see PartType.pins). A pin left out isn't wired. */
   pins: Record<string, PinName>;
   /** The user's setting, for parts with one (see PartType.value). */
   value?: number;
@@ -43,6 +43,10 @@ export interface PartPin {
   label: string;
   /** Whether the part's pin can connect to `pin`, for the part's `variant` (left out: the first). */
   fits(pin: PinInfo, variant?: string): boolean;
+  /** Why it can't, said as a wire is dragged to `pin` (see pinMisfit). */
+  why?(pin: PinInfo, variant?: string): string;
+  /** Worth knowing about connecting it to `pin`, if anything, such as whether an LED can dim there. */
+  note?(pin: PinInfo): string | undefined;
   /** The variants that have this pin, such as an LCD wired to pins rather than I2C; left out, every variant has it. */
   variants?: string[];
 }

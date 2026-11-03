@@ -78,6 +78,10 @@ test('fields Enki doesn’t know are left out, and settings out of range are bro
   expect(opened.parts[0]).toEqual(project.parts[0]);
 });
 
+test('a project from before pins could be unwired opens', () => {
+  expect(projectFromJson(changed((json) => (json.enki = 1)))).toEqual(project);
+});
+
 test('a part’s position on the canvas is kept in whole pixels, and left out if it isn’t one', () => {
   const opened = projectFromJson(
     changed((json) => {
@@ -91,24 +95,25 @@ test('a part’s position on the canvas is kept in whole pixels, and left out if
   expect(opened.parts[2]).not.toHaveProperty('at');
 });
 
-test('an LCD keeps the pins of its wiring: none on I2C, and all six wired to pins', () => {
+test('an LCD keeps the pins of its wiring: none on I2C, and six wired to pins', () => {
   const onI2c = projectFromJson(changed((json) => (json.parts[4].variant = '0x3F')));
   expect(onI2c.parts[4]).toEqual({ id: 'l', kind: 'lcd', name: 'screen', pins: {}, variant: '0x3F' });
-  expect(() => projectFromJson(changed((json) => delete json.parts[4].pins.d7))).toThrow('a part has no D7 pin');
+  // Pins left out aren't wired.
+  expect(projectFromJson(changed((json) => delete json.parts[4].pins.d7)).parts[4].pins).not.toHaveProperty('d7');
 });
 
 test('what isn’t a project, or is damaged, says what’s wrong', () => {
   expect(() => projectFromJson('<html>')).toThrow('This isn’t an Enki project.');
   expect(() => projectFromJson('{"board": "uno"}')).toThrow('This isn’t an Enki project.');
   const problems: [(json: Record<string, any>) => void, string][] = [
-    [(json) => (json.enki = 2), 'saved by a newer version of Enki'],
+    [(json) => (json.enki = 3), 'saved by a newer version of Enki'],
     [(json) => (json.board = 'esp32'), 'Enki doesn’t know the board “esp32”'],
     [(json) => (json.flowchart.loop[0].type = 'goto'), 'Enki doesn’t know the block “goto”'],
     [(json) => (json.flowchart.loop[1].id = 'w'), 'two blocks have the same id'],
     [(json) => (json.flowchart.loop[0].body[1].then = null), 'blocks are missing'],
     [(json) => (json.flowchart.variables[0].type = 'text'), 'Enki doesn’t know the variable type “text”'],
     [(json) => (json.parts[1].kind = 'laser'), 'Enki doesn’t know the part “laser”'],
-    [(json) => (json.parts[1].pins = {}), 'a part has no'],
+    [(json) => (json.parts[1].pins = { pin: 2 }), 'a part’s pins isn’t text'],
     [(json) => (json.parts[1].id = 'led'), 'two parts have the same id'],
     [(json) => (json.code.arduino = 42), 'a program isn’t text'],
   ];

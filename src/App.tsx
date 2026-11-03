@@ -4,6 +4,7 @@ import { unlockSound } from './audio/sound';
 import { BoardView } from './BoardView';
 import { Canvas } from './canvas/Canvas';
 import { boardSize, clearOfBoard, placeParts } from './canvas/layout';
+import { boardPinSpots } from './canvas/pins';
 import { ProjectMenu } from './ProjectMenu';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
@@ -16,7 +17,7 @@ import { mergeProblems, placeCompileErrors, problemCount, validateChart, type Ch
 import { PartSettings } from './parts/PartSettings';
 import { PartVisual, partReading } from './parts/PartVisual';
 import { PIN_WIRING, usesI2c } from './parts/lcd';
-import { PART_TYPES, boardPinsUsed, fitPartToBoard, fitsOnBoard, newPart, partPins } from './parts/partTypes';
+import { PART_TYPES, boardPinsUsed, fitPartToBoard, fitsOnBoard, newPart, partPins, pinMisfit } from './parts/partTypes';
 import type { PartConfig, PartKind, Point } from './parts/types';
 import type { PinName } from './sim/board';
 import { SerialMonitor } from './SerialMonitor';
@@ -117,6 +118,7 @@ export function App() {
     [flowchart, board, parts],
   );
   const size = useMemo(() => boardSize(board), [board]);
+  const boardSpots = useMemo(() => boardPinSpots(board), [board]);
   // Every part with its place on the canvas. Parts from an example or an older project get theirs here, and keep them
   // once any part changes, as changes start from these.
   const placed = useMemo(() => placeParts(parts, size), [parts, size]);
@@ -333,13 +335,31 @@ export function App() {
     return `${board.name} doesn’t have the pins a ${PART_TYPES[kind].name.toLowerCase()} needs`;
   }
 
-  /** Adds a part of `kind` on free pins, at `at` on the canvas or else where there's room, and selects it. */
+  /** Adds a part of `kind`, not wired yet, at `at` on the canvas or else where there's room, and selects it. */
   function addPart(kind: PartKind, at?: Point) {
     const names = new Set(parts.map((part) => part.name));
-    const used = new Set([...serialPins(board), ...pinUsers.keys()]);
-    const part = newPart(kind, board.pins, used, names, newVariant(kind));
-    setParts(placeParts([...placed, at ? { ...part, at } : part], size));
+    const part = { ...newPart(kind, board.pins, new Set(), names, newVariant(kind)), pins: {}, ...(at && { at }) };
+    setParts(placeParts([...placed, part], size));
     setSelectedId(part.id);
+  }
+
+  /** What wiring `part`'s pin `pinId` to the board's pin `to` would mean: why it can't, or what's worth knowing. */
+  function checkPin(part: PartConfig, pinId: string, to: PinName) {
+    const partPin = partPins(part).find((pin) => pin.id === pinId)!;
+    const pin = board.pins.find((p) => p.name === to)!;
+    const problem = pinMisfit(partPin, pin, part.variant);
+    const others = placed.filter((other) => other.id !== part.id && boardPinsUsed(other, board).includes(to));
+    const notes = [partPin.note?.(pin), others.length ? `also used by ${others.map((other) => other.name).join(', ')}` : undefined];
+    return { problem, note: notes.filter(Boolean).join(' · ') || null };
+  }
+
+  /** Wires a part's pin to the board's pin `to`, or unplugs it (null). */
+  function wirePart(id: string, pinId: string, to: PinName | null) {
+    const part = placed.find((p) => p.id === id)!;
+    const pins = { ...part.pins };
+    if (to) pins[pinId] = to;
+    else delete pins[pinId];
+    changePart({ ...part, pins });
   }
 
   /** Saves a part's changed settings. A pin that doesn't fit its new variant (a button wired differently) moves to a free one. */
@@ -504,6 +524,7 @@ export function App() {
           <Canvas
             board={<BoardView board={boardId} led13={circuit.led13} powered={program !== null} levels={circuit.levels} />}
             boardSize={size}
+            boardSpots={boardSpots}
             parts={placed}
             selected={selectedPart?.id ?? null}
             onSelect={setSelectedId}
@@ -511,6 +532,8 @@ export function App() {
             onRemove={removePart}
             onAdd={addPart}
             cantAdd={cantAdd}
+            checkPin={checkPin}
+            onWire={wirePart}
             picture={(part) => (
               <PartVisual
                 part={part}
@@ -546,8 +569,9 @@ export function App() {
           ) : (
             <p className="bench-hint">
               {placed.length
-                ? 'Click a part to change its name, pins and settings. Drag parts to move them, and the background to look around.'
-                : 'Drag a part from Add onto the canvas, or click it.'}
+                ? 'Drag from a part’s pin (its dot) to a board pin to wire it, and click a wire to unplug it. Click a part ' +
+                  'to change its name, pins and settings; drag the background to look around.'
+                : 'Drag a part from Add onto the canvas, or click it. Then drag from its pin to the board to wire it.'}
             </p>
           )}
 
@@ -582,10 +606,14 @@ function countPinUsers(parts: readonly PartConfig[], board: BoardModel): Map<Pin
   return users;
 }
 
-/** The board pins a part uses, after its name on the canvas: "pin 13", "TRIG 12 · ECHO 11", "I2C"; none past 2. */
+/**
+ * The board pins a part uses, after its name on the canvas: "pin 13", "TRIG 12 · ECHO 11", "I2C", or "not wired" if
+ * any of its pins isn't; none for more than 2 pins.
+ */
 function pinText(part: PartConfig, board: BoardModel): string {
   if (usesI2c(part)) return board.i2c ? 'I2C' : '';
   const pins = partPins(part);
+  if (pins.some((pin) => part.pins[pin.id] === undefined)) return 'not wired';
   if (pins.length === 1) return `pin ${part.pins[pins[0].id]}`;
   return pins.length === 2 ? pins.map((pin) => `${pin.label} ${part.pins[pin.id]}`).join(' · ') : '';
 }

@@ -1,6 +1,6 @@
 import type { PinInfo, PinName } from '../sim/board';
 import { samePin, type BoardModel } from '../sim/boards';
-import { button, buzzer, led, potentiometer } from './basic';
+import { button, buzzer, led, notDigital, potentiometer } from './basic';
 import { lcd, usesI2c } from './lcd';
 import { servo } from './servo';
 import { sevenSegment } from './sevenSegment';
@@ -23,6 +23,20 @@ export function partPins(part: Pick<PartConfig, 'kind' | 'variant'>): PartPin[] 
   const type = PART_TYPES[part.kind];
   const variant = part.variant ?? type.variants?.[0].id ?? '';
   return type.pins.filter((pin) => !pin.variants || pin.variants.includes(variant));
+}
+
+/** The part's pins that aren't wired to the board. */
+export function unwiredPins(part: PartConfig): PartPin[] {
+  return partPins(part).filter((pin) => part.pins[pin.id] === undefined);
+}
+
+/** Whether every one of the part's pins is wired; only then does it work, and get code. */
+export const isWired = (part: PartConfig) => unwiredPins(part).length === 0;
+
+/** Why `partPin` of a part with `variant` can't connect to the board's `pin`, or null if it can. */
+export function pinMisfit(partPin: PartPin, pin: PinInfo, variant?: string): string | null {
+  if (partPin.fits(pin, variant)) return null;
+  return partPin.why?.(pin, variant) ?? (pin.digital ? `Pin ${pin.name} doesn’t fit ${partPin.label}` : notDigital(pin));
 }
 
 /** The board pins a part uses: its own, or the board's SDA and SCL for a part on I2C. */
@@ -95,7 +109,7 @@ export function fitsOnBoard(kind: PartKind, boardPins: readonly PinInfo[], varia
  * Keeps each of the part's pins if the board has it and it fits. Otherwise moves it to the pin with the same Arduino
  * number on the board it came from (`from`), so PD2 on a bare ATmega328P becomes 2 on an Uno, or else to the first
  * pin that fits and isn't in `taken`. Adds the pins the part ends up on to `taken`. A pin with nothing to fit on the
- * board stays as it is. Pins its variant doesn't have are dropped.
+ * board stays as it is, and one that isn't wired stays unwired. Pins its variant doesn't have are dropped.
  */
 export function fitPartToBoard(
   part: PartConfig,
@@ -108,6 +122,7 @@ export function fitPartToBoard(
     const fits = (name: PinName | undefined) =>
       boardPins.some((pin) => pin.name === name && partPin.fits(pin, part.variant));
     const now = part.pins[partPin.id];
+    if (now === undefined) continue;
     if (fits(now)) {
       pins[partPin.id] = now;
     } else {
@@ -115,10 +130,9 @@ export function fitPartToBoard(
       const choices = choicesFor(partPin, boardPins, part.variant);
       // With no pin that fits (a knob on a chip with no A/D), the part keeps its pin and isn't connected.
       const free = choices.find((pin) => !taken.has(pin.name)) ?? choices[0];
-      if (fits(same) || free) pins[partPin.id] = fits(same) ? same! : free.name;
-      else if (now !== undefined) pins[partPin.id] = now;
+      pins[partPin.id] = fits(same) ? same! : (free?.name ?? now);
     }
-    if (pins[partPin.id] !== undefined) taken.add(pins[partPin.id]);
+    taken.add(pins[partPin.id]);
   }
   return { ...part, pins };
 }

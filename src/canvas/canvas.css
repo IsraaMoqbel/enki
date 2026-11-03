@@ -191,3 +191,134 @@
     height: 360px;
   }
 }
+
+/* Wires (Wires.tsx), over the parts. */
+
+.canvas-area {
+  --wire: #2da44e;
+  --wire-misfit: #cf222e;
+}
+
+@media (prefers-color-scheme: dark) {
+  .canvas-area {
+    --wire: #3fb950;
+    --wire-misfit: #ff7b72;
+  }
+}
+
+.canvas-wires {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.wire-line {
+  fill: none;
+  stroke: var(--wire);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.wire.selected .wire-line {
+  stroke: var(--accent);
+}
+
+.wire-line.dragging {
+  stroke: var(--accent);
+  stroke-dasharray: 6 4;
+}
+
+.wire-line.dragging.misfit {
+  stroke: var(--wire-misfit);
+}
+
+.wire-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.wire-hit:focus {
+  outline: none;
+}
+
+.wire:has(.wire-hit:focus-visible) .wire-line {
+  stroke: var(--accent);
+  stroke-width: 4;
+}
+
+.pin-dot {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.pin-handle.wired .pin-dot {
+  fill: var(--wire);
+  stroke: none;
+}
+
+.pin-grab {
+  fill: transparent;
+  pointer-events: all;
+  cursor: crosshair;
+}
+
+.pin-handle:hover .pin-dot {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+
+.pin-target {
+  fill: color-mix(in srgb, var(--wire) 25%, transparent);
+  stroke: var(--wire);
+  stroke-width: 1.5;
+}
+
+.pin-target.misfit {
+  fill: color-mix(in srgb, var(--muted) 40%, transparent);
+  stroke: none;
+}
+
+.wire-unplug {
+  pointer-events: all;
+  cursor: pointer;
+}
+
+.wire-unplug circle {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.wire-unplug path {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.wire-tip {
+  position: absolute;
+  z-index: 2;
+  max-width: 280px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+
+.wire-tip.misfit {
+  background: var(--wire-misfit);
+  color: #fff;
+  white-space: normal;
+  width: max-content;
+}
