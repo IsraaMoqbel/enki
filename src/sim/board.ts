@@ -46,6 +46,13 @@ export interface I2cDevice {
  */
 export const SKIP_WAIT = 2;
 
+/** A table with 1 at each of `addresses`, to tell quickly whether the program counter is at one (see onAddress). */
+export function addressMarks(addresses: readonly number[]): Uint8Array {
+  const marks = new Uint8Array(addresses.reduce((last, address) => Math.max(last, address), -1) + 1);
+  for (const address of addresses) marks[address] = 1;
+  return marks;
+}
+
 /** A simulated board as parts see it, whatever chip it has. */
 export interface Board {
   /** Pins in the board's own numbering order. */
@@ -64,6 +71,12 @@ export interface Board {
    * waiting it out, as when the debugger steps over a Wait. It stops when the program reports its next block.
    */
   skipWait(): void;
+  /**
+   * Calls `listener` each time the program is about to run the instruction at one of `addresses` in program memory,
+   * in the units of the chip's program counter (words on an AVR), as the debugger does at the lines of typed code. If
+   * the listener returns true, run() stops right there, before that instruction. Null removes the listener.
+   */
+  onAddress(listener: ((address: number) => boolean) | null, addresses?: readonly number[]): void;
   /** Bytes of the chip's data memory, for reading variables. */
   readMemory(address: number, length: number): Uint8Array;
   level(pin: PinName): PinLevel;

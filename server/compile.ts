@@ -7,8 +7,10 @@ import {
   BOARD_IDS,
   PIC_CLOCK_HZ,
   type BoardId,
+  type CompileOptions,
   type CompileResponse,
   type Diagnostic,
+  type LineAddress,
   type PicBoardId,
   type VariableLocation,
 } from '../shared/compileApi.ts';
@@ -39,6 +41,7 @@ const PIC_MEMORY: Record<PicBoardId, { ram: number; program: number }> = {
 
 const ARDUINO_CLI = process.env.ARDUINO_CLI ?? 'arduino-cli';
 const AVR_NM = process.env.AVR_NM ?? 'avr-nm';
+const AVR_OBJDUMP = process.env.AVR_OBJDUMP ?? 'avr-objdump';
 const SDCC = process.env.SDCC ?? 'sdcc';
 const GPASM = process.env.GPASM ?? 'gpasm';
 const GPLINK = process.env.GPLINK ?? 'gplink';
@@ -54,6 +57,14 @@ const PIC_DIR = fileURLToPath(new URL('pic/', import.meta.url));
 const TIMEOUT_MS = 60_000;
 // AVR programs put data memory at this address in the compiled file, to tell it apart from program memory.
 const AVR_DATA_OFFSET = 0x800000;
+/**
+ * Compiles a sketch for the debugger: with -Og, which keeps a line for each statement where -Os merges and drops them
+ * (setup() has none left). These flags come after the platform's -Os, so they win. The core cached from -Os builds is
+ * used as it is: it holds code for link-time optimization, which the link, with -Og, compiles.
+ */
+const DEBUG_BUILD = ['compiler.c.extra_flags', 'compiler.cpp.extra_flags', 'compiler.c.elf.extra_flags'].flatMap(
+  (property) => ['--build-property', `${property}=-Og`],
+);
 
 export function isBoardId(value: unknown): value is BoardId {
   return (BOARD_IDS as readonly unknown[]).includes(value);
@@ -61,11 +72,13 @@ export function isBoardId(value: unknown): value is BoardId {
 
 /**
  * Compiles a program for `board`: an Arduino sketch with arduino-cli, or a C program for a PIC with SDCC. Compile
- * errors are a normal result; it throws only if the compiler can't run. With `symbols`, also returns where an
- * Arduino sketch's global variables are in memory.
+ * errors are a normal result; it throws only if the compiler can't run. With `symbols`, also returns where the
+ * program's global variables are in memory; with `lines`, compiles an Arduino sketch for the debugger and returns
+ * where its lines are.
  */
-export async function compileSketch(source: string, board: BoardId, symbols = false): Promise<CompileResponse> {
-  return isPic(board) ? compilePic(source, board, symbols) : compileArduino(source, board, symbols);
+export async function compileSketch(source: string, board: BoardId, options: CompileOptions = {}): Promise<CompileResponse> {
+  const { symbols = false, lines = false } = options;
+  return isPic(board) ? compilePic(source, board, symbols) : compileArduino(source, board, symbols, lines);
 }
 
 function isPic(board: BoardId): board is PicBoardId {
@@ -77,7 +90,12 @@ function isPic18(board: PicBoardId): boolean {
   return PIC_PROCESSOR[board].startsWith('18');
 }
 
-async function compileArduino(source: string, board: keyof typeof FQBN, symbols: boolean): Promise<CompileResponse> {
+async function compileArduino(
+  source: string,
+  board: keyof typeof FQBN,
+  symbols: boolean,
+  lines: boolean,
+): Promise<CompileResponse> {
   const workDir = await mkdtemp(join(tmpdir(), 'enki-'));
   // arduino-cli requires the .ino file to be named after its folder.
   const sketchDir = join(workDir, 'sketch');
@@ -86,14 +104,25 @@ async function compileArduino(source: string, board: keyof typeof FQBN, symbols:
     await mkdir(sketchDir);
     await writeFile(join(sketchDir, 'sketch.ino'), source);
     // Without colors, the output shows as plain text in the app.
-    const result = await run(ARDUINO_CLI, ['compile', '--no-color', '--fqbn', FQBN[board], '--output-dir', outDir, sketchDir]);
+    const debug = lines ? DEBUG_BUILD : [];
+    const compile = ['compile', '--no-color', '--fqbn', FQBN[board], ...debug, '--output-dir', outDir, sketchDir];
+    const result = await run(ARDUINO_CLI, compile);
     const output = result.output.replaceAll(`${workDir}/`, '');
     const diagnostics = parseDiagnostics(output);
     if (result.failed) return { ok: false, diagnostics, output };
     const hex = await readFile(join(outDir, 'sketch.ino.hex'), 'utf8');
-    if (!symbols) return { ok: true, hex, diagnostics };
-    const nm = await run(AVR_NM, ['--print-size', '--defined-only', join(outDir, 'sketch.ino.elf')]);
-    return { ok: true, hex, diagnostics, symbols: parseSymbols(nm.output) };
+    const elf = join(outDir, 'sketch.ino.elf');
+    const [nm, table] = await Promise.all([
+      symbols ? run(AVR_NM, ['--print-size', '--defined-only', elf]) : null,
+      lines ? run(AVR_OBJDUMP, ['--dwarf=decodedline', elf]) : null,
+    ]);
+    return {
+      ok: true,
+      hex,
+      diagnostics,
+      ...(nm && { symbols: parseSymbols(nm.output) }),
+      ...(table && { lines: parseLines(table.output) }),
+    };
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }
@@ -106,6 +135,19 @@ export function parseSymbols(output: string): Record<string, VariableLocation> {
     symbols[name] = { address: Number.parseInt(address, 16) - AVR_DATA_OFFSET, size: Number.parseInt(size, 16) };
   }
   return symbols;
+}
+
+/**
+ * Reads where the sketch's lines start from avr-objdump's decoded line table, such as "sketch.ino   7   0x2b8", in
+ * bytes there and in words in the result. Where lines start at the same address, as a function's opening line and
+ * its first statement do, the last one listed is the one that runs.
+ */
+export function parseLines(output: string): LineAddress[] {
+  const lines = new Map<number, number>();
+  for (const [, line, address] of output.matchAll(/^sketch\.ino\s+(\d+)\s+0x([0-9a-f]+)\s*$/gm)) {
+    lines.set(Number.parseInt(address, 16) / 2, Number(line));
+  }
+  return [...lines].sort(([a], [b]) => a - b).map(([address, line]) => ({ address, line }));
 }
 
 /**

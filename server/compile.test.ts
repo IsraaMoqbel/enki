@@ -1,5 +1,12 @@
 import { expect, test } from 'vitest';
-import { explainLinkError, parseDiagnostics, parsePicSymbols, parseSdccDiagnostics, parseSymbols } from './compile.ts';
+import {
+  explainLinkError,
+  parseDiagnostics,
+  parseLines,
+  parsePicSymbols,
+  parseSdccDiagnostics,
+  parseSymbols,
+} from './compile.ts';
 
 test('parseSymbols reads data variables and skips code and markers', () => {
   const output = [
@@ -9,6 +16,23 @@ test('parseSymbols reads data variables and skips code and markers', () => {
     '000000d4 0000001c T loop',
   ].join('\n');
   expect(parseSymbols(output)).toEqual({ count: { address: 0x109, size: 4 }, speed: { address: 0x104, size: 4 } });
+});
+
+test('parseLines reads the sketch’s lines, in words, the last of those at one address, and skips other files', () => {
+  const output = [
+    '/tmp/enki-x/sketch/sketch.ino:',
+    'sketch.ino                                     5               0x2b0',
+    'sketch.ino                                     6               0x2b0',
+    'sketch.ino                                     7               0x2b8',
+    'sketch.ino                                     1               0x2a0',
+    '/opt/arduino/data/packages/arduino/hardware/avr/1.8.8/cores/arduino/main.cpp:',
+    'main.cpp                                      34               0x652',
+  ].join('\n');
+  expect(parseLines(output)).toEqual([
+    { address: 0x150, line: 1 },
+    { address: 0x158, line: 6 },
+    { address: 0x15c, line: 7 },
+  ]);
 });
 
 test('parseDiagnostics reads sketch errors and drops duplicates and other files', () => {

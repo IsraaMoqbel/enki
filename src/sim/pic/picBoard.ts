@@ -1,4 +1,4 @@
-import { SKIP_WAIT, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
+import { SKIP_WAIT, addressMarks, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
 import { FLOAT_SECONDS } from '../inputs';
 import { Adc } from './adc';
 import { Ccp } from './ccp';
@@ -55,7 +55,8 @@ export interface PicBoardSpec {
 
 /** What a PIC board is made of, whatever its family: the CPU, and the peripherals the board's methods go through. */
 export interface PicBoardParts {
-  cpu: PicCore & { step(): void; peek(address: number): number };
+  /** `pc` is where the next instruction is: in words on a PIC16, in bytes on a PIC18. */
+  cpu: PicCore & { pc: number; step(): void; peek(address: number): number };
   clockHz: number;
   pins: readonly PinInfo[];
   ports: PicPorts;
@@ -83,6 +84,9 @@ export class PicBoardBase implements Board {
   /** Callbacks waiting for a time, in oscillator cycles, soonest first. */
   private readonly events: { at: number; callback: () => void }[] = [];
   private blockListener: ((index: number) => boolean) | null = null;
+  private addressListener: ((address: number) => boolean) | null = null;
+  /** 1 at each program memory address the address listener is called at, or null without one (see onAddress). */
+  private addressMarks: Uint8Array | null = null;
   private pauseRequested = false;
   private skippingWait = false;
 
@@ -122,17 +126,25 @@ export class PicBoardBase implements Board {
 
   run(seconds: number): boolean {
     const end = this.core.cycles + Math.round(seconds * this.clockHz);
+    const marks = this.addressMarks;
     this.pauseRequested = false;
+    // Addresses are checked after each instruction, so a run that stopped at one starts by running it.
     while (this.core.cycles < end) {
       this.core.step();
       while (this.events.length && this.events[0].at <= this.core.cycles) this.events.shift()!.callback();
       if (this.pauseRequested) return true;
+      if (marks?.[this.core.pc] && this.addressListener!(this.core.pc)) return true;
     }
     return false;
   }
 
   onBlock(listener: ((index: number) => boolean) | null): void {
     this.blockListener = listener;
+  }
+
+  onAddress(listener: ((address: number) => boolean) | null, addresses: readonly number[] = []): void {
+    this.addressListener = listener;
+    this.addressMarks = listener && addressMarks(addresses);
   }
 
   skipWait(): void {

@@ -95,16 +95,28 @@ export function App() {
   const [lineEnding, setLineEnding] = useState('\n');
   // Flowchart blocks to pause before, by block id.
   const [breakpoints, setBreakpoints] = useState<ReadonlySet<string>>(new Set());
+  // Lines of the Code tab's programs to pause before, by the editor showing them (editorId).
+  const [lineBreakpoints, setLineBreakpoints] = useState<Record<string, readonly number[]>>({});
   // The part on the canvas whose settings show.
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const circuit = useCircuit(program, parts, breakpoints);
-  const paused = circuit.debug?.mode === 'paused';
   const board = BOARDS[boardId];
   const arduino = board.language === 'arduino';
   const pic = arduino ? undefined : (boardId as PicBoardId);
   const sourceKey = codeKey(board);
   const source = sources[sourceKey] ?? (pic ? picStarter(pic) : '');
   const setSource = (text: string) => setSources((old) => ({ ...old, [sourceKey]: text }));
+  // The Code tab's editor reopens with each board's program, and when an example, file or link replaces them.
+  const editorId = `${editorKey}:${sourceKey}`;
+  const editorBreakpoints = lineBreakpoints[editorId] ?? NO_LINES;
+  // The running program's lines are those of the code it was compiled from; once the code changes, they aren't.
+  const codeRunning = program?.code !== undefined && program.code.source === source;
+  const runningBreakpoints = useMemo(
+    () => new Set(codeRunning ? editorBreakpoints : NO_LINES),
+    [codeRunning, editorBreakpoints],
+  );
+  const circuit = useCircuit(program, parts, breakpoints, runningBreakpoints);
+  const paused = circuit.debug?.mode === 'paused';
+  const pausedLine = codeRunning && paused ? circuit.debug?.line : null;
   const examples = examplesFor(boardId);
   const edited = !opened || flowchart !== opened.flowchart || parts !== opened.parts || source !== opened.code;
   // A flowchart runs in debug mode, so its running block shows and it can pause, step and stop at breakpoints.
@@ -223,12 +235,19 @@ export function App() {
     setStatus('compiling');
     const debug = view === 'flowchart' ? debugCode() : null;
     try {
-      const result = await compileSketch(debug?.code ?? source, boardId, debug !== null);
+      // The Code tab's program is compiled for the debugger to step through by line.
+      const options = debug ? { symbols: true } : { lines: true };
+      const result = await compileSketch(debug?.code ?? source, boardId, options);
       // The Code tab's editor marks errors at their lines; in code made from a flowchart they go on blocks instead.
       setDiagnostics(debug ? [] : result.diagnostics);
       if (result.ok) {
         const variables = flowchart.variables.map((v) => ({ name: v.name, type: v.type, location: result.symbols?.[v.name] }));
-        setProgram({ board: boardId, hex: result.hex, debug: debug ? { blockIds: debug.blockIds, variables } : undefined });
+        setProgram({
+          board: boardId,
+          hex: result.hex,
+          debug: debug ? { blockIds: debug.blockIds, variables } : undefined,
+          code: !debug && result.lines ? { source, lines: result.lines } : undefined,
+        });
         setStatus('running');
       } else {
         setStatus('failed');
@@ -463,14 +482,17 @@ export function App() {
         {status === 'running' && circuit.debug && (
           <span className="debug-controls">
             {paused ? <button onClick={circuit.resume}>Continue</button> : <button onClick={circuit.pause}>Pause</button>}
-            <button onClick={circuit.step} title="Run the highlighted block, then pause before the next one">
+            <button
+              onClick={circuit.step}
+              title={`Run the highlighted ${program?.code ? 'line' : 'block'}, then pause before the next one`}
+            >
               Step
             </button>
           </span>
         )}
         <span className="status">
           {status === 'running'
-            ? `${paused ? 'Paused · ' : ''}Chip time: ${circuit.simSeconds.toFixed(2)} s`
+            ? `${paused ? `Paused${pausedLine ? ` at line ${pausedLine}` : ''} · ` : ''}Chip time: ${circuit.simSeconds.toFixed(2)} s`
             : STATUS_TEXT[status]}
         </span>
         <label className="sound">
@@ -488,7 +510,10 @@ export function App() {
             ))}
           </div>
           <p className="tab-note">
-            Run runs the {view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : 'C program'} below.
+            {view === 'code' && program?.code && !codeRunning
+              ? 'The code has changed since it ran. Run it again to step through it.'
+              : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : 'C program'} below.`}
+            {view === 'code' && arduino && ' Click left of a line’s number, or press F9, to pause there.'}
           </p>
           {view === 'flowchart' ? (
             <FlowchartEditor
@@ -501,12 +526,14 @@ export function App() {
               code={generated.code}
               codeLanguage={arduino ? 'Arduino' : 'C'}
               running={
-                circuit.debug && {
-                  block: circuit.debug.current,
-                  paused,
-                  variables: circuit.debug.variables,
-                  inputs: circuit.debug.inputs,
-                }
+                program?.debug && circuit.debug
+                  ? {
+                      block: circuit.debug.current,
+                      paused,
+                      variables: circuit.debug.variables,
+                      inputs: circuit.debug.inputs,
+                    }
+                  : null
               }
               breakpoints={breakpoints}
               onToggleBreakpoint={(id) =>
@@ -520,7 +547,15 @@ export function App() {
           ) : (
             // Reopens with the current sketch after the Flowchart tab, and with another board's program; editorKey
             // changes when an example loads.
-            <CodeEditor key={`${editorKey}:${sourceKey}`} initialValue={source} onChange={setSource} diagnostics={diagnostics} />
+            <CodeEditor
+              key={editorId}
+              initialValue={source}
+              onChange={setSource}
+              diagnostics={diagnostics}
+              initialBreakpoints={editorBreakpoints}
+              onBreakpoints={(lines) => setLineBreakpoints((old) => ({ ...old, [editorId]: lines }))}
+              running={codeRunning && circuit.debug ? { line: circuit.debug.line, paused } : null}
+            />
           )}
           {status === 'failed' && (
             <div className="problems" role="alert">
@@ -605,6 +640,8 @@ export function App() {
     </main>
   );
 }
+
+const NO_LINES: readonly number[] = [];
 
 const STATUS_TEXT: Record<Exclude<Status, 'running'>, string> = {
   idle: 'Stopped',

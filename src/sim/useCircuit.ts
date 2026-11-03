@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { BoardId } from '../../shared/compileApi';
+import type { BoardId, LineAddress } from '../../shared/compileApi';
 import { wiringKey } from '../parts/partTypes';
 import type { PartConfig, PartOutput } from '../parts/types';
 import type { PinLevel } from './board';
 import { BOARDS } from './boards';
 import { Circuit } from './circuit';
+import { CodeDebugger } from './codeDebugger';
 import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue } from './flowchartDebugger';
 
 // After the tab was hidden, catch up at most this much chip time in one frame so the page doesn't freeze.
@@ -17,12 +18,16 @@ export interface Program {
   hex: string;
   /** For programs made from a flowchart in debug mode. */
   debug?: DebugInfo;
+  /** For typed code compiled for the debugger: the code, and where its lines are. */
+  code?: { source: string; lines: LineAddress[] };
 }
 
 export interface DebugState {
   mode: DebugMode;
-  /** The block running now, or about to run when paused. */
+  /** The block running now, or about to run when paused, in a program made from a flowchart. */
   current: string | null;
+  /** The line running now, or about to run when paused, in typed code. */
+  line: number | null;
   variables: Record<string, VariableValue>;
   /** The last input each part was given, by part id, for the readings in the watch (see Circuit.inputs). */
   inputs: Record<string, number>;
@@ -35,7 +40,7 @@ interface Frame {
   outputs: ReadonlyMap<string, PartOutput>;
   /** Each digital pin's level, by pin name. */
   levels: Readonly<Record<string, PinLevel>>;
-  /** Present while a program made from a flowchart runs. */
+  /** Present while a program made from a flowchart, or typed code compiled for the debugger, runs. */
   debug: DebugState | null;
 }
 
@@ -44,28 +49,38 @@ const STOPPED: Frame = { simSeconds: 0, led13: false, outputs: new Map(), levels
 /**
  * Runs `program` in real time with `parts` connected, from reset each time a new program object is passed. Null stops it.
  * Adding, removing or moving parts rewires them without restarting the program. Programs with debug info can be
- * paused, stepped block by block, and stopped at `breakpoints` (block ids). What the program sends from its serial
- * port collects in `serial`, which stays after it stops and empties when the next program starts.
+ * paused, stepped block by block or line by line, and stopped at `breakpoints` (block ids) or `lineBreakpoints`. What
+ * the program sends from its serial port collects in `serial`, which stays after it stops and empties when the next
+ * program starts.
  */
-export function useCircuit(program: Program | null, parts: readonly PartConfig[], breakpoints: ReadonlySet<string>) {
+export function useCircuit(
+  program: Program | null,
+  parts: readonly PartConfig[],
+  breakpoints: ReadonlySet<string>,
+  lineBreakpoints: ReadonlySet<number>,
+) {
   const [frame, setFrame] = useState<Frame>(STOPPED);
   const [serial, setSerial] = useState('');
   const serialText = useRef('');
   const circuit = useRef<Circuit | null>(null);
-  const debuggerRef = useRef<FlowchartDebugger | null>(null);
-  const latest = useRef({ parts, breakpoints });
+  const debuggerRef = useRef<FlowchartDebugger | CodeDebugger | null>(null);
+  const latest = useRef({ parts, breakpoints, lineBreakpoints });
 
   useEffect(() => {
-    latest.current = { parts, breakpoints };
-    if (debuggerRef.current) debuggerRef.current.breakpoints = breakpoints;
+    latest.current = { parts, breakpoints, lineBreakpoints };
+    if (debuggerRef.current) setBreakpoints(debuggerRef.current, latest.current);
   });
 
   useEffect(() => {
     if (!program) return;
     // Floating pins read differently each run, as on a real chip.
     const running = new Circuit(BOARDS[program.board].create(program.hex, Math.random), latest.current.parts);
-    const debug = program.debug ? new FlowchartDebugger(running.board, program.debug) : null;
-    if (debug) debug.breakpoints = latest.current.breakpoints;
+    const debug = program.debug
+      ? new FlowchartDebugger(running.board, program.debug)
+      : program.code
+        ? new CodeDebugger(running.board, program.code.lines)
+        : null;
+    if (debug) setBreakpoints(debug, latest.current);
     circuit.current = running;
     debuggerRef.current = debug;
 
@@ -100,8 +115,9 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
         levels: Object.fromEntries(digitalPins.map((pin) => [pin, running.board.level(pin)])),
         debug: debug && {
           mode: debug.mode,
-          current: debug.current,
-          variables: debug.readVariables(),
+          current: debug instanceof FlowchartDebugger ? debug.current : null,
+          line: debug instanceof CodeDebugger ? debug.current : null,
+          variables: debug instanceof FlowchartDebugger ? debug.readVariables() : {},
           inputs: Object.fromEntries(running.inputs),
         },
       });
@@ -136,4 +152,12 @@ export function useCircuit(program: Program | null, parts: readonly PartConfig[]
     resume: () => debuggerRef.current?.resume(),
     step: () => debuggerRef.current?.step(),
   };
+}
+
+function setBreakpoints(
+  debug: FlowchartDebugger | CodeDebugger,
+  { breakpoints, lineBreakpoints }: { breakpoints: ReadonlySet<string>; lineBreakpoints: ReadonlySet<number> },
+) {
+  if (debug instanceof FlowchartDebugger) debug.breakpoints = breakpoints;
+  else debug.breakpoints = lineBreakpoints;
 }

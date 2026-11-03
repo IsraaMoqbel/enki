@@ -49,7 +49,8 @@ async function handleCompile(req: IncomingMessage, res: ServerResponse) {
 
   activeCompiles++;
   try {
-    send(res, 200, await compileSketch(request.source, request.board, request.symbols));
+    const { source, board, symbols, lines } = request;
+    send(res, 200, await compileSketch(source, board, { symbols, lines }));
   } finally {
     activeCompiles--;
   }
@@ -69,9 +70,9 @@ function clientAddress(req: IncomingMessage): string {
 
 function parseRequest(body: string): CompileRequest | null {
   try {
-    const { board, source, symbols } = JSON.parse(body);
+    const { board, source, symbols, lines } = JSON.parse(body);
     if (!isBoardId(board) || typeof source !== 'string') return null;
-    return { board, source, symbols: symbols === true };
+    return { board, source, symbols: symbols === true, lines: lines === true };
   } catch {
     return null;
   }

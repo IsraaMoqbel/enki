@@ -36,6 +36,7 @@ import type { PartConfig } from '../src/parts/types.ts';
 import type { Board } from '../src/sim/board.ts';
 import { BOARDS, samePin, serialPins } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
+import { CodeDebugger } from '../src/sim/codeDebugger.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
 import { PIC18F4550 } from '../src/sim/pic18/chips.ts';
@@ -1166,6 +1167,43 @@ void main(void) {
       expect(settle().get('buzzer')).toBeCloseTo(440, 0);
       circuit.setInput('button', 0);
       expect(settle().get('buzzer')).toBe(0);
+    });
+
+    // Roadmap week 33.
+    test('debugging typed code: Step goes a line at a time, and a breakpoint pauses before its line', async () => {
+      const { result } = await post({ board: boardId, source: BLINK, lines: true });
+      if (!result.ok) throw new Error(result.output);
+      const board = BOARDS[boardId].create(result.hex);
+      const debug = new CodeDebugger(board, result.lines!);
+      const untilPaused = () => {
+        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+        return debug.current;
+      };
+      const step = () => {
+        debug.step();
+        return untilPaused();
+      };
+
+      // setup()'s pinMode, its closing brace, then loop()'s first line.
+      expect([step(), step(), step()]).toEqual([3, 4, 7]);
+      expect(board.timeSeconds).toBeLessThan(0.01);
+
+      // A breakpoint on digitalWrite(LED_BUILTIN, LOW) pauses after the LED has been on 500 ms, before it goes off.
+      debug.breakpoints = new Set([9]);
+      debug.resume();
+      expect(untilPaused()).toBe(9);
+      expect(board.timeSeconds).toBeCloseTo(0.5, 2);
+      expect(board.isHigh(ledBuiltin)).toBe(true);
+      expect(step()).toBe(10);
+      expect(board.isHigh(ledBuiltin)).toBe(false);
+
+      // Stepping over delay(500) runs it, then loop() starts again; Continue pauses at the breakpoint once more.
+      for (let i = 0; i < 3 && debug.current !== 7; i++) step();
+      expect(debug.current).toBe(7);
+      expect(board.timeSeconds).toBeCloseTo(1, 2);
+      debug.resume();
+      expect(untilPaused()).toBe(9);
+      expect(board.timeSeconds).toBeCloseTo(1.5, 2);
     });
 
     test('digital pins are numbered like the Arduino core', async () => {

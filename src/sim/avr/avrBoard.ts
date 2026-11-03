@@ -10,7 +10,7 @@ import {
   avrInstruction,
   type TWIEventHandler,
 } from 'avr8js';
-import { SKIP_WAIT, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
+import { SKIP_WAIT, addressMarks, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
 import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inputs';
 import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
@@ -96,6 +96,9 @@ export class AvrBoard implements Board {
   /** What each pin floats at while nothing holds it (see BoardModel.create). */
   private readonly floating = new Map<PinName, number>();
   private blockListener: ((index: number) => boolean) | null = null;
+  private addressListener: ((address: number) => boolean) | null = null;
+  /** 1 at each program memory word the address listener is called at, or null without one (see onAddress). */
+  private addressMarks: Uint8Array | null = null;
   private pauseRequested = false;
   /** GPIOR0, where the program reports blocks and its Waits look for SKIP_WAIT (see codegen.ts). */
   private readonly reportRegister: number;
@@ -168,17 +171,25 @@ export class AvrBoard implements Board {
 
   run(seconds: number): boolean {
     const end = this.cpu.cycles + Math.round(seconds * this.clockHz);
+    const marks = this.addressMarks;
     this.pauseRequested = false;
+    // Addresses are checked after each instruction, so a run that stopped at one starts by running it.
     while (this.cpu.cycles < end) {
       avrInstruction(this.cpu);
       this.cpu.tick();
       if (this.pauseRequested) return true;
+      if (marks?.[this.cpu.pc] && this.addressListener!(this.cpu.pc)) return true;
     }
     return false;
   }
 
   onBlock(listener: ((index: number) => boolean) | null): void {
     this.blockListener = listener;
+  }
+
+  onAddress(listener: ((address: number) => boolean) | null, addresses: readonly number[] = []): void {
+    this.addressListener = listener;
+    this.addressMarks = listener && addressMarks(addresses);
   }
 
   skipWait(): void {

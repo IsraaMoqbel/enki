@@ -12,6 +12,7 @@ function fakeBoard() {
     run: () => false,
     onBlock() {},
     skipWait() {},
+    onAddress() {},
     readMemory: () => new Uint8Array(),
     level: () => level,
     isHigh: () => level === 'high',

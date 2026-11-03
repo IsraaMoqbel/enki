@@ -96,10 +96,12 @@ RUN mkdir -p /tmp/warmup/warmup \
 
 # PIC tools: SDCC from the first stage, and gputils to assemble and link its output. gputils' header and linker script
 # folders hold files marked as Microchip's, so they're removed; server/pic has Enki's own equates and linker script.
+# avr-objdump reads a sketch's line table for the debugger.
 USER root
 RUN apt-get update \
  && apt-get install -y --no-install-recommends gputils \
- && rm -rf /var/lib/apt/lists/* /usr/share/gputils/header /usr/share/gputils/lkr
+ && rm -rf /var/lib/apt/lists/* /usr/share/gputils/header /usr/share/gputils/lkr \
+ && ln -s /opt/arduino/data/packages/arduino/tools/avr-gcc/*/bin/avr-objdump /usr/local/bin/avr-objdump
 COPY --from=sdcc /opt/sdcc /opt/sdcc
 ENV PATH=/opt/sdcc/bin:$PATH
 USER node

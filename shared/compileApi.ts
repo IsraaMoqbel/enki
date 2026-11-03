@@ -19,6 +19,21 @@ export interface CompileRequest {
   source: string;
   /** Also return where the program's global variables are in memory, for the debugger. */
   symbols?: boolean;
+  /**
+   * Compile it for the debugger to step through by line, and return where each line's code is (`lines`). An Arduino
+   * sketch is then compiled with -Og instead of -Os, which leaves too few lines.
+   */
+  lines?: boolean;
+}
+
+/** How to compile a program, besides its board and source. */
+export type CompileOptions = Pick<CompileRequest, 'symbols' | 'lines'>;
+
+/** Where the code for one of the program's lines starts in program memory. */
+export interface LineAddress {
+  /** In the units of the chip's program counter: words on an AVR. */
+  address: number;
+  line: number;
 }
 
 /** Where a global variable is in the chip's data memory. */
@@ -36,6 +51,13 @@ export interface Diagnostic {
 }
 
 export type CompileResponse =
-  | { ok: true; hex: string; diagnostics: Diagnostic[]; symbols?: Record<string, VariableLocation> }
+  | {
+      ok: true;
+      hex: string;
+      diagnostics: Diagnostic[];
+      symbols?: Record<string, VariableLocation>;
+      /** By address, one for each address the program's own lines start at. */
+      lines?: LineAddress[];
+    }
   // `output` is the full compiler output, for errors that have no line (such as linker errors).
   | { ok: false; diagnostics: Diagnostic[]; output: string };

@@ -2,7 +2,7 @@
 
 Enki is a browser-based simulator for Arduino boards and microcontrollers: build a program as a flowchart, then run it on a simulated chip with simulated parts (LEDs, sensors, displays).
 
-Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. The buffer weeks went to the PIC18F4550 (Phase 5). Phase 6 then closes the known gaps that matter most to students, and Phase 7 puts the board and parts on a canvas you wire by dragging.
+Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. The buffer weeks went to the PIC18F4550 (Phase 5). Phase 6 then closes the known gaps that matter most to students, and Phase 7 puts the board and parts on a canvas you wire by dragging, and Phase 8 debugs code typed in the Code tab as the flowchart debugger does flowcharts.
 
 ## Decisions
 
@@ -48,6 +48,8 @@ Target: 18 weeks of building plus 4 weeks of buffer, one developer full-time. Th
 30. **Wires run round the board, not over it** (`src/canvas/routing.ts`): straight out of the board pin to a lane round the board, along it (the shorter way round) to the side the part is on, across, and into the part's pin from the way it faces, with rounded bends. Wires leaving one side of the board for the same way round get a lane each, the one from the pin nearest the corner nearest the board, and lanes close up when a part is near. Of one part's pins facing the same way, each further along turns further out. Parts Enki places go in columns right of the board, 40 pixels from it for the lanes, in the order of their pins round the board, so their wires don't cross. Wires run behind parts, and their pins' dots sit over them. A wire that can't go round (a part on the board) is a curve.
 
 31. **The canvas works by touch.** One finger on the background pans and two pinch to zoom round their middle (`pinched`, `src/canvas/view.ts`), each finger tracked by its pointer, so lifting one goes back to panning; Safari's trackpad pinch comes as its gesture events, which zoom too. Where the main pointer is coarse (a phone or tablet), pins have bigger targets, wires are wider to pick, a finger's wire snaps to a pin from 28 screen pixels instead of 16, and the tip saying what a pin is shows above the finger. Each part's wires have a colour of its own (7, then they repeat), none of them the accent, which marks the selected wire. On a phone the palette uses short names (Knob, Distance, 7-segment), so it takes two rows.
+
+32. **The Code tab's program runs as a debug build too, debugged by line.** It's compiled for the debugger (`CompileRequest.lines`): an Arduino sketch with `-Og`, as `-Os` with link-time optimization leaves `setup()` no lines (the core cached from `-Os` builds still serves, as it holds code for link-time optimization). The compile server returns where each of the sketch's lines starts in program memory, from avr-objdump's decoded line table, and the board calls the debugger when the program counter reaches one (`Board.onAddress`, `src/sim/codeDebugger.ts`), checked after each instruction. Only the program's own lines count, so Step goes past library code such as `digitalWrite`. The program comes to a line when it's another line than the last, or when it went back to get there, as a loop's next turn does, so a line whose code is in pieces, as around a call, pauses once. A breakpoint on a line without code pauses at the next line with code. Breakpoints are set in the editor's margin or with F9, and move with the code as it's edited; once the code differs from what was compiled, the editor stops marking the running line and breakpoints wait for the next Run (undoing back to the code that ran brings both back).
 
 ## Phase 1: AVR boards (weeks 1–4)
 
@@ -122,12 +124,22 @@ The board and parts on a canvas, wired by dragging (decision 5).
 | 31 | Every board: an I2C LCD's wires to SDA and SCL, shared and serial pins marked, wires that go round the board instead of over it; older projects and the examples laid out tidily | Every example opens wired on every board ✅ |
 | 32 | Polish: wire colours and bends, touch and pinch, small screens; the pin dropdowns stay in the part's settings for keyboard users | Wiring the distance meter works on a tablet ✅ |
 
+## Phase 8: Debugging typed code (weeks 33–36)
+
+Code typed in the Code tab pauses, steps and stops at breakpoints by line, as flowcharts do by block. The program isn't changed to report its lines, as a flowchart's is (decision 12): the compile server returns the compiler's own table of which line each address in program memory is from, and the simulator stops when the program counter reaches one. An Arduino sketch is compiled with `-Og` for it (with `-Os` and link-time optimization, `setup()` has no lines left); a PIC's lines come from the `.line` notes SDCC writes in its assembly, placed by gplink's listing. Only the program's own lines count, so stepping goes past library code such as `digitalWrite`.
+
+| Week | Build | Done when |
+|---|---|---|
+| 33 | Arduino boards: a debug build with the sketch's line table, the line about to run marked in the editor, breakpoints set in its margin, Pause, Continue and Step | Blink on the Uno steps line by line and stops at a breakpoint on `digitalWrite(13, LOW)` ✅ |
+| 34 | The PICs: line tables from SDCC's `.line` notes and gplink's listing, for both of SDCC's PIC ports (the PIC boards stop at an address already) | The PIC C examples step line by line on the PIC16F877A, the PIC16F84A and the PIC18F4550 |
+| 35 | Variables: globals with the types they're declared with (read with the editor's C parser), locals on the Arduino boards from the compiler's debug information, arrays | Stepping a `for (int i …)` loop on the Uno shows `i` counting, and a global `count` with it |
+| 36 | Step over and Step out (by the stack's depth), stepping at the browser's full speed so a `delay(1000)` takes a moment and `millis()` stays true, locals on the PICs (from SDCC's notes on which register holds each), a sketch too big at `-Og` running without debugging and saying so | Every code example steps through on every board |
+
 ## Later
 
 - Arduino Leonardo (ATmega32u4, USB)
 - Wires bent and coloured by hand, routed round parts as well as the board, and dragged from the board's pins
 - MicroPython on the Raspberry Pi Pico (rp2040js)
-- Debugging code typed in the Code tab
 - Libraries users add themselves
 - The Mega's Serial1–3 and SPI; I2C and Servo on the ATtiny85; the ATmega328P's internal 8 MHz oscillator
 - The PICs' data EEPROM and comparators
@@ -139,7 +151,7 @@ The board and parts on a canvas, wired by dragging (decision 5).
 - On the AVR boards, I2C transfers finish instantly instead of taking bus time.
 - Sketches can only use libraries installed on the compile server: Servo, LiquidCrystal, LiquidCrystal I2C, and those in the Arduino core (Wire, SPI, EEPROM). Users can't add their own yet.
 - The ATtiny85 has no I2C here (its USI isn't connected to the I2C bus), so no LCD; the Servo library isn't installed for it; PB5 stays the reset pin. The bare ATmega328P has no option for its internal 8 MHz oscillator.
-- Debugging works for flowcharts, not for code typed in the Code tab. Stepping over a part block that waits, such as Play a note, waits it out. The watch shows readings as the parts give them now, not what the program last read, and doesn't show typed.
+- Typed code is debugged by line on the Arduino boards; on the PICs it runs without debugging. It has no variable watch, no Step over or Step out (Step goes into the sketch's own functions), and stepping over a `delay` waits it out. Stepping over a part block that waits, such as Play a note, waits it out. The watch shows readings as the parts give them now, not what the program last read, and doesn't show typed.
 - The canvas: a part dropped on another stays there, on top. Wires can't be bent or coloured by hand; their bends come from routing them round the board. Wires go round the board but not round other parts: one to a part further out runs behind the parts in front of it. Two wires cross where a part's pins are in the opposite order to the board pins they're wired to (an LCD's SDA and SCL on A4 and A5), and where the user has placed parts out of the order of their pins. A wire out of a chip's side crosses its labels, and wires to the Mega's double header leave it up or down. A wire is dragged only from a part's pin, not from the board's, and a wire being dragged is a curve.
 - A browser keeps one project: in two tabs, a reload opens whichever was changed last. A link holds the whole project, so a big one makes a long link that some apps cut short. Undo doesn't go back past opening an example, a file, a link or a new project.
 - The serial monitor has no baud rate setting (the simulator passes bytes whatever the rate). The ATtiny85's Serial, which ATTinyCore does in software on PB0 and PB1, doesn't reach it. Flowcharts read only text typed, not a number (typed can't be worked out with), and keep a line's first 16 characters. On a PIC, a line that comes before the program has read the one before it is lost; an Arduino keeps 64 bytes of them.

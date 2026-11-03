@@ -1,16 +1,16 @@
-import type { BoardId, CompileResponse } from '../shared/compileApi';
+import type { BoardId, CompileOptions, CompileResponse } from '../shared/compileApi';
 
 /**
- * Sends a sketch to the compile server. With `symbols`, the reply also says where global variables are, for the
- * debugger. Throws if the server can't be reached or refuses the request.
+ * Sends a sketch to the compile server. With `symbols`, the reply also says where global variables are, and with
+ * `lines`, where each line's code is, for the debugger. Throws if the server can't be reached or refuses the request.
  */
-export async function compileSketch(source: string, board: BoardId, symbols = false): Promise<CompileResponse> {
+export async function compileSketch(source: string, board: BoardId, options: CompileOptions = {}): Promise<CompileResponse> {
   let response: Response;
   try {
     response = await fetch('/api/compile', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ board, source, symbols }),
+      body: JSON.stringify({ board, source, ...options }),
     });
   } catch {
     throw new Error(UNREACHABLE);
