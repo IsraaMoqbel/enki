@@ -14,6 +14,7 @@ import {
   type PicBoardId,
   type VariableLocation,
 } from '../shared/compileApi.ts';
+import { AVR_DATA_OFFSET, parseFunctions } from './dwarf.ts';
 
 /** Arduino boards, by the FQBN arduino-cli compiles for. */
 const FQBN: Record<Exclude<BoardId, PicBoardId>, string> = {
@@ -55,8 +56,6 @@ const SDCC_PIC16_LIB = process.env.SDCC_PIC16_LIB ?? '/opt/sdcc/share/sdcc/lib/p
  */
 const PIC_DIR = fileURLToPath(new URL('pic/', import.meta.url));
 const TIMEOUT_MS = 60_000;
-// AVR programs put data memory at this address in the compiled file, to tell it apart from program memory.
-const AVR_DATA_OFFSET = 0x800000;
 /**
  * Compiles a sketch for the debugger: with -Og, which keeps a line for each statement where -Os merges and drops them
  * (setup() has none left). These flags come after the platform's -Os, so they win. The core cached from -Os builds is
@@ -111,16 +110,19 @@ async function compileArduino(
     if (result.failed) return { ok: false, diagnostics, output };
     const hex = await readFile(join(outDir, 'sketch.ino.hex'), 'utf8');
     const elf = join(outDir, 'sketch.ino.elf');
-    const [nm, table] = await Promise.all([
+    // The line table, and the debug information and location lists that say where local variables are.
+    const dump = (section: string) => run(AVR_OBJDUMP, [`--dwarf=${section}`, elf]);
+    const [nm, table, info, loc] = await Promise.all([
       symbols ? run(AVR_NM, ['--print-size', '--defined-only', elf]) : null,
-      lines ? run(AVR_OBJDUMP, ['--dwarf=decodedline', elf]) : null,
+      ...(lines ? ['decodedline', 'info', 'loc'].map(dump) : [null, null, null]),
     ]);
+    const sketchLines = table && parseLines(table.output);
     return {
       ok: true,
       hex,
       diagnostics,
       ...(nm && { symbols: parseSymbols(nm.output) }),
-      ...(table && { lines: parseLines(table.output) }),
+      ...(sketchLines && { lines: sketchLines, functions: parseFunctions(info!.output, loc!.output, sketchLines) }),
     };
   } finally {
     await rm(workDir, { recursive: true, force: true });

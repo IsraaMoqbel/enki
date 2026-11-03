@@ -150,9 +150,54 @@ select {
   height: 560px;
 }
 
+.code.watching .code-editor .cm-editor {
+  height: 380px;
+}
+
 .code-editor .cm-scroller {
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   font-size: 14px;
+}
+
+.code-watch {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.code-watch h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.code-watch h3:not(:first-child) {
+  margin-top: 10px;
+}
+
+.code-watch dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 16px;
+  margin: 0;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 13px;
+}
+
+.code-watch dl > div {
+  display: contents;
+}
+
+.code-watch dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.code-watch-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .problems {

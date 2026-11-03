@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { BoardId, LineAddress } from '../../shared/compileApi';
+import type { BoardId } from '../../shared/compileApi';
 import { wiringKey } from '../parts/partTypes';
 import type { PartConfig, PartOutput } from '../parts/types';
 import type { PinLevel } from './board';
 import { BOARDS } from './boards';
 import { Circuit } from './circuit';
-import { CodeDebugger } from './codeDebugger';
+import { CodeDebugger, type CodeDebugInfo, type CodeWatch } from './codeDebugger';
 import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue } from './flowchartDebugger';
 
 // After the tab was hidden, catch up at most this much chip time in one frame so the page doesn't freeze.
@@ -18,8 +18,8 @@ export interface Program {
   hex: string;
   /** For programs made from a flowchart in debug mode. */
   debug?: DebugInfo;
-  /** For typed code compiled for the debugger: the code, and where its lines are. */
-  code?: { source: string; lines: LineAddress[] };
+  /** For typed code compiled for the debugger: the code, where its lines are, and its variables. */
+  code?: CodeDebugInfo & { source: string };
 }
 
 export interface DebugState {
@@ -28,6 +28,8 @@ export interface DebugState {
   current: string | null;
   /** The line running now, or about to run when paused, in typed code. */
   line: number | null;
+  /** Typed code's variables. */
+  watch: CodeWatch | null;
   variables: Record<string, VariableValue>;
   /** The last input each part was given, by part id, for the readings in the watch (see Circuit.inputs). */
   inputs: Record<string, number>;
@@ -78,7 +80,7 @@ export function useCircuit(
     const debug = program.debug
       ? new FlowchartDebugger(running.board, program.debug)
       : program.code
-        ? new CodeDebugger(running.board, program.code.lines)
+        ? new CodeDebugger(running.board, program.code)
         : null;
     if (debug) setBreakpoints(debug, latest.current);
     circuit.current = running;
@@ -117,6 +119,7 @@ export function useCircuit(
           mode: debug.mode,
           current: debug instanceof FlowchartDebugger ? debug.current : null,
           line: debug instanceof CodeDebugger ? debug.current : null,
+          watch: debug instanceof CodeDebugger ? debug.readWatch() : null,
           variables: debug instanceof FlowchartDebugger ? debug.readVariables() : {},
           inputs: Object.fromEntries(running.inputs),
         },

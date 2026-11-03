@@ -1,6 +1,29 @@
-import type { LineAddress } from '../../shared/compileApi';
+import type { LineAddress, SketchFunction } from '../../shared/compileApi';
 import type { Board } from './board';
+import type { GlobalVariable } from './declarations';
 import type { DebugMode } from './flowchartDebugger';
+import { evaluate, evaluateAddress, formatBytes, formatNumber, locatedAt, sizeOf } from './values';
+
+/** What the debugger needs to know about typed code compiled for it. */
+export interface CodeDebugInfo {
+  /** Where each of the program's lines starts (CompileResponse.lines). */
+  lines: readonly LineAddress[];
+  globals?: readonly GlobalVariable[];
+  /** The program's functions, with their local variables (CompileResponse.functions). */
+  functions?: readonly SketchFunction[];
+}
+
+/** A variable in the watch: its value as text, or null where the debugger can't read it. */
+export interface WatchedVariable {
+  name: string;
+  value: string | null;
+}
+
+export interface CodeWatch {
+  globals: WatchedVariable[];
+  /** While paused in one of the program's functions the debugger knows the locals of: its name and its variables. */
+  locals: { function: string; variables: WatchedVariable[] } | null;
+}
 
 /**
  * Follows a board running typed code compiled for the debugger (CompileRequest.lines): knows which line runs, pauses
@@ -13,6 +36,7 @@ export class CodeDebugger {
   current: number | null = null;
   mode: DebugMode = 'running';
   private readonly board: Board;
+  private readonly info: CodeDebugInfo;
   /** The program's lines that have code, in order. */
   private readonly codeLines: number[];
   /** The lines the program pauses before: those with a breakpoint, or the next with code after one without. */
@@ -21,8 +45,10 @@ export class CodeDebugger {
   /** Where the program last reached a line's start. */
   private last = -1;
 
-  constructor(board: Board, lines: readonly LineAddress[]) {
+  constructor(board: Board, info: CodeDebugInfo) {
+    const { lines } = info;
     this.board = board;
+    this.info = info;
     this.codeLines = [...new Set(lines.map(({ line }) => line))].sort((a, b) => a - b);
     const lineAt = new Map(lines.map(({ address, line }) => [address, line]));
     board.onAddress((address) => {
@@ -65,5 +91,34 @@ export class CodeDebugger {
   /** Runs the current line, then pauses before the next one the program comes to. */
   step(): void {
     this.mode = 'stepping';
+  }
+
+  /**
+   * The global variables' values, and while paused, those of the local variables in scope where it paused. Locals
+   * are in registers and on the stack, which change as the program runs on into code the debugger knows nothing of.
+   */
+  readWatch(): CodeWatch {
+    const globals = (this.info.globals ?? []).map(({ name, type, location }) => ({
+      name,
+      value: location ? formatBytes(type, this.board.readMemory(location.address, location.size)) : null,
+    }));
+    const at = this.last;
+    const inside = this.mode === 'paused' && this.info.functions?.find(({ from, to }) => at >= from && at < to);
+    if (!inside) return { globals, locals: null };
+    const memory = { read: (address: number, length: number) => this.board.readMemory(address, length) };
+    const frameBase = () => {
+      const base = locatedAt(inside.frameBase, at);
+      return base ? evaluateAddress(base.expression, memory) : null;
+    };
+    const variables = inside.locals
+      .filter(({ from, to }) => at >= from && at < to)
+      .map(({ name, type, locations }) => {
+        const where = locatedAt(locations, at);
+        const found = where && evaluate(where.expression, sizeOf(type), memory, frameBase);
+        if (!found) return { name, value: null };
+        const value = 'bytes' in found ? formatBytes(type, found.bytes) : formatNumber(type, found.value, found.float);
+        return { name, value };
+      });
+    return { globals, locals: { function: inside.name, variables } };
   }
 }

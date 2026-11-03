@@ -50,6 +50,69 @@ export interface Diagnostic {
   message: string;
 }
 
+/** How a value is stored, so the debugger can read it from the chip's memory. Both families store numbers low byte first. */
+export type ValueType =
+  | { kind: 'int'; size: number; signed: boolean }
+  /** A char, shown as the letter it stands for. */
+  | { kind: 'char' }
+  | { kind: 'bool' }
+  | { kind: 'float'; size: number }
+  | { kind: 'array'; of: ValueType; count: number }
+  /** A type the debugger doesn't read, such as a pointer or a Servo. */
+  | { kind: 'other'; name: string };
+
+/**
+ * A step of a DWARF expression, which says where a local variable is or works its value out; from the compiler's
+ * debug information. Registers are numbered as the compiler numbers them: on an AVR, r0–r31 and 32 for SP.
+ */
+export type DwarfOperation =
+  | { op: 'register'; register: number }
+  /** The bytes so far make the next `size` bytes of the value. */
+  | { op: 'piece'; size: number }
+  /** The value in a register, plus `offset`: usually an address. */
+  | { op: 'baseRegister'; register: number; offset: number }
+  /** The function's frame base (SketchFunction.frameBase) plus `offset`. */
+  | { op: 'frameBase'; offset: number }
+  /** An address in data memory. */
+  | { op: 'address'; address: number }
+  | { op: 'constant'; value: number; float?: boolean }
+  /** Turns the number on top of the stack into `to`, as a cast does. */
+  | { op: 'convert'; to: ValueType }
+  /** The number on top of the stack is the value itself, not where it is. */
+  | { op: 'stackValue' }
+  | { op: 'arithmetic'; operator: 'plus' | 'minus' | 'mul' | 'div' | 'mod' | 'and' | 'or' | 'xor' | 'shl' | 'shr' | 'shra' }
+  | { op: 'unary'; operator: 'neg' | 'not' }
+  | { op: 'plusConstant'; value: number };
+
+/** Where something is, by an expression, while the program runs the code from `from` up to `to`. */
+export interface Located {
+  /** In the units of the chip's program counter, as LineAddress. */
+  from: number;
+  to: number;
+  expression: DwarfOperation[];
+}
+
+/** One of the program's functions, with its local variables (and parameters), for the debugger's watch. */
+export interface SketchFunction {
+  name: string;
+  /** Its code in program memory: from `from` up to `to`, in the units of the chip's program counter. */
+  from: number;
+  to: number;
+  /** Where its frame base is, which variables on its stack are counted from. */
+  frameBase: Located[];
+  locals: LocalVariable[];
+}
+
+export interface LocalVariable {
+  name: string;
+  type: ValueType;
+  /** The code it's in scope over: its function's, or its block's, as `{ … }` around a for loop. */
+  from: number;
+  to: number;
+  /** Where its value is over parts of that code; elsewhere the compiler hasn't kept it. */
+  locations: Located[];
+}
+
 export type CompileResponse =
   | {
       ok: true;
@@ -58,6 +121,8 @@ export type CompileResponse =
       symbols?: Record<string, VariableLocation>;
       /** By address, one for each address the program's own lines start at. */
       lines?: LineAddress[];
+      /** With `lines`, an Arduino sketch's functions with their local variables. */
+      functions?: SketchFunction[];
     }
   // `output` is the full compiler output, for errors that have no line (such as linker errors).
   | { ok: false; diagnostics: Diagnostic[]; output: string };

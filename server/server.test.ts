@@ -38,6 +38,7 @@ import type { Board } from '../src/sim/board.ts';
 import { BOARDS, samePin, serialPins } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { CodeDebugger } from '../src/sim/codeDebugger.ts';
+import { globalVariables } from '../src/sim/declarations.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
 import { PIC18F4550 } from '../src/sim/pic18/chips.ts';
@@ -144,10 +145,11 @@ async function debugFlowchart(board: BoardId, chart: Flowchart, parts: PartConfi
 
 /** Compiles typed code for the debugger, as the Code tab does, and starts a debugger on it. */
 async function debugCode(board: BoardId, source: string, parts: PartConfig[] = []) {
-  const { result } = await post({ board, source, lines: true });
+  const { result } = await post({ board, source, lines: true, symbols: true });
   if (!result.ok) throw new Error(result.output);
   const circuit = new Circuit(BOARDS[board].create(result.hex), parts);
-  const debug = new CodeDebugger(circuit.board, result.lines!);
+  const globals = globalVariables(source, result.symbols);
+  const debug = new CodeDebugger(circuit.board, { lines: result.lines!, globals, functions: result.functions });
   /** Runs until the debugger pauses, up to 5 s of chip time, and says the line it paused at. */
   const untilPaused = () => {
     for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
@@ -159,6 +161,40 @@ async function debugCode(board: BoardId, source: string, parts: PartConfig[] = [
   };
   return { board: circuit.board, debug, lines: result.lines!, untilPaused, step };
 }
+
+/** The watch's variables, by name: globals, then the locals of the function paused in. */
+function watched(debug: CodeDebugger) {
+  const { globals, locals } = debug.readWatch();
+  return {
+    globals: Object.fromEntries(globals.map(({ name, value }) => [name, value])),
+    function: locals?.function,
+    locals: Object.fromEntries((locals?.variables ?? []).map(({ name, value }) => [name, value])),
+  };
+}
+
+// Adds up notes in a for loop, for the variable watch: line 16 works out half once count has its next note. The
+// compiler leaves out a global that nothing reads, and one that nothing changes.
+const ADDING = `
+int count = 0;
+float half;
+byte notes[] = {60, 62, 64};
+char greeting[6] = "hey";
+bool done;
+
+void setup() {
+  greeting[0] = 'H';
+}
+
+void loop() {
+  if (done && half > 1000) count = 0;
+  for (int i = 0; i < 3; i++) {
+    count += notes[i];
+    half = count / 2.0;
+    delay(10);
+  }
+  done = greeting[0] == 'h';
+}
+`;
 
 /** The number of the first line of `source` with `text` on it, after line `after`. */
 function lineWith(source: string, text: string, after = 0): number {
@@ -345,6 +381,41 @@ describe.skipIf(!serverUp)('compile server', () => {
 
   describe.each(BOARD_IDS.filter((id): id is PicBoardId => Object.hasOwn(PIC_CLOCK_HZ, id)))('on the %s', (boardId) => {
     const create = async (source: string) => BOARDS[boardId].create(await compile(boardId, source));
+
+    // Roadmap week 35.
+    test('debugging typed code: the watch shows globals as declared', async () => {
+      const source = `${picHeader(boardId)}
+int count = 0;
+unsigned char notes[] = {60, 62, 64};
+char greeting[4] = "hey";
+
+void main(void) {
+  unsigned char i;
+  greeting[0] = 'H';
+  TRISB = 0;
+  while (1) {
+    for (i = 0; i < 3; i++) {
+      count += notes[i];
+      PORTB = count;
+    }
+    if (greeting[0] == 'h') count = 0;
+  }
+}
+`;
+      const { debug, untilPaused } = await debugCode(boardId, source);
+      debug.breakpoints = new Set([lineWith(source, 'PORTB = count')]);
+      const turns = [0, 1, 2].map(() => {
+        debug.resume();
+        untilPaused();
+        return watched(debug);
+      });
+      expect(turns.map((turn) => turn.globals.count)).toEqual(['60', '122', '186']);
+      expect(turns[0]).toEqual({
+        globals: { count: '60', notes: '{60, 62, 64}', greeting: '"Hey"' },
+        function: undefined,
+        locals: {},
+      });
+    });
 
     // Roadmap week 34.
     test('debugging typed code: Step goes a line at a time, and a breakpoint pauses before its line', async () => {
@@ -1237,6 +1308,31 @@ void main(void) {
       expect(settle().get('buzzer')).toBeCloseTo(440, 0);
       circuit.setInput('button', 0);
       expect(settle().get('buzzer')).toBe(0);
+    });
+
+    // Roadmap week 35.
+    test('debugging typed code: the watch shows globals as declared, and the locals where it paused', async () => {
+      const { debug, untilPaused, step } = await debugCode(boardId, ADDING);
+      debug.breakpoints = new Set([16]);
+      const turns = [0, 1, 2].map(() => {
+        debug.resume();
+        untilPaused();
+        return watched(debug);
+      });
+      expect(turns.map((turn) => [turn.function, turn.locals.i, turn.globals.count])).toEqual([
+        ['loop', '0', '60'],
+        ['loop', '1', '122'],
+        ['loop', '2', '186'],
+      ]);
+      expect(turns[1].globals).toMatchObject({ half: '30', notes: '{60, 62, 64}', greeting: '"Hey"', done: 'false' });
+
+      // Past the loop, i isn't in scope; while running, no locals show.
+      debug.breakpoints = new Set();
+      for (let i = 0; i < 10 && debug.current !== 19; i++) step();
+      expect(watched(debug)).toMatchObject({ function: 'loop', locals: {}, globals: { count: '186', half: '93' } });
+      debug.resume();
+      debug.run(0.01);
+      expect(watched(debug).function).toBeUndefined();
     });
 
     // Roadmap week 33.

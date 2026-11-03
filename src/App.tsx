@@ -9,6 +9,7 @@ import { aroundBoard } from './canvas/routing';
 import { ProjectMenu } from './ProjectMenu';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
+import { WatchPanel } from './editor/WatchPanel';
 import { EXAMPLES, exampleOn, examplesFor, picStarter, type Example } from './examples/examples';
 import { generateArduino } from './flowchart/codegen';
 import { generatePic } from './flowchart/picCodegen';
@@ -23,6 +24,7 @@ import type { PartConfig, PartKind, Point } from './parts/types';
 import type { PinName } from './sim/board';
 import { SerialMonitor } from './SerialMonitor';
 import { BOARDS, samePin, serialPins, type BoardModel } from './sim/boards';
+import { globalVariables } from './sim/declarations';
 import { useCircuit, type Program } from './sim/useCircuit';
 import { change, editingGroup, redo, startHistory, undo, watchEditing, type History } from './history';
 import { keepProject, keptProject, type Project } from './project';
@@ -235,8 +237,8 @@ export function App() {
     setStatus('compiling');
     const debug = view === 'flowchart' ? debugCode() : null;
     try {
-      // The Code tab's program is compiled for the debugger to step through by line.
-      const options = debug ? { symbols: true } : { lines: true };
+      // The Code tab's program is compiled for the debugger to step through by line and watch its variables.
+      const options = debug ? { symbols: true } : { lines: true, symbols: true };
       const result = await compileSketch(debug?.code ?? source, boardId, options);
       // The Code tab's editor marks errors at their lines; in code made from a flowchart they go on blocks instead.
       setDiagnostics(debug ? [] : result.diagnostics);
@@ -246,7 +248,15 @@ export function App() {
           board: boardId,
           hex: result.hex,
           debug: debug ? { blockIds: debug.blockIds, variables } : undefined,
-          code: !debug && result.lines ? { source, lines: result.lines } : undefined,
+          code:
+            !debug && result.lines
+              ? {
+                  source,
+                  lines: result.lines,
+                  globals: globalVariables(source, result.symbols),
+                  functions: result.functions,
+                }
+              : undefined,
         });
         setStatus('running');
       } else {
@@ -501,7 +511,8 @@ export function App() {
       </div>
 
       <div className="workspace">
-        <section className="code">
+        {/* The editor gets shorter while the watch shows under it, so both fit on the screen. */}
+        <section className={view === 'code' && codeRunning && circuit.debug?.watch ? 'code watching' : 'code'}>
           <div className="tabs" role="tablist" aria-label="Program">
             {(['code', 'flowchart'] as const).map((tab) => (
               <button key={tab} role="tab" aria-selected={view === tab} onClick={() => setView(tab)}>
@@ -556,6 +567,9 @@ export function App() {
               onBreakpoints={(lines) => setLineBreakpoints((old) => ({ ...old, [editorId]: lines }))}
               running={codeRunning && circuit.debug ? { line: circuit.debug.line, paused } : null}
             />
+          )}
+          {view === 'code' && codeRunning && circuit.debug?.watch && (
+            <WatchPanel watch={circuit.debug.watch} paused={paused} hasLocals={program?.code?.functions !== undefined} />
           )}
           {status === 'failed' && (
             <div className="problems" role="alert">
