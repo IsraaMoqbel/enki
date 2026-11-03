@@ -169,6 +169,11 @@ export class AvrBoard implements Board {
     return this.cpu.cycles / this.clockHz;
   }
 
+  /** The stack grows down from the top of RAM. */
+  get callDepth(): number {
+    return 0x10000 - this.cpu.SP;
+  }
+
   run(seconds: number): boolean {
     const end = this.cpu.cycles + Math.round(seconds * this.clockHz);
     const marks = this.addressMarks;

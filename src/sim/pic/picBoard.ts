@@ -56,7 +56,7 @@ export interface PicBoardSpec {
 /** What a PIC board is made of, whatever its family: the CPU, and the peripherals the board's methods go through. */
 export interface PicBoardParts {
   /** `pc` is where the next instruction is: in words on a PIC16, in bytes on a PIC18. */
-  cpu: PicCore & { pc: number; step(): void; peek(address: number): number };
+  cpu: PicCore & { pc: number; readonly callDepth: number; step(): void; peek(address: number): number };
   clockHz: number;
   pins: readonly PinInfo[];
   ports: PicPorts;
@@ -122,6 +122,10 @@ export class PicBoardBase implements Board {
 
   get timeSeconds(): number {
     return this.core.cycles / this.clockHz;
+  }
+
+  get callDepth(): number {
+    return this.core.callDepth;
   }
 
   run(seconds: number): boolean {

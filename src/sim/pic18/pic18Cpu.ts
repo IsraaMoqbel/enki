@@ -190,6 +190,11 @@ export class Pic18Cpu implements PicCore {
     return this.sleeping && !this.idle;
   }
 
+  /** How many return addresses are on the stack. */
+  get callDepth(): number {
+    return this.data[STKPTR] & SP;
+  }
+
   /** The return addresses on the stack, from the first pushed. */
   get returnStack(): number[] {
     return [...this.stack.subarray(1, (this.data[STKPTR] & SP) + 1)];

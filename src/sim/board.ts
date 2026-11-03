@@ -77,6 +77,11 @@ export interface Board {
    * the listener returns true, run() stops right there, before that instruction. Null removes the listener.
    */
   onAddress(listener: ((address: number) => boolean) | null, addresses?: readonly number[]): void;
+  /**
+   * How deep in calls the program is: more inside a call, or an interrupt, than where it came from, as the debugger's
+   * Step over and Step out need. On an AVR it counts the bytes on the stack; on a PIC, the return addresses on it.
+   */
+  readonly callDepth: number;
   /** Bytes of the chip's data memory, for reading variables. */
   readMemory(address: number, length: number): Uint8Array;
   level(pin: PinName): PinLevel;

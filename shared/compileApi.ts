@@ -20,8 +20,10 @@ export interface CompileRequest {
   /** Also return where the program's global variables are in memory, for the debugger. */
   symbols?: boolean;
   /**
-   * Compile it for the debugger to step through by line, and return where each line's code is (`lines`). An Arduino
-   * sketch is then compiled with -Og instead of -Os, which leaves too few lines.
+   * Compile it for the debugger to step through by line, and return where each line's code is (`lines`) and its
+   * functions' local variables. An Arduino sketch is then compiled with -Og instead of -Os, which leaves too few lines;
+   * a PIC program without SDCC's induction-variable optimization, which loses some locals. A program that then doesn't
+   * fit the chip is compiled as usual instead (CompileResponse.tooBigToDebug).
    */
   lines?: boolean;
 }
@@ -63,7 +65,8 @@ export type ValueType =
 
 /**
  * A step of a DWARF expression, which says where a local variable is or works its value out; from the compiler's
- * debug information. Registers are numbered as the compiler numbers them: on an AVR, r0–r31 and 32 for SP.
+ * debug information. Registers are numbered as the compiler numbers them: on an AVR, r0–r31 and 32 for SP. A PIC's
+ * locals are at addresses in data memory, a byte a piece when SDCC keeps them in its registers.
  */
 export type DwarfOperation =
   | { op: 'register'; register: number }
@@ -121,8 +124,10 @@ export type CompileResponse =
       symbols?: Record<string, VariableLocation>;
       /** By address, one for each address the program's own lines start at. */
       lines?: LineAddress[];
-      /** With `lines`, an Arduino sketch's functions with their local variables. */
+      /** With `lines`, the program's functions with their local variables. */
       functions?: SketchFunction[];
+      /** With `lines`: the program fits the chip only compiled as usual, so it was, without lines. */
+      tooBigToDebug?: true;
     }
   // `output` is the full compiler output, for errors that have no line (such as linker errors).
   | { ok: false; diagnostics: Diagnostic[]; output: string };

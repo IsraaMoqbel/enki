@@ -25,11 +25,22 @@ export interface CodeWatch {
   locals: { function: string; variables: WatchedVariable[] } | null;
 }
 
+/** A call of one of the program's functions that hasn't returned: how deep in calls it is, and its line. */
+interface Frame {
+  depth: number;
+  line: number | null;
+  /** Where the program last reached a line's start in it. */
+  last: number;
+  /** While the call is at its function's opening line, before the function's prologue has run: the function. */
+  opening: SketchFunction | null;
+}
+
 /**
  * Follows a board running typed code compiled for the debugger (CompileRequest.lines): knows which line runs, pauses
- * at breakpoints, and steps a line at a time. The board tells it each time the program reaches an address a line's
- * code starts at. The program comes to a line there when it's another line than the last, or when it went back to get
- * there, as a loop does for its next turn, so a line whose code is in pieces, as around a call, stops only once.
+ * at breakpoints, and steps a line at a time, over calls or out of them. The board tells it each time the program
+ * reaches an address a line's code starts at, and how deep in calls it is there. The program comes to a line when it's
+ * another line than the last in the same call, or when it went back to get there, as a loop does for its next turn,
+ * so a line whose code is in pieces, as around a call, stops only once.
  */
 export class CodeDebugger {
   /** The line running now, or about to run when paused; null until the program reaches one. */
@@ -44,6 +55,10 @@ export class CodeDebugger {
   private breakpointLines: ReadonlySet<number> = new Set();
   /** Where the program last reached a line's start. */
   private last = -1;
+  /** The calls of the program's functions it's in, outermost first, as far as it has been seen in them. */
+  private readonly frames: Frame[] = [];
+  /** While stepping, the program pauses at the next line it comes to in this many calls or fewer. */
+  private stepFrames = Infinity;
 
   constructor(board: Board, info: CodeDebugInfo) {
     const { lines } = info;
@@ -51,13 +66,31 @@ export class CodeDebugger {
     this.info = info;
     this.codeLines = [...new Set(lines.map(({ line }) => line))].sort((a, b) => a - b);
     const lineAt = new Map(lines.map(({ address, line }) => [address, line]));
+    const starts = new Map((info.functions ?? []).map((function_) => [function_.from, function_]));
     board.onAddress((address) => {
       const line = lineAt.get(address)!;
-      const arrived = line !== this.current || address <= this.last;
+      const depth = board.callDepth;
+      const started = starts.get(address);
+      // Calls that have returned since, and at a function's start, the call before it from the same depth, as
+      // setup()'s before loop()'s.
+      const ended = (frame: Frame) => frame.depth > depth || (started !== undefined && frame.depth === depth);
+      while (this.frames.length && ended(this.frames.at(-1)!)) this.frames.pop();
+      let frame = this.frames.at(-1);
+      if (frame?.opening && depth > frame.depth && address >= frame.opening.from && address < frame.opening.to) {
+        // On an AVR, the function's prologue has saved registers on the stack since its opening line.
+        frame.depth = depth;
+      } else if (!frame || frame.depth !== depth) {
+        frame = { depth, line: null, last: -1, opening: started ?? null };
+        this.frames.push(frame);
+      }
+      if (address !== frame.opening?.from) frame.opening = null;
+      const arrived = line !== frame.line || address <= frame.last;
+      frame.line = line;
+      frame.last = address;
+      this.current = line;
       this.last = address;
       if (!arrived) return false;
-      this.current = line;
-      const stop = this.mode === 'stepping' || this.stops.has(line);
+      const stop = (this.mode === 'stepping' && this.frames.length <= this.stepFrames) || this.stops.has(line);
       if (stop) this.mode = 'paused';
       return stop;
     }, [...lineAt.keys()]);
@@ -88,9 +121,29 @@ export class CodeDebugger {
     this.mode = 'running';
   }
 
-  /** Runs the current line, then pauses before the next one the program comes to. */
+  /** Runs the current line, then pauses before the next one the program comes to, in a function it calls if any. */
   step(): void {
+    this.stepTo(Infinity);
+  }
+
+  /** Runs the current line, and the program's functions it calls, then pauses before the next line in this one. */
+  stepOver(): void {
+    this.stepTo(this.frames.length || Infinity);
+  }
+
+  /** Whether the program is in a function its own code called, which Step out can return from. */
+  get canStepOut(): boolean {
+    return this.frames.length > 1;
+  }
+
+  /** Runs to the end of the function the program is in, then pauses before the next line where it was called from. */
+  stepOut(): void {
+    if (this.canStepOut) this.stepTo(this.frames.length - 1);
+  }
+
+  private stepTo(frames: number): void {
     this.mode = 'stepping';
+    this.stepFrames = frames;
   }
 
   /**

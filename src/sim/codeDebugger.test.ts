@@ -2,19 +2,28 @@ import { expect, test } from 'vitest';
 import type { Board } from './board';
 import { CodeDebugger } from './codeDebugger';
 
-/** A board whose program reaches `path`'s addresses in turn, each run going on until the debugger stops it. */
-function boardFollowing(path: number[]): Board {
+/**
+ * A board whose program reaches `path`'s addresses in turn, each run going on until the debugger stops it. An address
+ * can come with how deep in calls the program is there; otherwise it's 0.
+ */
+function boardFollowing(path: (number | [number, number])[]): Board {
   let listener: ((address: number) => boolean) | null = null;
   let next = 0;
-  return {
+  const board = {
+    callDepth: 0,
     onAddress(heard: typeof listener) {
       listener = heard;
     },
     run() {
-      while (next < path.length) if (listener!(path[next++])) return true;
+      while (next < path.length) {
+        const [address, depth] = [path[next++]].flat();
+        board.callDepth = depth ?? 0;
+        if (listener!(address)) return true;
+      }
       return false;
     },
-  } as unknown as Board;
+  };
+  return board as unknown as Board;
 }
 
 // setup() is lines 2 and 3; loop() is lines 6 to 9, with line 7's code in two pieces, as around a call.
@@ -72,4 +81,66 @@ test('running on without breakpoints follows the line running', () => {
   const debug = new CodeDebugger(boardFollowing([10, 12, 20, 22]), { lines: LINES });
   debug.run(1);
   expect([debug.mode, debug.current]).toEqual(['running', 7]);
+});
+
+// loop() is lines 6 to 9 two bytes deep in calls, and line 7 calls blink(), lines 12 and 13, two bytes deeper; the
+// rest of line 7 runs after it returns.
+const CALLING = [...LINES, { address: 40, line: 12 }, { address: 42, line: 13 }];
+const TURN: [number, number][] = [
+  [20, 2],
+  [22, 2],
+  [40, 4],
+  [42, 4],
+  [24, 2],
+  [26, 2],
+  [28, 2],
+];
+
+function stepping(debug: CodeDebugger, count: number, step: () => void): (number | null)[] {
+  return Array.from({ length: count }, () => {
+    step();
+    debug.run(1);
+    return debug.current;
+  });
+}
+
+test('Step into goes into the program’s own functions, and back to the line after the call', () => {
+  const debug = new CodeDebugger(boardFollowing([...TURN, ...TURN]), { lines: CALLING });
+  expect(stepping(debug, 7, () => debug.step())).toEqual([6, 7, 12, 13, 8, 9, 6]);
+});
+
+test('Step over runs a call as part of its line, and pauses at a breakpoint inside it', () => {
+  const debug = new CodeDebugger(boardFollowing([...TURN, ...TURN, ...TURN]), { lines: CALLING });
+  expect(stepping(debug, 5, () => debug.stepOver())).toEqual([6, 7, 8, 9, 6]);
+  debug.breakpoints = new Set([13]);
+  expect(stepping(debug, 2, () => debug.stepOver())).toEqual([7, 13]);
+});
+
+test('Step out returns to the line after the call, and only from a function the program called', () => {
+  const debug = new CodeDebugger(boardFollowing([...TURN, ...TURN]), { lines: CALLING });
+  expect(stepping(debug, 3, () => debug.step())).toEqual([6, 7, 12]);
+  expect(debug.canStepOut).toBe(true);
+  expect(stepping(debug, 1, () => debug.stepOut())).toEqual([8]);
+  expect(debug.canStepOut).toBe(false);
+  debug.stepOut();
+  expect(debug.mode).toBe('paused');
+});
+
+test('a breakpoint on a line that calls a function pauses there once a turn', () => {
+  const debug = new CodeDebugger(boardFollowing([...TURN, ...TURN]), { lines: CALLING });
+  debug.breakpoints = new Set([7]);
+  // Two turns: after the second pause, the program runs on to its end.
+  expect(stepping(debug, 3, () => debug.resume())).toEqual([7, 7, 9]);
+  expect(debug.mode).toBe('running');
+});
+
+test('a function’s opening line and its body are one call, though its prologue pushes registers between them', () => {
+  // blink() opens at line 11, then its prologue saves two registers: its body, lines 12 and 13, is two bytes deeper.
+  const lines = [...LINES, { address: 38, line: 11 }, { address: 40, line: 12 }, { address: 42, line: 13 }];
+  const blink = { name: 'blink', from: 38, to: 44, frameBase: [], locals: [] };
+  const turn: [number, number][] = [[20, 2], [22, 2], [38, 4], [40, 6], [42, 6], [24, 2], [26, 2], [28, 2]];
+  const debug = new CodeDebugger(boardFollowing([...turn, ...turn]), { lines, functions: [blink] });
+  expect(stepping(debug, 4, () => debug.step())).toEqual([6, 7, 11, 12]);
+  expect(stepping(debug, 1, () => debug.stepOver())).toEqual([13]);
+  expect(stepping(debug, 1, () => debug.stepOut())).toEqual([8]);
 });

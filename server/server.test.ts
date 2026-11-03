@@ -143,23 +143,34 @@ async function debugFlowchart(board: BoardId, chart: Flowchart, parts: PartConfi
   return { circuit, debug: new FlowchartDebugger(circuit.board, { blockIds: generated.blockIds, variables }) };
 }
 
-/** Compiles typed code for the debugger, as the Code tab does, and starts a debugger on it. */
-async function debugCode(board: BoardId, source: string, parts: PartConfig[] = []) {
+/**
+ * Compiles typed code for the debugger, as the Code tab does, and starts a debugger on it, which runs up to `seconds`
+ * of chip time for a step.
+ */
+async function debugCode(board: BoardId, source: string, parts: PartConfig[] = [], seconds = 5) {
   const { result } = await post({ board, source, lines: true, symbols: true });
   if (!result.ok) throw new Error(result.output);
   const circuit = new Circuit(BOARDS[board].create(result.hex), parts);
   const globals = globalVariables(source, result.symbols);
   const debug = new CodeDebugger(circuit.board, { lines: result.lines!, globals, functions: result.functions });
-  /** Runs until the debugger pauses, up to 5 s of chip time, and says the line it paused at. */
+  /** Runs until the debugger pauses, up to `seconds` of chip time, and says the line it paused at. */
   const untilPaused = () => {
-    for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+    for (let i = 0; i < seconds * 20 && debug.mode !== 'paused'; i++) debug.run(0.05);
     return debug.current;
   };
-  const step = () => {
-    debug.step();
+  const stepping = (start: () => void) => () => {
+    start();
     return untilPaused();
   };
-  return { board: circuit.board, debug, lines: result.lines!, untilPaused, step };
+  return {
+    board: circuit.board,
+    debug,
+    lines: result.lines!,
+    untilPaused,
+    step: stepping(() => debug.step()),
+    stepOver: stepping(() => debug.stepOver()),
+    stepOut: stepping(() => debug.stepOut()),
+  };
 }
 
 /** The watch's variables, by name: globals, then the locals of the function paused in. */
@@ -193,6 +204,28 @@ void loop() {
     delay(10);
   }
   done = greeting[0] == 'h';
+}
+`;
+
+// Adds up 1 to n in a function setup() and loop() call, for Step over and Step out: total is 6 after setup(), then
+// grows by 10 and 1 each turn.
+const SUMMING = `
+int total = 0;
+
+int addUp(int times) {
+  int sum = 0;
+  for (int i = 1; i <= times; i++) sum += i;
+  return sum;
+}
+
+void setup() {
+  total = addUp(3);
+}
+
+void loop() {
+  total += addUp(4);
+  delay(1000);
+  total++;
 }
 `;
 
@@ -364,6 +397,27 @@ describe.skipIf(!serverUp)('compile server', () => {
     }
   });
 
+  // Roadmap week 36.
+  test('a sketch that fits the ATtiny85 only compiled as usual runs without the debugger', async () => {
+    // 60 functions like this take about 7 KB of the 8 KB compiled as usual, and over 10 KB with -Og.
+    const steps = Array.from({ length: 60 }, (_, i) => i);
+    const source = `volatile int counter;
+${steps.map((i) => `void step${i}(int v) {
+  long t = millis() + v * ${i + 3}L;
+  if ((t % ${i + 7}) > ${i}) digitalWrite(${i % 5}, HIGH); else digitalWrite(${i % 5}, LOW);
+  counter += (int)(t / ${i + 11});
+}`).join('\n')}
+void setup() {}
+void loop() {
+${steps.map((i) => `  step${i}(analogRead(A1));`).join('\n')}
+}
+`;
+    const { result } = await post({ board: 'attiny85', source, lines: true, symbols: true });
+    expect(result).toMatchObject({ ok: true, tooBigToDebug: true });
+    expect(result.ok && [result.lines, result.functions]).toEqual([undefined, undefined]);
+    expect(result.ok && result.symbols?.counter).toBeDefined();
+  }, 120_000);
+
   test('reports compile errors with their line', async () => {
     const source = 'void setup() {\n  pinModee(13, OUTPUT);\n}\n\nvoid loop() {}\n';
     const { result } = await post({ board: 'uno', source });
@@ -383,7 +437,7 @@ describe.skipIf(!serverUp)('compile server', () => {
     const create = async (source: string) => BOARDS[boardId].create(await compile(boardId, source));
 
     // Roadmap week 35.
-    test('debugging typed code: the watch shows globals as declared', async () => {
+    test('debugging typed code: the watch shows globals as declared, and main()’s locals', async () => {
       const source = `${picHeader(boardId)}
 int count = 0;
 unsigned char notes[] = {60, 62, 64};
@@ -409,12 +463,69 @@ void main(void) {
         untilPaused();
         return watched(debug);
       });
-      expect(turns.map((turn) => turn.globals.count)).toEqual(['60', '122', '186']);
-      expect(turns[0]).toEqual({
-        globals: { count: '60', notes: '{60, 62, 64}', greeting: '"Hey"' },
-        function: undefined,
-        locals: {},
+      expect(turns.map((turn) => [turn.function, turn.locals.i, turn.globals.count])).toEqual([
+        ['main', '0', '60'],
+        ['main', '1', '122'],
+        ['main', '2', '186'],
+      ]);
+      expect(turns[0].globals).toEqual({ count: '60', notes: '{60, 62, 64}', greeting: '"Hey"' });
+    });
+
+    // Roadmap week 36.
+    test('debugging typed code: locals show, Step over runs a call, and Step out returns from one', async () => {
+      const source = `${picHeader(boardId)}
+int total;
+
+int add(int a, int b) {
+  int sum = a + b;
+  return sum;
+}
+
+void main(void) {
+  unsigned char n = 0;
+  unsigned char notes[3] = {60, 62, 64};
+  TRISB = 0;
+  while (1) {
+    total = add(total, notes[n]);
+    n++;
+    if (n == 3) n = 0;
+    PORTB = n;
+  }
+}
+`;
+      const { debug, untilPaused, step, stepOver, stepOut } = await debugCode(boardId, source);
+      const [adding, counting] = [lineWith(source, 'total = add('), lineWith(source, 'n++')];
+      debug.breakpoints = new Set([lineWith(source, 'PORTB = n')]);
+      const turns = [0, 1].map(() => {
+        debug.resume();
+        untilPaused();
+        return watched(debug);
       });
+      expect(turns).toEqual([
+        { globals: { total: '60' }, function: 'main', locals: { n: '1', notes: '{60, 62, 64}' } },
+        { globals: { total: '122' }, function: 'main', locals: { n: '2', notes: '{60, 62, 64}' } },
+      ]);
+
+      debug.breakpoints = new Set([adding]);
+      debug.resume();
+      untilPaused();
+      expect(debug.canStepOut).toBe(false);
+      expect(stepOver()).toBe(counting);
+      expect(watched(debug).globals.total).toBe('186');
+
+      // Into add(): its opening line receives its parameters, which show from the next line.
+      debug.resume();
+      untilPaused();
+      expect(step()).toBe(lineWith(source, 'int add('));
+      expect(debug.canStepOut).toBe(true);
+      expect(watched(debug)).toMatchObject({ function: 'add', locals: { a: null, b: null } });
+      // The PIC14 port keeps half of b only in W, so b may not show.
+      expect(step()).toBe(lineWith(source, 'int sum'));
+      expect(watched(debug).locals.a).toBe('186');
+      expect(step()).toBe(lineWith(source, 'return sum'));
+      expect(watched(debug).locals).toMatchObject({ sum: '246' });
+      expect(stepOut()).toBe(counting);
+      expect([debug.canStepOut, watched(debug).globals.total]).toEqual([false, '246']);
     });
 
     // Roadmap week 34.
@@ -445,22 +556,6 @@ void main(void) {
       debug.resume();
       expect(untilPaused()).toBe(off);
       expect(board.timeSeconds).toBeCloseTo(1.5, 2);
-    });
-
-    test('every C example steps line by line', async () => {
-      for (const example of examplesFor(boardId).filter((e) => !e.flowchart)) {
-        const { parts, code } = exampleOn(example, BOARDS[boardId]);
-        const { debug, lines, step } = await debugCode(boardId, code, parts);
-        const withCode = new Set(lines.map(({ line }) => line));
-        const visited = Array.from({ length: 20 }, () => {
-          const line = step();
-          expect(debug.mode, `${example.name}, after line ${line}`).toBe('paused');
-          return line;
-        });
-        const program = code.split('\n').length;
-        expect(visited.filter((line) => line === null || !withCode.has(line) || line > program), example.name).toEqual([]);
-        expect(new Set(visited).size, `${example.name}: ${visited.join(', ')}`).toBeGreaterThanOrEqual(5);
-      }
     });
 
     test('the starter program blinks RB0 every 500 ms', async () => {
@@ -905,6 +1000,39 @@ void main(void) {
   });
 
   // The same flowcharts on every board, the PICs too.
+  // Roadmap week 36.
+  describe.each(BOARD_IDS)('debugging typed code on the %s', (boardId) => {
+    test('every example’s code steps through: over, into and out', async () => {
+      const examples = examplesFor(boardId).map((example) => ({ example, ...exampleOn(example, BOARDS[boardId]) }));
+      // Two at a time, as the server compiles for one address.
+      const compiled = [];
+      for (let i = 0; i < examples.length; i += 2) {
+        const pair = examples.slice(i, i + 2);
+        // Stepping over loop() where main() calls it, as in a PIC flowchart's code, runs a whole turn of it.
+        compiled.push(...(await Promise.all(pair.map(({ code, parts }) => debugCode(boardId, code, parts, 20)))));
+      }
+      for (const [index, { debug, lines, step, stepOver, stepOut }] of compiled.entries()) {
+        const { example, code } = examples[index];
+        const withCode = new Set(lines.map(({ line }) => line));
+        const program = code.split('\n').length;
+        const expectPaused = (line: number | null) => {
+          expect(debug.mode, `${example.name}, at line ${line}`).toBe('paused');
+          expect(line !== null && withCode.has(line) && line <= program, `${example.name}: line ${line}`).toBe(true);
+          debug.readWatch();
+          return line;
+        };
+        const over = Array.from({ length: 10 }, () => expectPaused(stepOver()));
+        expect(new Set(over).size, `${example.name}: ${over.join(', ')}`).toBeGreaterThanOrEqual(3);
+        // Into one of the program's own functions, if it calls one, and back out.
+        for (let i = 0; i < 30 && !debug.canStepOut; i++) expectPaused(step());
+        if (debug.canStepOut) {
+          expectPaused(stepOut());
+          expect(debug.canStepOut, example.name).toBe(false);
+        }
+      }
+    }, 600_000);
+  });
+
   describe.each(BOARD_IDS)('flowcharts on the %s', (boardId) => {
     const { pin, onBoard, chartOnBoard, wiredToPins, tiny, bare } = onBoardOf(boardId);
 
@@ -1333,6 +1461,29 @@ void main(void) {
       debug.resume();
       debug.run(0.01);
       expect(watched(debug).function).toBeUndefined();
+    });
+
+    // Roadmap week 36.
+    test('debugging typed code: Step over runs a call and a delay, and Step out returns from a call', async () => {
+      const { board, debug, step, stepOver, stepOut, untilPaused } = await debugCode(boardId, SUMMING);
+      const [adding, waiting] = [lineWith(SUMMING, 'total += addUp(4)'), lineWith(SUMMING, 'delay(1000)')];
+      debug.breakpoints = new Set([adding]);
+      debug.resume();
+      expect(untilPaused()).toBe(adding);
+      expect(debug.canStepOut).toBe(false);
+      expect(stepOver()).toBe(waiting);
+      expect(watched(debug).globals.total).toBe('16');
+      const before = board.timeSeconds;
+      expect(stepOver()).toBe(lineWith(SUMMING, 'total++'));
+      expect(board.timeSeconds - before).toBeCloseTo(1, 2);
+
+      // Into addUp(4) on the next turn, then out of it.
+      debug.resume();
+      expect(untilPaused()).toBe(adding);
+      expect(step()).toBeGreaterThan(0);
+      expect([debug.canStepOut, watched(debug).function, watched(debug).locals.times]).toEqual([true, 'addUp', '4']);
+      expect(stepOut()).toBe(waiting);
+      expect([debug.canStepOut, watched(debug).globals.total]).toEqual([false, '27']);
     });
 
     // Roadmap week 33.

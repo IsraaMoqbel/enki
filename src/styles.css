@@ -451,16 +451,24 @@ select {
 
 .debug-controls {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
+/* On a narrow screen whole buttons wrap, not their labels. */
 .debug-controls button {
   padding: 8px 14px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--surface);
   color: var(--text);
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.debug-controls button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* Bare chips (ChipView) */

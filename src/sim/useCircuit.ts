@@ -10,6 +10,10 @@ import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue }
 
 // After the tab was hidden, catch up at most this much chip time in one frame so the page doesn't freeze.
 const MAX_FRAME_SECONDS = 0.05;
+// While a step runs, the chip runs as fast as the browser can for this long each frame, in slices of chip time, so
+// stepping over a delay(1000) takes a moment rather than a second, and millis() still counts all of it.
+const STEP_FRAME_MS = 12;
+const STEP_SLICE_SECONDS = 0.001;
 // The serial monitor keeps this many characters of the newest output.
 const SERIAL_KEEP = 20_000;
 
@@ -20,6 +24,8 @@ export interface Program {
   debug?: DebugInfo;
   /** For typed code compiled for the debugger: the code, where its lines are, and its variables. */
   code?: CodeDebugInfo & { source: string };
+  /** Typed code that only fits the chip compiled as usual, so it runs without the debugger. */
+  tooBigToDebug?: boolean;
 }
 
 export interface DebugState {
@@ -28,6 +34,8 @@ export interface DebugState {
   current: string | null;
   /** The line running now, or about to run when paused, in typed code. */
   line: number | null;
+  /** Whether typed code is in a function its own code called, which Step out can return from. */
+  canStepOut: boolean;
   /** Typed code's variables. */
   watch: CodeWatch | null;
   variables: Record<string, VariableValue>;
@@ -51,7 +59,8 @@ const STOPPED: Frame = { simSeconds: 0, led13: false, outputs: new Map(), levels
 /**
  * Runs `program` in real time with `parts` connected, from reset each time a new program object is passed. Null stops it.
  * Adding, removing or moving parts rewires them without restarting the program. Programs with debug info can be
- * paused, stepped block by block or line by line, and stopped at `breakpoints` (block ids) or `lineBreakpoints`. What
+ * paused, stepped block by block or line by line (a step runs at the browser's full speed), and stopped at
+ * `breakpoints` (block ids) or `lineBreakpoints`. What
  * the program sends from its serial port collects in `serial`, which stays after it stops and empties when the next
  * program starts.
  */
@@ -104,7 +113,10 @@ export function useCircuit(
       const seconds = Math.min((now - last) / 1000, MAX_FRAME_SECONDS);
       last = now;
       const before = running.board.timeSeconds;
-      if (debug) debug.run(seconds);
+      if (debug?.mode === 'stepping') {
+        const until = performance.now() + STEP_FRAME_MS;
+        while (debug.mode === 'stepping' && performance.now() < until) debug.run(STEP_SLICE_SECONDS);
+      } else if (debug) debug.run(seconds);
       else running.board.run(seconds);
       // While paused no chip time passes, so a dimmed LED would show only its level at that instant. Keep the last
       // measurement instead.
@@ -119,6 +131,7 @@ export function useCircuit(
           mode: debug.mode,
           current: debug instanceof FlowchartDebugger ? debug.current : null,
           line: debug instanceof CodeDebugger ? debug.current : null,
+          canStepOut: debug instanceof CodeDebugger && debug.canStepOut,
           watch: debug instanceof CodeDebugger ? debug.readWatch() : null,
           variables: debug instanceof FlowchartDebugger ? debug.readVariables() : {},
           inputs: Object.fromEntries(running.inputs),
@@ -154,6 +167,13 @@ export function useCircuit(
     pause: () => debuggerRef.current?.pause(),
     resume: () => debuggerRef.current?.resume(),
     step: () => debuggerRef.current?.step(),
+    // Flowcharts step block by block, without calls to step over or out of.
+    stepOver: () => {
+      if (debuggerRef.current instanceof CodeDebugger) debuggerRef.current.stepOver();
+    },
+    stepOut: () => {
+      if (debuggerRef.current instanceof CodeDebugger) debuggerRef.current.stepOut();
+    },
   };
 }
 

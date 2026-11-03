@@ -118,6 +118,8 @@ export function App() {
   );
   const circuit = useCircuit(program, parts, breakpoints, runningBreakpoints);
   const paused = circuit.debug?.mode === 'paused';
+  // Paused, no chip time passes; a step runs faster than real time. Either way a buzzer's sound would be wrong.
+  const audible = soundOn && (!circuit.debug || circuit.debug.mode === 'running');
   const pausedLine = codeRunning && paused ? circuit.debug?.line : null;
   const examples = examplesFor(boardId);
   const edited = !opened || flowchart !== opened.flowchart || parts !== opened.parts || source !== opened.code;
@@ -248,6 +250,7 @@ export function App() {
           board: boardId,
           hex: result.hex,
           debug: debug ? { blockIds: debug.blockIds, variables } : undefined,
+          tooBigToDebug: result.tooBigToDebug,
           code:
             !debug && result.lines
               ? {
@@ -492,12 +495,37 @@ export function App() {
         {status === 'running' && circuit.debug && (
           <span className="debug-controls">
             {paused ? <button onClick={circuit.resume}>Continue</button> : <button onClick={circuit.pause}>Pause</button>}
-            <button
-              onClick={circuit.step}
-              title={`Run the highlighted ${program?.code ? 'line' : 'block'}, then pause before the next one`}
-            >
-              Step
-            </button>
+            {program?.code ? (
+              <>
+                <button
+                  onClick={circuit.stepOver}
+                  title="Run the highlighted line, and any function of the program’s it calls, then pause before the next line"
+                >
+                  Step over
+                </button>
+                <button
+                  onClick={circuit.step}
+                  title="Run the highlighted line, then pause before the next one, inside a function of the program’s it calls"
+                >
+                  Step into
+                </button>
+                <button
+                  onClick={circuit.stepOut}
+                  disabled={!circuit.debug.canStepOut}
+                  title={
+                    circuit.debug.canStepOut
+                      ? 'Run to the end of this function, then pause where it was called from'
+                      : 'Step out returns from a function the program’s own code called, such as one setup() calls'
+                  }
+                >
+                  Step out
+                </button>
+              </>
+            ) : (
+              <button onClick={circuit.step} title="Run the highlighted block, then pause before the next one">
+                Step
+              </button>
+            )}
           </span>
         )}
         <span className="status">
@@ -523,8 +551,10 @@ export function App() {
           <p className="tab-note">
             {view === 'code' && program?.code && !codeRunning
               ? 'The code has changed since it ran. Run it again to step through it.'
-              : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : 'C program'} below.`}
-            {view === 'code' && ' Click left of a line’s number, or press F9, to pause there.'}
+              : view === 'code' && program?.tooBigToDebug
+                ? `Compiled for the debugger, this ${arduino ? 'sketch' : 'C program'} doesn’t fit the ${board.name}, so it runs without pausing or stepping.`
+                : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : 'C program'} below.`}
+            {view === 'code' && !program?.tooBigToDebug && ' Click left of a line’s number, or press F9, to pause there.'}
           </p>
           {view === 'flowchart' ? (
             <FlowchartEditor
@@ -602,7 +632,7 @@ export function App() {
               <PartVisual
                 part={part}
                 output={circuit.outputs.get(part.id)}
-                soundOn={soundOn && !paused}
+                soundOn={audible}
                 onInput={(value) => circuit.setInput(part.id, value)}
                 onTurn={(value) => {
                   changePart({ ...part, value });

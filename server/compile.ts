@@ -15,6 +15,7 @@ import {
   type VariableLocation,
 } from '../shared/compileApi.ts';
 import { AVR_DATA_OFFSET, parseFunctions } from './dwarf.ts';
+import { parsePicFunctions } from './picLocals.ts';
 
 /** Arduino boards, by the FQBN arduino-cli compiles for. */
 const FQBN: Record<Exclude<BoardId, PicBoardId>, string> = {
@@ -72,12 +73,22 @@ export function isBoardId(value: unknown): value is BoardId {
 /**
  * Compiles a program for `board`: an Arduino sketch with arduino-cli, or a C program for a PIC with SDCC. Compile
  * errors are a normal result; it throws only if the compiler can't run. With `symbols`, also returns where the
- * program's global variables are in memory; with `lines`, compiles it for the debugger and returns where its lines are.
+ * program's global variables are in memory; with `lines`, compiles it for the debugger and returns where its lines
+ * and local variables are. A program that only fits the chip compiled as usual is compiled so, without them.
  */
 export async function compileSketch(source: string, board: BoardId, options: CompileOptions = {}): Promise<CompileResponse> {
   const { symbols = false, lines = false } = options;
-  return isPic(board) ? compilePic(source, board, symbols, lines) : compileArduino(source, board, symbols, lines);
+  const compile = (debug: boolean) =>
+    isPic(board) ? compilePic(source, board, symbols, debug) : compileArduino(source, board, symbols, debug);
+  const result = await compile(lines);
+  if (result.ok || !lines || !TOO_BIG.test(result.output)) return result;
+  const usual = await compile(false);
+  return usual.ok ? { ...usual, tooBigToDebug: true } : usual;
 }
+
+/** What arduino-cli, avr-gcc's linker and gplink say of a program that doesn't fit the chip's program memory or RAM. */
+const TOO_BIG =
+  /Sketch too big|section exceeds available space|Not enough memory|will not fit in region|overflowed by|No target memory available/;
 
 function isPic(board: BoardId): board is PicBoardId {
   return Object.hasOwn(PIC_CLOCK_HZ, board);
@@ -153,7 +164,8 @@ export function parseLines(output: string): LineAddress[] {
 
 /**
  * Compiles a C program for a PIC with SDCC, together with Enki's runtime (server/pic), then assembles and links it
- * with gputils. Its lines come from gplink's listing (see parsePicLines), so it compiles the same for the debugger.
+ * with gputils. For the debugger, its lines come from gplink's listing (see parsePicLines), and its local variables
+ * from SDCC's notes (see picDebugOptions).
  */
 async function compilePic(source: string, board: PicBoardId, symbols: boolean, lines: boolean): Promise<CompileResponse> {
   const processor = PIC_PROCESSOR[board];
@@ -161,7 +173,8 @@ async function compilePic(source: string, board: PicBoardId, symbols: boolean, l
   const workDir = await mkdtemp(join(tmpdir(), 'enki-'));
   try {
     await writeFile(join(workDir, 'sketch.c'), source);
-    const compiled = await run(SDCC, [...sdccOptions(board), '-S', 'sketch.c'], workDir);
+    const debug = lines ? picDebugOptions(board) : [];
+    const compiled = await run(SDCC, [...sdccOptions(board), ...debug, '-S', 'sketch.c'], workDir);
     const diagnostics = parseSdccDiagnostics(compiled.output);
     if (compiled.failed) return { ok: false, diagnostics, output: compiled.output };
     // Assembly errors can come from the program's own inline assembly, and link errors from running out of memory.
@@ -177,18 +190,23 @@ async function compilePic(source: string, board: PicBoardId, symbols: boolean, l
     const linked = await run(GPLINK, ['-w', '-m', '-s', lkr, '-I', sdccLibrary, '-o', 'sketch.hex', ...objects], workDir);
     if (linked.failed) return { ok: false, diagnostics, output: explainLinkError(linked.output, board) };
     const read = (file: string) => readFile(join(workDir, file), 'utf8');
-    const [hex, map, assembly, listing] = await Promise.all([
+    const [hex, map, assembly, listing, dump] = await Promise.all([
       read('sketch.hex'),
-      symbols ? read('sketch.map') : null,
-      symbols ? read('sketch.asm') : null,
+      read('sketch.map'),
+      read('sketch.asm'),
       lines ? read('sketch.lst') : null,
+      lines ? read('sketch.dumprassgn') : null,
     ]);
+    const sketchLines = listing !== null ? parsePicLines(listing) : null;
     return {
       ok: true,
       hex,
       diagnostics,
-      ...(map !== null && assembly !== null && { symbols: parsePicSymbols(map, assembly) }),
-      ...(listing !== null && { lines: parsePicLines(listing) }),
+      ...(symbols && { symbols: parsePicSymbols(map, assembly) }),
+      ...(sketchLines && {
+        lines: sketchLines,
+        functions: parsePicFunctions(dump!, assembly, map, sketchLines, isPic18(board)),
+      }),
     };
   } finally {
     await rm(workDir, { recursive: true, force: true });
@@ -230,6 +248,17 @@ function sdccOptions(board: PicBoardId): string[] {
   const clock = `-D_XTAL_FREQ=${PIC_CLOCK_HZ[board]}`;
   const port = isPic18(board) ? ['-mpic16'] : ['-mpic14', '--no-pcode-opt'];
   return [...port, `-p${PIC_PROCESSOR[board]}`, '--no-warn-non-free', '-I', include, clock];
+}
+
+/**
+ * SDCC's options for compiling a program for the debugger, which write where its local variables are (see
+ * parsePicFunctions): --dump-i-code writes SDCC's intermediate code with notes of the registers each is in, and on
+ * the PIC14 port --debug-xtra writes in the assembly the name each of those registers ends up with. Neither changes
+ * the code. --noinduction does, a little: induction-variable optimization moves a local that counts in a loop, such as
+ * `n++`, into a temporary without its name.
+ */
+function picDebugOptions(board: PicBoardId): string[] {
+  return ['--dump-i-code', '--noinduction', ...(isPic18(board) ? [] : ['--debug-xtra'])];
 }
 
 /** The objects every program for a board links, from its library folder: its registers, and a PIC18's start-up code. */

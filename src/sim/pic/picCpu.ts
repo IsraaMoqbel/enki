@@ -153,6 +153,11 @@ export class PicCpu implements PicCore {
     return this.sleeping;
   }
 
+  /** How many return addresses are on the stack, counting round again after 8 as the stack does. */
+  get callDepth(): number {
+    return this.stackPointer;
+  }
+
   /** What data address `address` holds, without the side effects of a read hook: 0 for an unimplemented one. */
   peek(address: number): number {
     const home = this.home[checkAddress(address)];
