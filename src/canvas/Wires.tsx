@@ -1,8 +1,17 @@
-import { useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { partPins } from '../parts/partTypes';
+import {
+  useMemo,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
+import { boardPinsUsed, partPins } from '../parts/partTypes';
 import type { PartConfig, Point } from '../parts/types';
 import type { PinName } from '../sim/board';
-import { partPinSpots, wireMiddle, wirePath, type PinSpot } from './pins';
+import type { BoardModel } from '../sim/boards';
+import type { Size } from './layout';
+import { partPinSpots, wireEnds, wireMiddle, wirePath, wiresOf, type CanvasWire, type PinSpot } from './pins';
+import { halfway, roundedPath, routeWires } from './routing';
 
 /** What connecting a part's pin to a board pin would mean: why it can't, or something worth knowing. */
 export interface PinCheck {
@@ -13,14 +22,21 @@ export interface PinCheck {
 interface Props {
   /** Every part, at the position it's drawn at. */
   parts: readonly PartConfig[];
+  /** The parts' frames, drawn between the wires and the pins' dots, so wires run behind parts. */
+  children: ReactNode;
+  boardSize: Size;
   /** The board's pins that parts can be wired to, by name. */
   boardSpots: ReadonlyMap<PinName, PinSpot>;
+  /** The board's I2C pins, which an LCD on I2C is wired to, if it has them. */
+  i2c: BoardModel['i2c'];
   zoom: number;
   /** The canvas position under a point in the window. */
   toCanvas: (clientX: number, clientY: number) => Point;
   check: (part: PartConfig, pinId: string, to: PinName) => PinCheck;
   /** Wires a part's pin to a board pin, or unplugs it (null). */
   onWire: (partId: string, pinId: string, to: PinName | null) => void;
+  /** The selected part, whose wires stand out. */
+  selectedPart: string | null;
   onSelectPart: (id: string) => void;
   /** The selected wire, as "<part id> <part pin id>". */
   selected: string | null;
@@ -40,11 +56,13 @@ interface Dragging {
 }
 
 /**
- * The wires between parts' pins and the board's, over the parts. Each part pin has a dot to drag a wire from; it snaps
- * to a board pin near the pointer, which says why if the part's pin can't go there. A wire is selected by clicking it
- * (or with Tab), and unplugged with Delete or its × button.
+ * The wires between parts' pins and the board's, routed round the board (see routeWires). Each part pin has a dot to
+ * drag a wire from; it snaps to a board pin near the pointer, which says why if the part's pin can't go there. A wire
+ * is selected by clicking it (or with Tab), and unplugged with Delete or its × button. A board pin that more than one
+ * part uses has a ring round it.
  */
-export function Wires({ parts, boardSpots, zoom, toCanvas, check, onWire, onSelectPart, selected, onSelectWire }: Props) {
+export function Wires(props: Props) {
+  const { parts, boardSpots, zoom, toCanvas, check, onWire, onSelectPart, selected, onSelectWire } = props;
   const [dragging, setDragging] = useState<Dragging | null>(null);
 
   /** The nearest board pin within SNAP of `point`, if any. */
@@ -82,64 +100,96 @@ export function Wires({ parts, boardSpots, zoom, toCanvas, check, onWire, onSele
     update(event.nativeEvent);
   }
 
-  function onWireKey(event: ReactKeyboardEvent, part: PartConfig, pinId: string) {
+  function onWireKey(event: ReactKeyboardEvent, wire: CanvasWire) {
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
-      onWire(part.id, pinId, null);
+      onWire(wire.part.id, wire.pinId, null);
       onSelectWire(null);
     } else if (event.key === 'Escape') {
       onSelectWire(null);
     }
   }
 
-  // Each part pin's dot, and its wire if it's wired to a pin the board has.
-  type Handle = { key: string; part: PartConfig; pinId: string; label: string; at: PinSpot; wired: boolean };
-  const handles: Handle[] = [];
-  const wires: { key: string; part: PartConfig; pinId: string; label: string; from: PinSpot; to: PinSpot; pin: PinName }[] = [];
-  for (const part of parts) {
+  // Each part pin's dot, and its wire, but the one being dragged; and which parts use each board pin.
+  const handles = parts.flatMap((part) => {
     const spots = partPinSpots(part);
-    for (const partPin of partPins(part)) {
-      const key = `${part.id} ${partPin.id}`;
-      const at = spots.get(partPin.id)!;
-      const pin = part.pins[partPin.id];
-      const to = pin === undefined ? undefined : boardSpots.get(pin);
-      handles.push({ key, part, pinId: partPin.id, label: partPin.label, at, wired: pin !== undefined });
-      if (to && !(dragging?.part.id === part.id && dragging.pinId === partPin.id)) {
-        wires.push({ key, part, pinId: partPin.id, label: partPin.label, from: at, to, pin });
-      }
+    return partPins(part).map((partPin) => {
+      const name = `${part.name}’s ${partPin.label === 'Pin' ? 'pin' : partPin.label}`;
+      return { key: `${part.id} ${partPin.id}`, part, pinId: partPin.id, name, at: spots.get(partPin.id)! };
+    });
+  });
+  // Routed again only as parts move or are wired, not each time a running program's parts change what they show.
+  const draggedKey = dragging && `${dragging.part.id} ${dragging.pinId}`;
+  const drawn = useMemo(() => {
+    const wires = wiresOf(parts, boardSpots, props.i2c).filter((wire) => wire.key !== draggedKey);
+    const routes = routeWires(wires.map(wireEnds), props.boardSize);
+    // A wire that can't go round the board, as from a part on it, is drawn straight.
+    return wires.map((wire, i) => {
+      const route = routes[i];
+      const path = route ? roundedPath(route) : wirePath(wire.from, wire.to);
+      return { ...wire, path, middle: route ? halfway(route) : wireMiddle(wire.from, wire.to) };
+    });
+  }, [parts, boardSpots, props.i2c, props.boardSize, draggedKey]);
+  const users = new Map<PinName, string[]>();
+  for (const part of parts) {
+    for (const pin of new Set(boardPinsUsed(part, { i2c: props.i2c }))) {
+      users.set(pin, [...(users.get(pin) ?? []), part.name]);
     }
   }
-  const chosen = wires.find((wire) => wire.key === selected);
-  const middle = chosen && wireMiddle(chosen.from, chosen.to);
+  const chosen = drawn.find((wire) => wire.key === selected && !wire.fixed);
   const target = dragging?.target ? boardSpots.get(dragging.target)! : null;
   const targetCheck = dragging?.target ? check(dragging.part, dragging.pinId, dragging.target) : null;
-  // The pin's name on a part: "led1’s pin", "sensor1’s TRIG".
-  const pinOf = (part: PartConfig, label: string) => `${part.name}’s ${label === 'Pin' ? 'pin' : label}`;
+  const shared = [...users].filter(([pin, names]) => names.length > 1 && boardSpots.has(pin));
 
   return (
     <>
       <svg className="canvas-wires" width={1} height={1}>
-        {wires.map(({ key, part, pinId, label, from, to, pin }) => (
-          <g key={key} className={key === selected ? 'wire selected' : 'wire'}>
-            <path className="wire-line" d={wirePath(from, to)} />
-            <path
-              className="wire-hit"
-              d={wirePath(from, to)}
-              tabIndex={0}
-              role="button"
-              aria-label={`Wire from ${pinOf(part, label)} to pin ${pin}. Delete unplugs it.`}
-              onPointerDown={(event) => {
-                event.stopPropagation();
-                onSelectPart(part.id);
-                onSelectWire(key);
-              }}
-              onFocus={() => onSelectWire(key)}
-              onKeyDown={(event) => onWireKey(event, part, pinId)}
-            >
-              <title>{`${pinOf(part, label)} → ${pin}`}</title>
-            </path>
-          </g>
-        ))}
+        {drawn.map((wire) => {
+          const classes = ['wire'];
+          if (wire.key === selected) classes.push('selected');
+          if (wire.part.id === props.selectedPart) classes.push('mine');
+          if (wire.fixed) classes.push('fixed');
+          return (
+            <g key={wire.key} className={classes.join(' ')}>
+              <path className="wire-line" d={wire.path} />
+              {wire.fixed ? (
+                <path className="wire-hit" d={wire.path} onPointerDown={(event) => event.stopPropagation()}>
+                  <title>{`${wire.name} → ${wire.pin}: an LCD on I2C uses the board’s SDA and SCL pins`}</title>
+                </path>
+              ) : (
+                <path
+                  className="wire-hit"
+                  d={wire.path}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`Wire from ${wire.name} to pin ${wire.pin}. Delete unplugs it.`}
+                  onPointerDown={(event) => {
+                    event.stopPropagation();
+                    onSelectPart(wire.part.id);
+                    onSelectWire(wire.key);
+                  }}
+                  onFocus={() => onSelectWire(wire.key)}
+                  onKeyDown={(event) => onWireKey(event, wire)}
+                >
+                  <title>{`${wire.name} → ${wire.pin}`}</title>
+                </path>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+
+      {props.children}
+
+      <svg className="canvas-wires" width={1} height={1}>
+        {shared.map(([pin, names]) => {
+          const spot = boardSpots.get(pin)!;
+          return (
+            <circle key={pin} className="pin-shared" cx={spot.x} cy={spot.y} r={7}>
+              <title>{`Pin ${pin} is used by ${names.slice(0, -1).join(', ')} and ${names.at(-1)}`}</title>
+            </circle>
+          );
+        })}
 
         {dragging && (
           <>
@@ -159,27 +209,30 @@ export function Wires({ parts, boardSpots, zoom, toCanvas, check, onWire, onSele
           </>
         )}
 
-        {handles.map(({ key, part, pinId, label, at, wired }) => (
-          <g key={key} className={wired ? 'pin-handle wired' : 'pin-handle'}>
-            <circle className="pin-dot" cx={at.x} cy={at.y} r={wired ? 3 : 4} />
-            <circle
-              className="pin-grab"
-              cx={at.x}
-              cy={at.y}
-              r={Math.max(7, 10 / zoom)}
-              onPointerDown={(event) => startWire(event, part, pinId, at)}
-            >
-              <title>{`${pinOf(part, label)}${wired ? ` → ${part.pins[pinId]}` : ''}: drag to a board pin`}</title>
-            </circle>
-          </g>
-        ))}
+        {handles.map(({ key, part, pinId, name, at }) => {
+          const wired = part.pins[pinId] !== undefined;
+          return (
+            <g key={key} className={wired ? 'pin-handle wired' : 'pin-handle'}>
+              <circle className="pin-dot" cx={at.x} cy={at.y} r={wired ? 3 : 4} />
+              <circle
+                className="pin-grab"
+                cx={at.x}
+                cy={at.y}
+                r={Math.max(7, 10 / zoom)}
+                onPointerDown={(event) => startWire(event, part, pinId, at)}
+              >
+                <title>{`${name}${wired ? ` → ${part.pins[pinId]}` : ''}: drag to a board pin`}</title>
+              </circle>
+            </g>
+          );
+        })}
 
         {chosen && (
           <g
             className="wire-unplug"
             role="button"
-            aria-label={`Unplug ${pinOf(chosen.part, chosen.label)}`}
-            transform={`translate(${middle!.x} ${middle!.y}) scale(${1 / zoom})`}
+            aria-label={`Unplug ${chosen.name}`}
+            transform={`translate(${chosen.middle.x} ${chosen.middle.y}) scale(${1 / zoom})`}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={() => {
               onWire(chosen.part.id, chosen.pinId, null);

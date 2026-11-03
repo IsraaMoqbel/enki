@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'vitest';
 import { BOARD_IDS } from '../../shared/compileApi';
+import { boardSize, placeParts } from '../canvas/layout';
+import { boardPinSpots, wireEnds, wiresOf } from '../canvas/pins';
+import { aroundBoard, routeWires } from '../canvas/routing';
 import { validateChart } from '../flowchart/validate';
-import { partPins } from '../parts/partTypes';
+import { usesI2c } from '../parts/lcd';
+import { boardPinsUsed, isWired, partPins } from '../parts/partTypes';
 import { BOARDS } from '../sim/boards';
 import { EXAMPLES, exampleOn, examplesFor } from './examples';
 
@@ -34,5 +38,18 @@ describe.each(onBoards)('%s on the %s', (_name, id, example) => {
     const problems = validateChart(flowchart, board, parts);
     expect([...problems.blocks.values(), ...problems.variables.values(), ...problems.parts.values()]).toEqual([]);
     expect(code).toContain(board.language === 'c' ? 'void main(void)' : 'void setup()');
+  });
+
+  // Roadmap week 31.
+  test('it opens wired, its parts placed round the board in the order of their pins, and no wire crosses the board', () => {
+    const spots = boardPinSpots(board);
+    const size = boardSize(board);
+    const rank = (part: (typeof parts)[number]) => aroundBoard(spots.get(boardPinsUsed(part, board)[0])!, size);
+    const placed = placeParts(parts, size, rank);
+    const wires = wiresOf(placed, spots, board.i2c);
+    const count = parts.reduce((sum, part) => sum + (usesI2c(part) ? 2 : partPins(part).length), 0);
+    expect(parts.every(isWired)).toBe(true);
+    expect(wires).toHaveLength(count);
+    expect(routeWires(wires.map(wireEnds), size).filter((route) => !route)).toEqual([]);
   });
 });

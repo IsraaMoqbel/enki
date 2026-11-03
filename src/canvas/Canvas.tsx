@@ -10,6 +10,7 @@ import {
 import { PART_TYPES } from '../parts/partTypes';
 import type { PartConfig, PartKind, Point } from '../parts/types';
 import type { PinName } from '../sim/board';
+import type { BoardModel } from '../sim/boards';
 import { FRAME, GRID, contentBounds, frameSize, pictureSize, snap, type Size } from './layout';
 import type { PinSpot } from './pins';
 import { Wires, type PinCheck } from './Wires';
@@ -21,6 +22,8 @@ interface Props {
   boardSize: Size;
   /** The board's pins that parts can be wired to, by name, and where they are. */
   boardSpots: ReadonlyMap<PinName, PinSpot>;
+  /** The board's I2C pins, if it has them. */
+  i2c: BoardModel['i2c'];
   /** Every part, each with its position (see placeParts). */
   parts: readonly PartConfig[];
   /** The part whose settings show, by id. */
@@ -316,54 +319,58 @@ export function Canvas(props: Props) {
           <div className="canvas-board" style={{ width: boardSize.width, height: boardSize.height }}>
             {board}
           </div>
-          {drawn.map((part) => {
-            const at = part.at!;
-            const size = frameSize(part.kind);
-            const type = PART_TYPES[part.kind];
-            const pins = props.pins(part);
-            const classes = ['canvas-part'];
-            if (part.id === selected) classes.push('selected');
-            if (warnings.has(part.id)) classes.push('warning');
-            if (moving?.id === part.id) classes.push('moving');
-            return (
-              <div
-                key={part.id}
-                className={classes.join(' ')}
-                style={{ left: at.x, top: at.y, width: size.width, height: size.height, padding: FRAME.padding }}
-                tabIndex={0}
-                role="group"
-                aria-label={`${part.name}, ${type.name}${pins ? `, ${pins}` : ''}. Arrow keys move it.`}
-                title={`${part.name}: ${type.name}${pins ? `, ${pins}` : ''}`}
-                onPointerDown={(event) => startMove(event, part)}
-                onFocus={(event) => {
-                  if (event.target === event.currentTarget) keyGroup.current = {};
-                  onSelect(part.id);
-                }}
-                onKeyDown={(event) => onPartKey(event, part)}
-              >
-                <div className="canvas-part-name" style={{ height: FRAME.name }}>
-                  <strong>{part.name}</strong> {pins}
-                </div>
-                <div className="canvas-part-picture" style={pictureSize(part.kind)}>
-                  {props.picture(part)}
-                </div>
-                <div className="canvas-part-reading" style={{ height: FRAME.reading }}>
-                  {props.reading(part)}
-                </div>
-              </div>
-            );
-          })}
           <Wires
             parts={drawn}
+            boardSize={boardSize}
             boardSpots={boardSpots}
+            i2c={props.i2c}
             zoom={view.zoom}
             toCanvas={(x, y) => toCanvas(x, y, latest.current)}
             check={props.checkPin}
             onWire={props.onWire}
+            selectedPart={selected}
             onSelectPart={onSelect}
             selected={selectedWire}
             onSelectWire={setSelectedWire}
-          />
+          >
+            {drawn.map((part) => {
+              const at = part.at!;
+              const size = frameSize(part.kind);
+              const type = PART_TYPES[part.kind];
+              const pins = props.pins(part);
+              const classes = ['canvas-part'];
+              if (part.id === selected) classes.push('selected');
+              if (warnings.has(part.id)) classes.push('warning');
+              if (moving?.id === part.id) classes.push('moving');
+              return (
+                <div
+                  key={part.id}
+                  className={classes.join(' ')}
+                  style={{ left: at.x, top: at.y, width: size.width, height: size.height, padding: FRAME.padding }}
+                  tabIndex={0}
+                  role="group"
+                  aria-label={`${part.name}, ${type.name}${pins ? `, ${pins}` : ''}. Arrow keys move it.`}
+                  title={`${part.name}: ${type.name}${pins ? `, ${pins}` : ''}`}
+                  onPointerDown={(event) => startMove(event, part)}
+                  onFocus={(event) => {
+                    if (event.target === event.currentTarget) keyGroup.current = {};
+                    onSelect(part.id);
+                  }}
+                  onKeyDown={(event) => onPartKey(event, part)}
+                >
+                  <div className="canvas-part-name" style={{ height: FRAME.name }}>
+                    <strong>{part.name}</strong> {pins}
+                  </div>
+                  <div className="canvas-part-picture" style={pictureSize(part.kind)}>
+                    {props.picture(part)}
+                  </div>
+                  <div className="canvas-part-reading" style={{ height: FRAME.reading }}>
+                    {props.reading(part)}
+                  </div>
+                </div>
+              );
+            })}
+          </Wires>
         </div>
 
         <div className="canvas-zoom" onPointerDown={(event) => event.stopPropagation()}>

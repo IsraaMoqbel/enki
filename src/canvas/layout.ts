@@ -10,12 +10,13 @@ export interface Size {
   height: number;
 }
 
-interface Rect extends Point, Size {}
+export interface Rect extends Point, Size {}
 
 /** Parts snap to this grid as they're dragged, and the arrow keys move them this far. */
 export const GRID = 10;
-/** The room left between parts, and between a part and the board, when Enki places them. */
+/** The room left between parts when Enki places them, and between a part and the board, where wires run. */
 const GAP = 20;
+const BOARD_GAP = 40;
 /** Parts go in columns right of the board, starting a new one past this height or the board's, whichever is more. */
 const COLUMN_HEIGHT = 480;
 
@@ -75,29 +76,37 @@ function near(a: Rect, b: Rect, gap: number): boolean {
   return a.x < b.x + b.width + gap && b.x < a.x + a.width + gap && a.y < b.y + b.height + gap && b.y < a.y + a.height + gap;
 }
 
-/** The first spot for a frame of `size` that's clear of `taken`: in columns right of the board, each top to bottom. */
+/**
+ * The first spot for a frame of `size` that's clear of `taken` (the board, then parts): in columns right of the board,
+ * each top to bottom.
+ */
 function freeSpot(size: Size, taken: readonly Rect[], board: Size): Point {
   const bottom = Math.max(board.height, COLUMN_HEIGHT);
-  for (let x = Math.ceil((board.width + GAP) / GRID) * GRID; ; x += GRID) {
+  for (let x = Math.ceil((board.width + BOARD_GAP) / GRID) * GRID; ; x += GRID) {
     for (let y = 0; y === 0 || y + size.height <= bottom; y += GRID) {
-      if (!taken.some((rect) => near(rect, { x, y, ...size }, GAP))) return { x, y };
+      const spot = { x, y, ...size };
+      if (!near(taken[0], spot, BOARD_GAP) && !taken.slice(1).some((rect) => near(rect, spot, GAP))) return { x, y };
     }
   }
 }
 
 /**
  * The parts, each with a position: those without one (from an example, or a project saved before the canvas) get a
- * spot clear of the board and the other parts, in the order they're listed. The same array if every part has one.
+ * spot clear of the board and the other parts, in the order of `rank` (lowest first), else as they're listed. The
+ * same array if every part has one.
  */
-export function placeParts(parts: readonly PartConfig[], board: Size): PartConfig[] {
+export function placeParts(parts: readonly PartConfig[], board: Size, rank?: (part: PartConfig) => number): PartConfig[] {
   if (parts.every((part) => part.at)) return parts as PartConfig[];
   const taken: Rect[] = [{ x: 0, y: 0, ...board }, ...parts.filter((p) => p.at).map((p) => frameAt(p, p.at!))];
-  return parts.map((part) => {
-    if (part.at) return part;
+  const unplaced = parts.filter((part) => !part.at);
+  if (rank) unplaced.sort((a, b) => rank(a) - rank(b));
+  const placed = new Map<PartConfig, Point>();
+  for (const part of unplaced) {
     const at = freeSpot(frameSize(part.kind), taken, board);
     taken.push(frameAt(part, at));
-    return { ...part, at };
-  });
+    placed.set(part, at);
+  }
+  return parts.map((part) => (part.at ? part : { ...part, at: placed.get(part)! }));
 }
 
 /** The parts, without the positions of those that would be on the board, so placeParts finds them room. */

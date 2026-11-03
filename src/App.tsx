@@ -5,6 +5,7 @@ import { BoardView } from './BoardView';
 import { Canvas } from './canvas/Canvas';
 import { boardSize, clearOfBoard, placeParts } from './canvas/layout';
 import { boardPinSpots } from './canvas/pins';
+import { aroundBoard } from './canvas/routing';
 import { ProjectMenu } from './ProjectMenu';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
@@ -119,9 +120,16 @@ export function App() {
   );
   const size = useMemo(() => boardSize(board), [board]);
   const boardSpots = useMemo(() => boardPinSpots(board), [board]);
+  // Parts Enki places go in the order of the board pins they're wired to, round the board, so their wires don't cross.
+  const rankByPin = useMemo(() => {
+    return (part: PartConfig) => {
+      const pin = boardPinsUsed(part, board).find((name) => boardSpots.has(name));
+      return pin === undefined ? Infinity : aroundBoard(boardSpots.get(pin)!, size);
+    };
+  }, [board, boardSpots, size]);
   // Every part with its place on the canvas. Parts from an example or an older project get theirs here, and keep them
   // once any part changes, as changes start from these.
-  const placed = useMemo(() => placeParts(parts, size), [parts, size]);
+  const placed = useMemo(() => placeParts(parts, size, rankByPin), [parts, size, rankByPin]);
   const selectedPart = placed.find((part) => part.id === selectedId);
   const warnings = new Set(
     placed
@@ -339,7 +347,7 @@ export function App() {
   function addPart(kind: PartKind, at?: Point) {
     const names = new Set(parts.map((part) => part.name));
     const part = { ...newPart(kind, board.pins, new Set(), names, newVariant(kind)), pins: {}, ...(at && { at }) };
-    setParts(placeParts([...placed, part], size));
+    setParts(placeParts([...placed, part], size, rankByPin));
     setSelectedId(part.id);
   }
 
@@ -349,7 +357,12 @@ export function App() {
     const pin = board.pins.find((p) => p.name === to)!;
     const problem = pinMisfit(partPin, pin, part.variant);
     const others = placed.filter((other) => other.id !== part.id && boardPinsUsed(other, board).includes(to));
-    const notes = [partPin.note?.(pin), others.length ? `also used by ${others.map((other) => other.name).join(', ')}` : undefined];
+    const serial = board.serial && (to === board.serial.tx ? 'TX' : to === board.serial.rx ? 'RX' : undefined);
+    const notes = [
+      partPin.note?.(pin),
+      others.length ? `also used by ${others.map((other) => other.name).join(', ')}` : undefined,
+      serial && `the serial port’s ${serial}: Print and typed can’t share it`,
+    ];
     return { problem, note: notes.filter(Boolean).join(' · ') || null };
   }
 
@@ -371,7 +384,8 @@ export function App() {
 
   /** Moves a part on the canvas. */
   function movePart(id: string, at: Point, group?: object) {
-    const move = (design: Design) => placeParts(design.parts, size).map((part) => (part.id === id ? { ...part, at } : part));
+    const move = (design: Design) =>
+      placeParts(design.parts, size, rankByPin).map((part) => (part.id === id ? { ...part, at } : part));
     changeDesign((design) => ({ parts: move(design) }), group);
   }
 
@@ -525,6 +539,7 @@ export function App() {
             board={<BoardView board={boardId} led13={circuit.led13} powered={program !== null} levels={circuit.levels} />}
             boardSize={size}
             boardSpots={boardSpots}
+            i2c={board.i2c}
             parts={placed}
             selected={selectedPart?.id ?? null}
             onSelect={setSelectedId}

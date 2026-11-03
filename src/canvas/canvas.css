@@ -322,3 +322,24 @@
   white-space: normal;
   width: max-content;
 }
+
+.wire.mine .wire-line {
+  stroke-width: 4;
+}
+
+.wire.fixed .wire-line {
+  stroke-dasharray: 1 5;
+  stroke-width: 3.5;
+}
+
+.wire.fixed .wire-hit {
+  cursor: help;
+}
+
+.pin-shared {
+  fill: none;
+  stroke: var(--warning);
+  stroke-width: 2;
+  pointer-events: all;
+  cursor: help;
+}

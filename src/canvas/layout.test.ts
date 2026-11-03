@@ -21,19 +21,19 @@ function overlap(a: PartConfig, b: PartConfig): boolean {
 test('parts without a position go right of the board, top to bottom, clear of each other', () => {
   const placed = placeParts([part('a', 'led'), part('b', 'potentiometer'), part('c', 'lcd')], uno);
   expect(placed.map((p) => p.at)).toEqual([
-    { x: 300, y: 0 },
-    { x: 300, y: 120 },
-    { x: 300, y: 270 },
+    { x: 320, y: 0 },
+    { x: 320, y: 120 },
+    { x: 320, y: 270 },
   ]);
   // Past the column's height, a new column starts.
   const many = placeParts(Array.from({ length: 6 }, (_, i) => part(`p${i}`, 'servo')), uno);
-  expect(many[0].at).toEqual({ x: 300, y: 0 });
-  expect(many.at(-1)!.at!.x).toBeGreaterThan(300 + frameSize('servo').width);
+  expect(many[0].at).toEqual({ x: 320, y: 0 });
+  expect(many.at(-1)!.at!.x).toBeGreaterThan(320 + frameSize('servo').width);
   for (const a of many) for (const b of many) if (a !== b) expect(overlap(a, b)).toBe(false);
 });
 
 test('parts with a position stay there, and others find room around them', () => {
-  const kept = part('kept', 'servo', { x: 300, y: 0 });
+  const kept = part('kept', 'servo', { x: 320, y: 0 });
   const placed = placeParts([kept, part('new', 'led')], uno);
   expect(placed[0]).toBe(kept);
   expect(overlap(placed[0], placed[1])).toBe(false);

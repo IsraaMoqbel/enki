@@ -1,9 +1,11 @@
 import { chipPinEnd } from '../ChipView';
+import { usesI2c } from '../parts/lcd';
 import { partPins } from '../parts/partTypes';
 import type { PartConfig, PartKind, Point } from '../parts/types';
 import type { PinName } from '../sim/board';
 import type { BoardModel } from '../sim/boards';
-import { boardSize, pictureOffset } from './layout';
+import { boardSize, frameSize, pictureOffset } from './layout';
+import type { WireEnds } from './routing';
 
 // Where wires meet pins on the canvas. A pin's spot is where its wire ends, and the way the wire leaves it.
 
@@ -79,6 +81,12 @@ const PART_PINS: Record<PartKind, Record<string, PinSpot>> = {
   },
 };
 
+/** Where an LCD's I2C backpack has its SDA and SCL pins, on the LCD's picture. */
+const I2C_PINS: Record<'sda' | 'scl', PinSpot> = {
+  sda: { x: 4, y: 51, side: 'left' },
+  scl: { x: 4, y: 60.5, side: 'left' },
+};
+
 /**
  * Where each of the board's pins that parts can use (BoardModel.pins) is on the canvas, by pin name; the board's top
  * left corner is at (0, 0).
@@ -113,6 +121,86 @@ export function partPinSpots(part: PartConfig): Map<string, PinSpot> {
       return [pin.id, { ...spot, x: at.x + offset.x + spot.x, y: at.y + offset.y + spot.y }];
     }),
   );
+}
+
+/** Where an LCD on I2C has its backpack's SDA and SCL pins on the canvas, with the LCD at its position. */
+export function i2cPinSpots(part: PartConfig): Record<'sda' | 'scl', PinSpot> {
+  const offset = pictureOffset(part.kind);
+  const at = part.at ?? { x: 0, y: 0 };
+  const place = (spot: PinSpot) => ({ ...spot, x: at.x + offset.x + spot.x, y: at.y + offset.y + spot.y });
+  return { sda: place(I2C_PINS.sda), scl: place(I2C_PINS.scl) };
+}
+
+/** A wire on the canvas, from a part's pin to the board pin it's wired to. */
+export interface CanvasWire {
+  /** "<part id> <part pin id>", or "<part id> sda" and "<part id> scl" for an LCD on I2C. */
+  key: string;
+  part: PartConfig;
+  pinId: string;
+  /** The pin's name on the part, such as "led1’s pin" or "sensor1’s TRIG". */
+  name: string;
+  from: PinSpot;
+  to: PinSpot;
+  pin: PinName;
+  /** An LCD's wire to SDA or SCL, which comes with it being on I2C, so it can't be unplugged. */
+  fixed: boolean;
+  /** Its place among the part's pins facing the same way (see WireEnds.step). */
+  step: number;
+}
+
+/**
+ * The wires of `parts` (at their positions) to the board pins in `boardSpots`, and an LCD on I2C's to the board's
+ * `i2c` pins. A part pin that isn't wired, or is wired to a pin the board doesn't have, has none.
+ */
+export function wiresOf(
+  parts: readonly PartConfig[],
+  boardSpots: ReadonlyMap<PinName, PinSpot>,
+  i2c: BoardModel['i2c'],
+): CanvasWire[] {
+  const wires: CanvasWire[] = [];
+  for (const part of parts) {
+    const spots = partPinSpots(part);
+    const steps = stepsOf(spots);
+    for (const partPin of partPins(part)) {
+      const pin = part.pins[partPin.id];
+      const to = pin === undefined ? undefined : boardSpots.get(pin);
+      if (!to) continue;
+      const name = `${part.name}’s ${partPin.label === 'Pin' ? 'pin' : partPin.label}`;
+      const key = `${part.id} ${partPin.id}`;
+      const from = spots.get(partPin.id)!;
+      wires.push({ key, part, pinId: partPin.id, name, from, to, pin, fixed: false, step: steps.get(partPin.id)! });
+    }
+    if (usesI2c(part) && i2c) {
+      const spots = i2cPinSpots(part);
+      (['sda', 'scl'] as const).forEach((id, step) => {
+        const to = boardSpots.get(i2c[id]);
+        const name = `${part.name}’s ${id.toUpperCase()}`;
+        const key = `${part.id} ${id}`;
+        if (to) wires.push({ key, part, pinId: id, name, from: spots[id], to, pin: i2c[id], fixed: true, step });
+      });
+    }
+  }
+  return wires;
+}
+
+/** What routeWires needs of a wire. */
+export function wireEnds(wire: CanvasWire): WireEnds {
+  return { board: wire.to, part: wire.from, frame: { ...wire.part.at!, ...frameSize(wire.part.kind) }, step: wire.step };
+}
+
+/**
+ * Each pin's place among the part's pins that face the same way, by pin id: from the left for pins facing up or down,
+ * from the top for the others. Wires to pins further along turn further from the part, so they don't cross on the
+ * way in.
+ */
+function stepsOf(spots: ReadonlyMap<string, PinSpot>): Map<string, number> {
+  const steps = new Map<string, number>();
+  for (const side of ['up', 'down', 'left', 'right'] as const) {
+    const facing = [...spots].filter(([, spot]) => spot.side === side);
+    const along = (spot: PinSpot) => (side === 'up' || side === 'down' ? spot.x : spot.y);
+    facing.sort(([, a], [, b]) => along(a) - along(b)).forEach(([id], step) => steps.set(id, step));
+  }
+  return steps;
 }
 
 /**
