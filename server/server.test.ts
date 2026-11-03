@@ -15,6 +15,7 @@ import {
   DISTANCE_METER,
   DOORBELL,
   exampleOn,
+  examplesFor,
   LIGHT_SWITCH,
   PIC_COUNTER,
   PIC_DISTANCE_METER,
@@ -139,6 +140,29 @@ async function debugFlowchart(board: BoardId, chart: Flowchart, parts: PartConfi
   const circuit = new Circuit(BOARDS[board].create(result.hex), parts);
   const variables = chart.variables.map((v) => ({ name: v.name, type: v.type, location: result.symbols?.[v.name] }));
   return { circuit, debug: new FlowchartDebugger(circuit.board, { blockIds: generated.blockIds, variables }) };
+}
+
+/** Compiles typed code for the debugger, as the Code tab does, and starts a debugger on it. */
+async function debugCode(board: BoardId, source: string, parts: PartConfig[] = []) {
+  const { result } = await post({ board, source, lines: true });
+  if (!result.ok) throw new Error(result.output);
+  const circuit = new Circuit(BOARDS[board].create(result.hex), parts);
+  const debug = new CodeDebugger(circuit.board, result.lines!);
+  /** Runs until the debugger pauses, up to 5 s of chip time, and says the line it paused at. */
+  const untilPaused = () => {
+    for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+    return debug.current;
+  };
+  const step = () => {
+    debug.step();
+    return untilPaused();
+  };
+  return { board: circuit.board, debug, lines: result.lines!, untilPaused, step };
+}
+
+/** The number of the first line of `source` with `text` on it, after line `after`. */
+function lineWith(source: string, text: string, after = 0): number {
+  return source.split('\n').findIndex((line, index) => index >= after && line.includes(text)) + 1;
 }
 
 // Counts up with three kinds of variable, for the debugger's variable watch.
@@ -321,6 +345,52 @@ describe.skipIf(!serverUp)('compile server', () => {
 
   describe.each(BOARD_IDS.filter((id): id is PicBoardId => Object.hasOwn(PIC_CLOCK_HZ, id)))('on the %s', (boardId) => {
     const create = async (source: string) => BOARDS[boardId].create(await compile(boardId, source));
+
+    // Roadmap week 34.
+    test('debugging typed code: Step goes a line at a time, and a breakpoint pauses before its line', async () => {
+      const source = picStarter(boardId);
+      const { board, debug, step, untilPaused } = await debugCode(boardId, source);
+      const output = lineWith(source, 'TRISB0 = 0');
+      const [on, firstWait] = [lineWith(source, ' = 1;'), lineWith(source, 'delay_ms(500)')];
+      const off = lineWith(source, ' = 0;', output);
+      const secondWait = lineWith(source, 'delay_ms(500)', off);
+
+      expect([step(), step(), step()]).toEqual([output, on, firstWait]);
+      expect(board.timeSeconds).toBeLessThan(0.01);
+
+      // A breakpoint on turning RB0 off pauses after it has been on 500 ms.
+      debug.breakpoints = new Set([off]);
+      debug.resume();
+      expect(untilPaused()).toBe(off);
+      expect(board.timeSeconds).toBeCloseTo(0.5, 2);
+      expect(board.isHigh('RB0')).toBe(true);
+      expect(step()).toBe(secondWait);
+      expect(board.isHigh('RB0')).toBe(false);
+
+      // Stepping over the second delay_ms(500) runs it, then the loop starts again; Continue pauses at the breakpoint.
+      for (let i = 0; i < 3 && debug.current !== on; i++) step();
+      expect(debug.current).toBe(on);
+      expect(board.timeSeconds).toBeCloseTo(1, 2);
+      debug.resume();
+      expect(untilPaused()).toBe(off);
+      expect(board.timeSeconds).toBeCloseTo(1.5, 2);
+    });
+
+    test('every C example steps line by line', async () => {
+      for (const example of examplesFor(boardId).filter((e) => !e.flowchart)) {
+        const { parts, code } = exampleOn(example, BOARDS[boardId]);
+        const { debug, lines, step } = await debugCode(boardId, code, parts);
+        const withCode = new Set(lines.map(({ line }) => line));
+        const visited = Array.from({ length: 20 }, () => {
+          const line = step();
+          expect(debug.mode, `${example.name}, after line ${line}`).toBe('paused');
+          return line;
+        });
+        const program = code.split('\n').length;
+        expect(visited.filter((line) => line === null || !withCode.has(line) || line > program), example.name).toEqual([]);
+        expect(new Set(visited).size, `${example.name}: ${visited.join(', ')}`).toBeGreaterThanOrEqual(5);
+      }
+    });
 
     test('the starter program blinks RB0 every 500 ms', async () => {
       // The first is RB0 going high as the program starts.
@@ -1171,18 +1241,7 @@ void main(void) {
 
     // Roadmap week 33.
     test('debugging typed code: Step goes a line at a time, and a breakpoint pauses before its line', async () => {
-      const { result } = await post({ board: boardId, source: BLINK, lines: true });
-      if (!result.ok) throw new Error(result.output);
-      const board = BOARDS[boardId].create(result.hex);
-      const debug = new CodeDebugger(board, result.lines!);
-      const untilPaused = () => {
-        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
-        return debug.current;
-      };
-      const step = () => {
-        debug.step();
-        return untilPaused();
-      };
+      const { board, debug, step, untilPaused } = await debugCode(boardId, BLINK);
 
       // setup()'s pinMode, its closing brace, then loop()'s first line.
       expect([step(), step(), step()]).toEqual([3, 4, 7]);

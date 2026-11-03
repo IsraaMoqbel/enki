@@ -3,6 +3,7 @@ import {
   explainLinkError,
   parseDiagnostics,
   parseLines,
+  parsePicLines,
   parsePicSymbols,
   parseSdccDiagnostics,
   parseSymbols,
@@ -32,6 +33,37 @@ test('parseLines reads the sketch’s lines, in words, the last of those at one 
     { address: 0x150, line: 1 },
     { address: 0x158, line: 6 },
     { address: 0x15c, line: 7 },
+  ]);
+});
+
+test('parsePicLines gives each line the first instruction after its note, on both of SDCC’s PIC ports', () => {
+  // A PIC16's listing, with word addresses: line 4 has no instruction before line 6's note.
+  const pic16 = [
+    '                                           ;	.line	13; "sketch.c"	TRISB = 0;',
+    '0000d5   1683     bsf     0x03, 0x5        	BANKSEL	_TRISB',
+    '0000d6   1303     bcf     0x03, 0x6        ',
+    '                                           _00117_DS_:',
+    '                                           ;	.line	4; "sketch.c"	void blink(unsigned char times) {',
+    '                                           ;	.line	6; "sketch.c"	for (i = 0; i < times; i++) {',
+    '0000f1   01af     clrf    0x2f             	CLRF	r0x1003',
+    '                                           ;	.line	9; "delay.c"	while (--count);',
+    '000120   0b8c     decfsz  0x0c, 0x1        ',
+  ].join('\n');
+  expect(parsePicLines(pic16)).toEqual([
+    { address: 0xd5, line: 13 },
+    { address: 0xf1, line: 6 },
+  ]);
+
+  // A PIC18's, with byte addresses and the file's name without quotes.
+  const pic18 = [
+    '                                           ;	.line	7; sketch.c	TRISB0 = 0;  // RB0 is an output',
+    '000208   9093     bcf     0x93, 0x0, 0x0   	BCF	_TRISBbits, 0',
+    '                                           ;	.line	9; sketch.c	LATB0 = 1;',
+    '00020a   808a     bsf     0x8a, 0x0, 0x0   	BSF	_LATBbits, 0',
+  ].join('\n');
+  expect(parsePicLines(pic18)).toEqual([
+    { address: 0x208, line: 7 },
+    { address: 0x20a, line: 9 },
   ]);
 });
 

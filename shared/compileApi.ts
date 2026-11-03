@@ -31,7 +31,7 @@ export type CompileOptions = Pick<CompileRequest, 'symbols' | 'lines'>;
 
 /** Where the code for one of the program's lines starts in program memory. */
 export interface LineAddress {
-  /** In the units of the chip's program counter: words on an AVR. */
+  /** In the units of the chip's program counter: words on an AVR or a PIC16, bytes on a PIC18. */
   address: number;
   line: number;
 }

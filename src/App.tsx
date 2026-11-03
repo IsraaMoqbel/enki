@@ -513,7 +513,7 @@ export function App() {
             {view === 'code' && program?.code && !codeRunning
               ? 'The code has changed since it ran. Run it again to step through it.'
               : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : 'C program'} below.`}
-            {view === 'code' && arduino && ' Click left of a line’s number, or press F9, to pause there.'}
+            {view === 'code' && ' Click left of a line’s number, or press F9, to pause there.'}
           </p>
           {view === 'flowchart' ? (
             <FlowchartEditor

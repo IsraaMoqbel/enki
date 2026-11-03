@@ -73,12 +73,11 @@ export function isBoardId(value: unknown): value is BoardId {
 /**
  * Compiles a program for `board`: an Arduino sketch with arduino-cli, or a C program for a PIC with SDCC. Compile
  * errors are a normal result; it throws only if the compiler can't run. With `symbols`, also returns where the
- * program's global variables are in memory; with `lines`, compiles an Arduino sketch for the debugger and returns
- * where its lines are.
+ * program's global variables are in memory; with `lines`, compiles it for the debugger and returns where its lines are.
  */
 export async function compileSketch(source: string, board: BoardId, options: CompileOptions = {}): Promise<CompileResponse> {
   const { symbols = false, lines = false } = options;
-  return isPic(board) ? compilePic(source, board, symbols) : compileArduino(source, board, symbols, lines);
+  return isPic(board) ? compilePic(source, board, symbols, lines) : compileArduino(source, board, symbols, lines);
 }
 
 function isPic(board: BoardId): board is PicBoardId {
@@ -152,9 +151,9 @@ export function parseLines(output: string): LineAddress[] {
 
 /**
  * Compiles a C program for a PIC with SDCC, together with Enki's runtime (server/pic), then assembles and links it
- * with gputils.
+ * with gputils. Its lines come from gplink's listing (see parsePicLines), so it compiles the same for the debugger.
  */
-async function compilePic(source: string, board: PicBoardId, symbols: boolean): Promise<CompileResponse> {
+async function compilePic(source: string, board: PicBoardId, symbols: boolean, lines: boolean): Promise<CompileResponse> {
   const processor = PIC_PROCESSOR[board];
   const library = await picLibrary(board);
   const workDir = await mkdtemp(join(tmpdir(), 'enki-'));
@@ -171,16 +170,51 @@ async function compilePic(source: string, board: PicBoardId, symbols: boolean): 
     const objects = ['sketch.o', ...picObjects(board).map((object) => join(library, object))];
     objects.push(join(library, 'enki.lib'), 'libsdcc.lib');
     const sdccLibrary = isPic18(board) ? SDCC_PIC16_LIB : SDCC_PIC14_LIB;
-    // -m writes a map of where everything went, which has the variables' addresses.
+    // -m writes a map of where everything went, which has the variables' addresses. The listing, sketch.lst, has
+    // each instruction's address.
     const linked = await run(GPLINK, ['-w', '-m', '-s', lkr, '-I', sdccLibrary, '-o', 'sketch.hex', ...objects], workDir);
     if (linked.failed) return { ok: false, diagnostics, output: explainLinkError(linked.output, board) };
-    const hex = await readFile(join(workDir, 'sketch.hex'), 'utf8');
-    if (!symbols) return { ok: true, hex, diagnostics };
-    const [map, assembly] = await Promise.all(['sketch.map', 'sketch.asm'].map((file) => readFile(join(workDir, file), 'utf8')));
-    return { ok: true, hex, diagnostics, symbols: parsePicSymbols(map, assembly) };
+    const read = (file: string) => readFile(join(workDir, file), 'utf8');
+    const [hex, map, assembly, listing] = await Promise.all([
+      read('sketch.hex'),
+      symbols ? read('sketch.map') : null,
+      symbols ? read('sketch.asm') : null,
+      lines ? read('sketch.lst') : null,
+    ]);
+    return {
+      ok: true,
+      hex,
+      diagnostics,
+      ...(map !== null && assembly !== null && { symbols: parsePicSymbols(map, assembly) }),
+      ...(listing !== null && { lines: parsePicLines(listing) }),
+    };
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Reads where the program's lines start from gplink's listing. SDCC notes the C line each statement's assembly comes
+ * from, such as ';	.line	13; "sketch.c"	TRISB = 0;' (without the quotes on a PIC18), and the listing puts each
+ * instruction's address before it, such as '0000d5   1683     bsf     0x03, 0x5'. A line starts at the first instruction
+ * after its note; where notes follow each other with no instruction between, the last is the one that runs.
+ */
+export function parsePicLines(listing: string): LineAddress[] {
+  const lines = new Map<number, number>();
+  let noted: number | null = null;
+  for (const text of listing.split('\n')) {
+    const note = /;\s*\.line\s+(\d+);\s*"?sketch\.c"?\s/.exec(text);
+    if (note) {
+      noted = Number(note[1]);
+      continue;
+    }
+    const instruction = /^([0-9a-f]{6})\s+[0-9a-f]{4}\s/.exec(text);
+    if (instruction && noted !== null) {
+      lines.set(Number.parseInt(instruction[1], 16), noted);
+      noted = null;
+    }
+  }
+  return [...lines].sort(([a], [b]) => a - b).map(([address, line]) => ({ address, line }));
 }
 
 /**
