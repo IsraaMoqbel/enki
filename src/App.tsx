@@ -10,7 +10,7 @@ import { ProjectMenu } from './ProjectMenu';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
 import { WatchPanel } from './editor/WatchPanel';
-import { EXAMPLES, exampleOn, examplesFor, picStarter, type Example } from './examples/examples';
+import { EXAMPLES, PICO_BLINK, exampleOn, examplesFor, picStarter, type Example } from './examples/examples';
 import { generateArduino } from './flowchart/codegen';
 import { generatePic } from './flowchart/picCodegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
@@ -26,6 +26,8 @@ import type { PinName } from './sim/board';
 import { SerialMonitor } from './SerialMonitor';
 import { BOARDS, samePin, serialPins, type BoardModel } from './sim/boards';
 import { globalVariables } from './sim/declarations';
+import { loadPico } from './sim/pico/appAssets';
+import { pythonProgramHex } from './sim/pico/flash';
 import { useCircuit, type Program } from './sim/useCircuit';
 import { change, editingGroup, redo, startHistory, undo, watchEditing, type History } from './history';
 import { keepProject, keptProject, type Project } from './project';
@@ -50,8 +52,8 @@ interface Design {
 
 const FIRST: OpenedExample = { example: EXAMPLES[0], ...exampleOn(EXAMPLES[0], BOARDS.uno) };
 
-/** Which of the Code tab's programs a board shows: the Arduino boards share one, and each PIC has its own. */
-const codeKey = (board: BoardModel) => (board.language === 'c' ? board.id : 'arduino');
+/** Which of the Code tab's programs a board shows: the Arduino boards share one, and each PIC and the Pico has its own. */
+const codeKey = (board: BoardModel) => (board.language === 'arduino' ? 'arduino' : board.id);
 
 /** What the app opens with: the project this browser kept, or else the first example on the Uno. */
 function startingProject() {
@@ -104,9 +106,10 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const board = BOARDS[boardId];
   const arduino = board.language === 'arduino';
-  const pic = arduino ? undefined : (boardId as PicBoardId);
+  const python = board.language === 'python';
+  const pic = board.language === 'c' ? (boardId as PicBoardId) : undefined;
   const sourceKey = codeKey(board);
-  const source = sources[sourceKey] ?? (pic ? picStarter(pic) : '');
+  const source = sources[sourceKey] ?? (pic ? picStarter(pic) : python ? PICO_BLINK.code!(boardId) : '');
   const setSource = (text: string) => setSources((old) => ({ ...old, [sourceKey]: text }));
   // The Code tab's editor reopens with each board's program, and when an example, file or link replaces them.
   const editorId = `${editorKey}:${sourceKey}`;
@@ -155,12 +158,15 @@ export function App() {
   );
   const shownProblems =
     compileErrors?.chart === flowchart ? mergeProblems(chartProblems, compileErrors.problems) : chartProblems;
+  // Flowcharts come to the Pico in roadmap week 45.
   const generated = useMemo(
     () =>
-      pic
-        ? generatePic(flowchart, parts, { pins: board.pins, chip: pic })
-        : generateArduino(flowchart, parts, { pins: board.pins, usbSerial: board.serial === 'usb' }),
-    [pic, flowchart, parts, board],
+      python
+        ? null
+        : pic
+          ? generatePic(flowchart, parts, { pins: board.pins, chip: pic })
+          : generateArduino(flowchart, parts, { pins: board.pins, usbSerial: board.serial === 'usb' }),
+    [python, pic, flowchart, parts, board],
   );
 
   /**
@@ -231,6 +237,7 @@ export function App() {
     setProgram(null);
     setProblem(null);
     setCompileErrors(null);
+    if (boardId === 'pico') return runPython();
     if (view === 'flowchart' && problemCount(chartProblems) > 0) {
       const count = problemCount(chartProblems);
       setStatus('failed');
@@ -279,6 +286,28 @@ export function App() {
       }
     } catch (error) {
       setDiagnostics([]);
+      setStatus('failed');
+      setProblem((error as Error).message);
+    }
+  }
+
+  /**
+   * Runs the Code tab's program on the Pico, whose MicroPython runs it as it is: nothing to compile, only the file
+   * system to write it to, once the Pico's firmware has loaded.
+   */
+  async function runPython() {
+    setDiagnostics([]);
+    if (view === 'flowchart') {
+      setStatus('failed');
+      setProblem(`Flowcharts don’t run on the ${board.name} yet. Write MicroPython in the Code tab.`);
+      return;
+    }
+    setStatus('compiling');
+    try {
+      const littlefs = await loadPico();
+      setProgram({ board: boardId, hex: pythonProgramHex(littlefs, source) });
+      setStatus('running');
+    } catch (error) {
       setStatus('failed');
       setProblem((error as Error).message);
     }
@@ -434,7 +463,9 @@ export function App() {
         <p>
           {arduino
             ? 'Build a flowchart or write an Arduino sketch, connect parts, then click Run.'
-            : 'Build a flowchart or write a C program for the chip, connect parts, then click Run.'}
+            : python
+              ? 'Write a MicroPython program, connect parts, then click Run.'
+              : 'Build a flowchart or write a C program for the chip, connect parts, then click Run.'}
         </p>
       </header>
 
@@ -459,7 +490,7 @@ export function App() {
             )}
             {[
               ['Flowcharts', examples.filter((e) => e.flowchart)] as const,
-              [arduino ? 'Arduino sketches' : 'C programs', examples.filter((e) => !e.flowchart)] as const,
+              [arduino ? 'Arduino sketches' : python ? 'MicroPython programs' : 'C programs', examples.filter((e) => !e.flowchart)] as const,
             ]
               .filter(([, group]) => group.length)
               .map(([label, group]) => (
@@ -493,7 +524,7 @@ export function App() {
           </button>
         ) : (
           <button className="primary" onClick={run} disabled={status === 'compiling'}>
-            {status === 'compiling' ? 'Compiling…' : 'Run'}
+            {status === 'compiling' ? (python ? 'Starting…' : 'Compiling…') : 'Run'}
           </button>
         )}
         {status === 'running' && circuit.debug && (
@@ -535,7 +566,9 @@ export function App() {
         <span className="status">
           {status === 'running'
             ? `${paused ? `Paused${pausedLine ? ` at line ${pausedLine}` : ''} · ` : ''}Chip time: ${circuit.simSeconds.toFixed(2)} s`
-            : STATUS_TEXT[status]}
+            : status === 'compiling' && python
+              ? 'Starting MicroPython…'
+              : STATUS_TEXT[status]}
         </span>
         <label className="sound">
           <input type="checkbox" checked={soundOn} onChange={(event) => setSoundOn(event.target.checked)} /> Sound
@@ -552,15 +585,20 @@ export function App() {
               </button>
             ))}
           </div>
-          <p className="tab-note">
-            {view === 'code' && program?.code && !codeRunning
-              ? 'The code has changed since it ran. Run it again to step through it.'
-              : view === 'code' && program?.tooBigToDebug
-                ? `Compiled for the debugger, this ${arduino ? 'sketch' : 'C program'} doesn’t fit the ${board.name}, so it runs without pausing or stepping.`
-                : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : 'C program'} below.`}
-            {view === 'code' && !program?.tooBigToDebug && ' Click left of a line’s number, or press F9, to pause there.'}
-          </p>
-          {view === 'flowchart' ? (
+          {(view === 'code' || generated) && (
+            <p className="tab-note">
+              {view === 'code' && program?.code && !codeRunning
+                ? 'The code has changed since it ran. Run it again to step through it.'
+                : view === 'code' && program?.tooBigToDebug
+                  ? `Compiled for the debugger, this ${arduino ? 'sketch' : 'C program'} doesn’t fit the ${board.name}, so it runs without pausing or stepping.`
+                  : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : python ? 'MicroPython program' : 'C program'} below.`}
+              {/* Stepping through MicroPython comes in roadmap week 46. */}
+              {view === 'code' && !program?.tooBigToDebug && !python && ' Click left of a line’s number, or press F9, to pause there.'}
+            </p>
+          )}
+          {view === 'flowchart' && !generated ? (
+            <p className="bench-hint">Flowcharts don’t run on the {board.name} yet. Write MicroPython in the Code tab.</p>
+          ) : view === 'flowchart' ? (
             <FlowchartEditor
               chart={flowchart}
               onChange={setFlowchart}
@@ -568,7 +606,7 @@ export function App() {
               parts={parts}
               serial={board.serial !== null}
               problems={shownProblems}
-              code={generated.code}
+              code={generated!.code}
               codeLanguage={arduino ? 'Arduino' : 'C'}
               running={
                 program?.debug && circuit.debug
@@ -600,6 +638,7 @@ export function App() {
               initialBreakpoints={editorBreakpoints}
               onBreakpoints={(lines) => setLineBreakpoints((old) => ({ ...old, [editorId]: lines }))}
               running={codeRunning && circuit.debug ? { line: circuit.debug.line, paused } : null}
+              language={python ? 'python' : 'cpp'}
             />
           )}
           {view === 'code' && codeRunning && circuit.debug?.watch && (
@@ -619,7 +658,7 @@ export function App() {
 
         <section className="bench">
           <Canvas
-            board={<BoardView board={boardId} led13={circuit.led13} powered={program !== null} levels={circuit.levels} />}
+            board={<BoardView board={boardId} led={circuit.led} powered={program !== null} levels={circuit.levels} />}
             boardSize={size}
             boardSpots={boardSpots}
             i2c={board.i2c}

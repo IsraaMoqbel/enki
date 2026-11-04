@@ -9,6 +9,7 @@ import { loadPicHex } from './pic/picHex';
 import { PIC18F4550 } from './pic18/chips';
 import { Pic18Board, pic18f4550Pins } from './pic18/pic18Board';
 import { loadPic18Hex } from './pic18/pic18Hex';
+import { PICO_HEADER, PICO_LED, PICO_PINS, PicoBoard, picoFirmware } from './pico/picoBoard';
 
 /** A timer that a library takes, and the PWM pins it dims. */
 export interface TakenTimer {
@@ -19,9 +20,11 @@ export interface TakenTimer {
 export interface BoardModel {
   id: BoardId;
   name: string;
-  /** What its programs are written in: an Arduino sketch, or C for SDCC (PIC chips). */
-  language: 'arduino' | 'c';
+  /** What its programs are written in: an Arduino sketch, C for SDCC (PIC chips), or MicroPython (the Pico). */
+  language: 'arduino' | 'c' | 'python';
   pins: readonly PinInfo[];
+  /** The pin of the board's own LED, on boards that have one: 13 on Arduino boards. */
+  led?: PinName;
   /** The pins the I2C bus uses, on boards that have one. */
   i2c: { sda: PinName; scl: PinName } | null;
   /**
@@ -34,10 +37,14 @@ export interface BoardModel {
    * attached, and the PWM pins those timers dim, which analogWrite then doesn't.
    */
   timers?: { tone: TakenTimer; servo?: TakenTimer };
-  /** For a bare chip: its package and each physical pin's label, from pin 1. A label that starts with a pin's name shows that pin's level. */
+  /**
+   * For a bare chip, or a board drawn as one (the Pico): its package and each physical pin's label, from pin 1. A label
+   * that starts with a pin's name shows that pin's level.
+   */
   chip?: { package: string; pins: string[] };
   /**
-   * Starts a simulated board running a compiled program. Its input pins with nothing connected and no pull-up float,
+   * Starts a simulated board running a compiled program, given as a HEX file: on the Pico, the file system MicroPython
+   * runs main.py from (fileSystemHex in src/sim/pico/flash.ts). Its input pins with nothing connected and no pull-up float,
    * reading HIGH or LOW at random; `random` gives their voltages, the same ones each time unless the caller says.
    */
   create(hex: string, random?: () => number): Board;
@@ -93,17 +100,18 @@ function avrBoard(model: Omit<BoardModel, 'language' | 'pins' | 'create'>, spec:
 
 export const BOARDS: Record<BoardId, BoardModel> = {
   uno: avrBoard(
-    { id: 'uno', name: 'Arduino Uno', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' }, timers: UNO_TIMERS },
+    { id: 'uno', name: 'Arduino Uno', led: '13', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' }, timers: UNO_TIMERS },
     { chip: ATMEGA328P, clockHz: 16_000_000, pins: avrPins(ATMEGA328P_DIGITAL, 'C0 C1 C2 C3 C4 C5') },
   ),
   nano: avrBoard(
-    { id: 'nano', name: 'Arduino Nano', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' }, timers: UNO_TIMERS },
+    { id: 'nano', name: 'Arduino Nano', led: '13', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' }, timers: UNO_TIMERS },
     { chip: ATMEGA328P, clockHz: 16_000_000, pins: avrPins(ATMEGA328P_DIGITAL, 'C0 C1 C2 C3 C4 C5 - -') },
   ),
   mega: avrBoard(
     {
       id: 'mega',
       name: 'Arduino Mega 2560',
+      led: '13',
       i2c: { sda: '20', scl: '21' },
       serial: { tx: '1', rx: '0' },
       // The Servo library takes timer 5 for its first 12 servos.
@@ -116,6 +124,7 @@ export const BOARDS: Record<BoardId, BoardModel> = {
     {
       id: 'leonardo',
       name: 'Arduino Leonardo',
+      led: '13',
       i2c: { sda: '2', scl: '3' },
       serial: 'usb',
       timers: { tone: { timer: 3, pins: ['5'] }, servo: { timer: 1, pins: ['9', '10'] } },
@@ -233,6 +242,19 @@ export const BOARDS: Record<BoardId, BoardModel> = {
     },
     create: (hex, random = seededRandom(1)) =>
       new Pic18Board(PIC_CLOCK_HZ.pic18f4550, loadPic18Hex(hex, PIC18F4550), random),
+  },
+  // MicroPython's release on a Raspberry Pi Pico, at 3.3 V. Its 40 pins are numbered as a DIP-40 chip's, so it's drawn
+  // as one, with its LED on GP25. Its REPL and print() go over USB. Its firmware must have loaded (setPicoFirmware).
+  pico: {
+    id: 'pico',
+    name: 'Raspberry Pi Pico',
+    language: 'python',
+    pins: PICO_PINS,
+    led: PICO_LED,
+    i2c: null,
+    serial: 'usb',
+    chip: { package: 'Pico', pins: PICO_HEADER },
+    create: (hex, random = seededRandom(1)) => new PicoBoard(picoFirmware(), hex, random),
   },
 };
 

@@ -1,4 +1,5 @@
 import { cpp } from '@codemirror/lang-cpp';
+import { python } from '@codemirror/lang-python';
 import { lintGutter, setDiagnostics, type Diagnostic as LintDiagnostic } from '@codemirror/lint';
 import { RangeSet, StateEffect, StateField, type EditorState, type Text } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
@@ -25,9 +26,19 @@ interface Props {
   onBreakpoints: (lines: number[]) => void;
   /** Present while the program running is this code. */
   running: RunningLine | null;
+  /** What the code is written in: C or C++ (Arduino sketches, PIC programs), or MicroPython on the Pico. */
+  language?: 'cpp' | 'python';
 }
 
-export function CodeEditor({ initialValue, onChange, diagnostics, initialBreakpoints, onBreakpoints, running }: Props) {
+export function CodeEditor({
+  initialValue,
+  onChange,
+  diagnostics,
+  initialBreakpoints,
+  onBreakpoints,
+  running,
+  language = 'cpp',
+}: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const callbacks = useRef({ onChange, onBreakpoints });
@@ -49,7 +60,7 @@ export function CodeEditor({ initialValue, onChange, diagnostics, initialBreakpo
         runningLine,
         keymap.of([{ key: 'F9', run: (target) => toggleBreakpoint(target, target.state.selection.main.head) }]),
         basicSetup,
-        cpp(),
+        language === 'python' ? python() : cpp(),
         lintGutter(),
         dark ? oneDark : [],
         debugTheme,
@@ -65,7 +76,7 @@ export function CodeEditor({ initialValue, onChange, diagnostics, initialBreakpo
     });
     view.current = editor;
     return () => editor.destroy();
-  }, []); // Created once: after this the editor owns its text and breakpoints (see initialValue).
+  }, []); // Created once: after this the editor owns its text and breakpoints (see initialValue), and keeps its language.
 
   useEffect(() => {
     const editor = view.current;

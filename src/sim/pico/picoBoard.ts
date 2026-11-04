@@ -1,0 +1,223 @@
+import { ConsoleLogger, GPIOPinState, LogLevel, Simulator, type GPIOPin, type RP2040 } from 'rp2040js';
+import type { Board, I2cDevice, PinInfo, PinLevel, PinName } from '../board';
+import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS } from '../inputs';
+import { FLASH_START, loadFlashHex, loadUf2 } from './flash';
+import { UsbSerial } from './usbSerial';
+
+/** What every Pico runs: the RP2040's boot ROM, and MicroPython in flash. */
+export interface PicoFirmware {
+  /** The boot ROM, as 32-bit words. */
+  bootrom: Uint32Array;
+  /** MicroPython's release for the Pico, as a UF2 file. */
+  micropython: Uint8Array;
+}
+
+let firmware: PicoFirmware | null = null;
+
+/** Gives Pico boards their firmware, before the first one starts: the app loads it once, tests from its files. */
+export function setPicoFirmware(loaded: PicoFirmware): void {
+  firmware = loaded;
+}
+
+/** The firmware setPicoFirmware gave. */
+export function picoFirmware(): PicoFirmware {
+  if (!firmware) throw new Error('The Pico’s firmware hasn’t loaded yet');
+  return firmware;
+}
+
+/** The GPIO pins on the Pico's header: GP0–GP22, then GP26–GP28, which are also the A/D's inputs 0–2. */
+const HEADER_GPIOS = [...Array.from({ length: 23 }, (_, n) => n), 26, 27, 28];
+/** The Pico's own LED, on a GPIO that isn't on the header. */
+export const PICO_LED = 'GP25';
+const ADC_FIRST_GPIO = 26;
+const ADC_MAX = 4095;
+
+/**
+ * The Pico's header pins parts can use. Each GPn stands in for the Uno's pin n up to 13, and GP26–GP28 for A0–A2, so
+ * switching boards keeps parts in place. Every GPIO can make PWM and has a pull-up.
+ */
+export const PICO_PINS: readonly PinInfo[] = HEADER_GPIOS.map((n) => {
+  const analog = n >= ADC_FIRST_GPIO;
+  const arduino = analog ? `A${n - ADC_FIRST_GPIO}` : n <= 13 ? String(n) : undefined;
+  return {
+    name: `GP${n}`,
+    digital: true,
+    analog,
+    pwm: true,
+    code: String(n),
+    ...(analog && { analogCode: String(n) }),
+    ...(arduino && { arduino }),
+  };
+});
+
+/** The Pico's 40 pins, from pin 1 at the top left by the USB socket, as BoardModel.chip lists them. */
+export const PICO_HEADER = [
+  'GP0', 'GP1', 'GND', 'GP2', 'GP3', 'GP4', 'GP5', 'GND', 'GP6', 'GP7',
+  'GP8', 'GP9', 'GND', 'GP10', 'GP11', 'GP12', 'GP13', 'GND', 'GP14', 'GP15',
+  'GP16', 'GP17', 'GND', 'GP18', 'GP19', 'GP20', 'GP21', 'GND', 'GP22', 'RUN',
+  'GP26 ADC0', 'GP27 ADC1', 'AGND', 'GP28 ADC2', 'ADC_VREF', '3V3(OUT)', '3V3_EN', 'GND', 'VSYS', 'VBUS',
+];
+
+const LEVELS: Record<GPIOPinState, PinLevel> = {
+  [GPIOPinState.Low]: 'low',
+  [GPIOPinState.High]: 'high',
+  [GPIOPinState.Input]: 'input',
+  [GPIOPinState.InputPullUp]: 'input',
+  [GPIOPinState.InputPullDown]: 'input',
+  [GPIOPinState.InputBusKeeper]: 'input',
+};
+
+/** What a pin has connected to it, beyond the chip: a part driving it, or a voltage a part applies. */
+interface PinInput {
+  driven?: boolean;
+  volts?: number;
+  /** The voltage it floats at with nothing connected and no pull. */
+  floating?: number;
+}
+
+/**
+ * A Raspberry Pi Pico running MicroPython, on rp2040js, with the program it was given in its file system. Its USB
+ * port is connected to a computer with the serial port open, as the serial monitor (UsbSerial).
+ *
+ * Parts work in Enki's 5 V terms (src/sim/inputs.ts); the Pico runs at 3.3 V, so a voltage is scaled to its own: a
+ * knob at its middle applies 2.5 V of 5, which the A/D reads as half of 3.3 V.
+ */
+export class PicoBoard implements Board {
+  readonly pins = PICO_PINS;
+  readonly mcu: RP2040;
+  private readonly simulator: Simulator;
+  private readonly usb: UsbSerial;
+  private readonly inputs = new Map<number, PinInput>();
+  private readonly random: (() => number) | null;
+
+  /**
+   * `hex` is the HEX file of the flash the program is in (fileSystemHex). Without `random`, a pin with nothing
+   * holding it reads LOW.
+   */
+  constructor(firmware: PicoFirmware, hex: string, random: (() => number) | null = null) {
+    this.simulator = new Simulator();
+    this.random = random;
+    const mcu = this.simulator.rp2040;
+    this.mcu = mcu;
+    mcu.logger = new ConsoleLogger(LogLevel.Error);
+    mcu.loadBootrom(firmware.bootrom);
+    loadUf2(firmware.micropython, mcu.flash);
+    loadFlashHex(hex, mcu.flash);
+    this.usb = new UsbSerial(mcu.usbCtrl);
+    // A pin the program stops driving, or whose pull it changes, reads what holds it now.
+    for (const gpio of mcu.gpio) gpio.addListener(() => this.updateInput(gpio));
+    if (random) {
+      const float = () => {
+        for (const n of HEADER_GPIOS) this.input(n).floating = random() * SUPPLY_VOLTS;
+        for (const gpio of mcu.gpio) this.updateInput(gpio);
+        this.after(FLOAT_SECONDS, float);
+      };
+      float();
+    }
+    // Start as the boot ROM would, from the second-stage boot loader at the start of flash.
+    mcu.core.PC = FLASH_START;
+  }
+
+  get timeSeconds(): number {
+    return this.simulator.clock.nanos / 1e9;
+  }
+
+  get callDepth(): number {
+    return 0;
+  }
+
+  run(seconds: number): boolean {
+    const { clock } = this.simulator;
+    const { core } = this.mcu;
+    const end = clock.nanos + seconds * 1e9;
+    while (clock.nanos < end) {
+      // While the core waits for an event or interrupt, time goes on to whatever happens next.
+      if (core.waiting) clock.tick(Math.max(1, Math.min(clock.nanosToNextAlarm || Infinity, end - clock.nanos)));
+      else clock.tick((core.executeInstruction() * 1e9) / this.mcu.clkSys);
+    }
+    return false;
+  }
+
+  // Debugging on the Pico comes in roadmap week 46.
+  onBlock(): void {}
+  onAddress(): void {}
+  skipWait(): void {}
+
+  readMemory(address: number, length: number): Uint8Array {
+    return Uint8Array.from({ length }, (_, offset) => this.mcu.readUint8(address + offset));
+  }
+
+  level(pin: PinName): PinLevel {
+    return LEVELS[this.gpio(pin).value];
+  }
+
+  isHigh(pin: PinName): boolean {
+    return this.gpio(pin).value === GPIOPinState.High;
+  }
+
+  watch(pin: PinName, listener: (level: PinLevel) => void): () => void {
+    return this.gpio(pin).addListener((state) => listener(LEVELS[state]));
+  }
+
+  drive(pin: PinName, level: boolean | null): void {
+    const gpio = this.gpio(pin);
+    this.input(gpio.index).driven = level ?? undefined;
+    this.updateInput(gpio);
+  }
+
+  setVoltage(pin: PinName, volts: number | null): void {
+    const gpio = this.gpio(pin);
+    if (gpio.index < ADC_FIRST_GPIO) throw new RangeError(`Pin ${pin} is not an analog input`);
+    this.input(gpio.index).volts = volts ?? undefined;
+    this.updateInput(gpio);
+  }
+
+  after(seconds: number, callback: () => void): void {
+    this.simulator.clock.createAlarm(callback).schedule(Math.max(1, seconds * 1e9));
+  }
+
+  // I2C on the Pico comes in roadmap week 44.
+  addI2cDevice(_address: number, _device: I2cDevice): () => void {
+    return () => {};
+  }
+
+  onSerialOutput(listener: (byte: number) => void): () => void {
+    return this.usb.onOutput(listener);
+  }
+
+  sendSerial(text: string): void {
+    this.usb.send(new TextEncoder().encode(text));
+  }
+
+  private gpio(pin: PinName): GPIOPin {
+    const gpio = this.mcu.gpio[Number(/^GP(\d+)$/.exec(pin)?.[1])];
+    if (!gpio) throw new RangeError(`The Pico has no pin ${pin}`);
+    return gpio;
+  }
+
+  private input(n: number): PinInput {
+    let input = this.inputs.get(n);
+    if (!input) this.inputs.set(n, (input = {}));
+    return input;
+  }
+
+  /**
+   * Sets what the pin reads: what the chip drives it to, as an output reads its own level; else what a part connects
+   * it to, else the voltage a part applies, else its pull-up or pull-down, else what it floats at. An A/D input measures
+   * the voltage the same way.
+   */
+  private updateInput(gpio: GPIOPin): void {
+    const { driven, volts, floating } = this.inputs.get(gpio.index) ?? {};
+    const pull = gpio.pullupEnabled ? SUPPLY_VOLTS : gpio.pulldownEnabled ? 0 : undefined;
+    const level = (high: boolean) => (high ? SUPPLY_VOLTS : 0);
+    const at = gpio.outputEnable
+      ? level(gpio.outputValue)
+      : driven !== undefined
+        ? level(driven)
+        : (volts ?? pull ?? (this.random ? floating : 0) ?? 0);
+    gpio.setInputValue(at >= HIGH_FROM_VOLTS);
+    if (gpio.index >= ADC_FIRST_GPIO) {
+      this.mcu.adc.channelValues[gpio.index - ADC_FIRST_GPIO] = Math.round((at / SUPPLY_VOLTS) * ADC_MAX);
+    }
+  }
+}

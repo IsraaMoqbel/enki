@@ -22,6 +22,9 @@ export interface Example {
   code?(board: BoardId): string;
 }
 
+/** The boards flowcharts run on: all but the Pico, until roadmap week 45. */
+const FLOWCHART_BOARDS = BOARD_IDS.filter((id) => id !== 'pico');
+
 /** The ATmega boards, which have the pins and peripherals of an Arduino Uno or more. */
 const ATMEGA_BOARDS: BoardId[] = ['uno', 'nano', 'mega', 'leonardo', 'atmega328p'];
 
@@ -243,7 +246,7 @@ const print = (text: string, newLine = true) => block({ type: 'print', text, new
 export const TRAFFIC_LIGHT: Example = {
   id: 'traffic-light',
   name: 'Traffic light (flowchart)',
-  boards: BOARD_IDS,
+  boards: FLOWCHART_BOARDS,
   parts: [
     { id: 'red', kind: 'led', name: 'red', pins: { pin: '4' }, variant: 'red' },
     { id: 'yellow', kind: 'led', name: 'yellow', pins: { pin: '3' }, variant: 'yellow' },
@@ -273,7 +276,7 @@ export const TRAFFIC_LIGHT: Example = {
 export const DOORBELL: Example = {
   id: 'doorbell',
   name: 'Doorbell (flowchart)',
-  boards: BOARD_IDS.filter((id) => id !== 'pic16f84a'),
+  boards: FLOWCHART_BOARDS.filter((id) => id !== 'pic16f84a'),
   parts: [
     { id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } },
     { id: 'bell', kind: 'buzzer', name: 'bell', pins: { pin: '3' } },
@@ -302,7 +305,7 @@ export const DOORBELL: Example = {
 export const LIGHT_SWITCH: Example = {
   id: 'light-switch',
   name: 'Light switch (flowchart)',
-  boards: BOARD_IDS,
+  boards: FLOWCHART_BOARDS,
   parts: [
     { id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } },
     { id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: '4' }, variant: 'yellow' },
@@ -328,7 +331,7 @@ export const LIGHT_SWITCH: Example = {
 export const DIMMER: Example = {
   id: 'dimmer',
   name: 'Dimmer (flowchart)',
-  boards: BOARD_IDS.filter((id) => id !== 'pic16f84a'),
+  boards: FLOWCHART_BOARDS.filter((id) => id !== 'pic16f84a'),
   // The LED comes first, so on the ATtiny85, where neither pin has a place by number, it gets the first PWM pin.
   parts: [
     { id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: '5' }, variant: 'white' },
@@ -349,7 +352,7 @@ export const DIMMER: Example = {
 export const DICE: Example = {
   id: 'dice',
   name: 'Dice (flowchart)',
-  boards: BOARD_IDS.filter((id) => id !== 'attiny85' && id !== 'pic16f84a'),
+  boards: FLOWCHART_BOARDS.filter((id) => id !== 'attiny85' && id !== 'pic16f84a'),
   parts: [
     { id: 'roll', kind: 'button', name: 'roll', pins: { pin: '2' } },
     {
@@ -380,7 +383,7 @@ export const DICE: Example = {
 export const BUTTON_COUNTER: Example = {
   id: 'presses',
   name: 'Button counter (flowchart)',
-  boards: BOARD_IDS.filter((id) => BOARDS[id].serial),
+  boards: FLOWCHART_BOARDS.filter((id) => BOARDS[id].serial),
   parts: [{ id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } }],
   flowchart: {
     variables: [
@@ -692,6 +695,27 @@ void main(void) {
   ],
 };
 
+/** MicroPython's blink: the Pico's own LED and one on GP15, with what they do printed. */
+export const PICO_BLINK: Example = {
+  id: 'pico-blink',
+  name: 'Blink',
+  boards: ['pico'],
+  code: () => `# Blink the Pico's own LED, and an LED on GP15, once a second.
+from machine import Pin
+import time
+
+led = Pin("LED", Pin.OUT)   # the LED on the Pico itself (GP25)
+lamp = Pin(15, Pin.OUT)     # an LED wired to GP15
+
+while True:
+    led.toggle()
+    lamp.value(led.value())
+    print("on" if led.value() else "off")
+    time.sleep(0.5)
+`,
+  parts: [{ id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: 'GP15' } }],
+};
+
 export const EXAMPLES: Example[] = [
   TRAFFIC_LIGHT,
   LIGHT_SWITCH,
@@ -707,4 +731,5 @@ export const EXAMPLES: Example[] = [
   PIC_STARTER,
   PIC_DISTANCE_METER,
   PIC_COUNTER,
+  PICO_BLINK,
 ];

@@ -14,7 +14,7 @@ export interface Project {
   view: 'code' | 'flowchart';
   flowchart: Flowchart;
   parts: PartConfig[];
-  /** The Code tab's program for the Arduino boards ("arduino") and for each PIC chip, by board id. */
+  /** The Code tab's program for the Arduino boards ("arduino"), and for each PIC chip and the Pico, by board id. */
   code: Record<string, string>;
 }
 
@@ -29,7 +29,7 @@ export const MAX_PROJECT_BYTES = 2_000_000;
 const LINK_PREFIX = '#project=';
 // Deeper nesting than this isn't something people build, and reading it could overflow the stack.
 const MAX_DEPTH = 50;
-const CODE_KEYS = ['arduino', ...Object.keys(PIC_CLOCK_HZ)];
+const CODE_KEYS = ['arduino', ...Object.keys(PIC_CLOCK_HZ), 'pico'];
 /** How far from the board a part can be on the canvas, in each direction. */
 const FARTHEST = 100_000;
 

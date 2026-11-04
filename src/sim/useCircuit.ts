@@ -46,7 +46,8 @@ export interface DebugState {
 
 interface Frame {
   simSeconds: number;
-  led13: boolean;
+  /** Whether the board's own LED is on (BoardModel.led). */
+  led: boolean;
   /** What each part shows, by part id (see ConnectedPart.read). */
   outputs: ReadonlyMap<string, PartOutput>;
   /** Each digital pin's level, by pin name. */
@@ -55,7 +56,7 @@ interface Frame {
   debug: DebugState | null;
 }
 
-const STOPPED: Frame = { simSeconds: 0, led13: false, outputs: new Map(), levels: {}, debug: null };
+const STOPPED: Frame = { simSeconds: 0, led: false, outputs: new Map(), levels: {}, debug: null };
 
 /** What the board has typed as a USB keyboard (see HidKeyboard). */
 export interface KeyboardView {
@@ -125,9 +126,9 @@ export function useCircuit(
       serialText.current = (serialText.current + text).slice(-SERIAL_KEEP);
     });
 
-    // Arduino boards have an LED on pin 13; bare chips have no pin called 13.
     const digitalPins = running.board.pins.filter((pin) => pin.digital).map((pin) => pin.name);
-    const hasLed13 = digitalPins.includes('13');
+    // Arduino boards have an LED on pin 13 and the Pico on GP25; bare chips have none.
+    const led = BOARDS[program.board].led;
     let last = performance.now();
     let outputs = running.readOutputs();
     let request = requestAnimationFrame(function step(now) {
@@ -149,7 +150,7 @@ export function useCircuit(
       if (mouse) setMouse({ x: mouse.x, y: mouse.y, buttons: mouse.buttons, wheel: mouse.wheel, clicks: mouse.clicks });
       setFrame({
         simSeconds: running.board.timeSeconds,
-        led13: hasLed13 && running.board.isHigh('13'),
+        led: led !== undefined && running.board.isHigh(led),
         outputs,
         levels: Object.fromEntries(digitalPins.map((pin) => [pin, running.board.level(pin)])),
         debug: debug && {

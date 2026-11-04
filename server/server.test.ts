@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  BOARD_IDS,
+  COMPILED_BOARD_IDS,
   type BoardId,
   type CompileResponse,
   PIC_CLOCK_HZ,
@@ -659,7 +659,7 @@ ${steps.map((i) => `  step${i}(analogRead(A1));`).join('\n')}
     expect(status).toBe(400);
   });
 
-  describe.each(BOARD_IDS.filter((id): id is PicBoardId => Object.hasOwn(PIC_CLOCK_HZ, id)))('on the %s', (boardId) => {
+  describe.each(COMPILED_BOARD_IDS.filter((id): id is PicBoardId => Object.hasOwn(PIC_CLOCK_HZ, id)))('on the %s', (boardId) => {
     const create = async (source: string) => BOARDS[boardId].create(await compile(boardId, source));
 
     // Roadmap week 35.
@@ -1133,7 +1133,7 @@ void main(void) {
     });
   });
 
-  describe.each(BOARD_IDS.filter((id) => BOARDS[id].serial))('the serial monitor on the %s', (boardId) => {
+  describe.each(COMPILED_BOARD_IDS.filter((id) => BOARDS[id].serial))('the serial monitor on the %s', (boardId) => {
     test('shows what the program sends, and sends it text', async () => {
       const source = BOARDS[boardId].language === 'c' ? `${picHeader(boardId as PicBoardId)}${PIC_ECHO}` : ARDUINO_ECHO;
       const board = BOARDS[boardId].create(await compile(boardId, source));
@@ -1227,7 +1227,7 @@ void main(void) {
 
   // The same flowcharts on every board, the PICs too.
   // Roadmap week 36.
-  describe.each(BOARD_IDS)('debugging typed code on the %s', (boardId) => {
+  describe.each(COMPILED_BOARD_IDS)('debugging typed code on the %s', (boardId) => {
     test('every example’s code steps through: over, into and out', async () => {
       const examples = examplesFor(boardId).map((example) => ({ example, ...exampleOn(example, BOARDS[boardId]) }));
       // Two at a time, as the server compiles for one address.
@@ -1261,7 +1261,7 @@ void main(void) {
     }, 600_000);
   });
 
-  describe.each(BOARD_IDS)('flowcharts on the %s', (boardId) => {
+  describe.each(COMPILED_BOARD_IDS)('flowcharts on the %s', (boardId) => {
     const { pin, onBoard, chartOnBoard, wiredToPins, tiny, bare } = onBoardOf(boardId);
 
     test.runIf(BOARDS[boardId].serial)('Print blocks show in the serial monitor', async () => {
@@ -1644,7 +1644,7 @@ void main(void) {
     });
   });
 
-  describe.each(BOARD_IDS.filter((id) => BOARDS[id].language === 'arduino'))('on the %s', (boardId) => {
+  describe.each(COMPILED_BOARD_IDS.filter((id) => BOARDS[id].language === 'arduino'))('on the %s', (boardId) => {
     const { pin, tiny } = onBoardOf(boardId);
     const ledBuiltin = tiny ? 'PB1' : pin('13');
 

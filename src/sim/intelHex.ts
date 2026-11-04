@@ -2,6 +2,34 @@ const DATA = 0x00;
 const END_OF_FILE = 0x01;
 const EXTENDED_SEGMENT_ADDRESS = 0x02;
 const EXTENDED_LINEAR_ADDRESS = 0x04;
+const BYTES_PER_RECORD = 16;
+
+/**
+ * Writes `bytes`, from address `start`, as an Intel HEX file that loadIntelHex reads back, leaving out records whose
+ * bytes are all `erased` (what blank flash reads).
+ */
+export function writeIntelHex(start: number, bytes: Uint8Array, erased: number): string {
+  const records: string[] = [];
+  let upper = -1;
+  for (let offset = 0; offset < bytes.length; offset += BYTES_PER_RECORD) {
+    const chunk = [...bytes.subarray(offset, offset + BYTES_PER_RECORD)];
+    if (chunk.every((byte) => byte === erased)) continue;
+    const address = start + offset;
+    if (address >>> 16 !== upper) {
+      upper = address >>> 16;
+      records.push(record(EXTENDED_LINEAR_ADDRESS, 0, [upper >> 8, upper & 0xff]));
+    }
+    records.push(record(DATA, address & 0xffff, chunk));
+  }
+  records.push(record(END_OF_FILE, 0, []));
+  return `${records.join('\n')}\n`;
+}
+
+function record(type: number, address: number, data: number[]): string {
+  const bytes = [data.length, address >> 8, address & 0xff, type, ...data];
+  const checksum = -bytes.reduce((sum, byte) => sum + byte, 0) & 0xff;
+  return `:${[...bytes, checksum].map((byte) => byte.toString(16).padStart(2, '0').toUpperCase()).join('')}`;
+}
 
 /**
  * Copies the data records of an Intel HEX file into `target` (a byte image of flash), or hands each one to `target`

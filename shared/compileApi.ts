@@ -2,9 +2,13 @@
 
 export const BOARD_IDS = [
   'uno', 'nano', 'mega', 'leonardo', 'atmega328p', 'attiny85',
-  'pic16f877a', 'pic16f84a', 'pic18f4550',
+  'pic16f877a', 'pic16f84a', 'pic18f4550', 'pico',
 ] as const;
 export type BoardId = (typeof BOARD_IDS)[number];
+
+/** The boards whose programs the compile server builds: all but the Pico, whose MicroPython runs Python as it is. */
+export type CompiledBoardId = Exclude<BoardId, 'pico'>;
+export const COMPILED_BOARD_IDS = BOARD_IDS.filter((id): id is CompiledBoardId => id !== 'pico');
 
 /**
  * The crystal on each PIC board. The compile server sets _XTAL_FREQ to it, so delays come out right, and the
@@ -14,7 +18,7 @@ export const PIC_CLOCK_HZ = { pic16f877a: 4_000_000, pic16f84a: 4_000_000, pic18
 export type PicBoardId = keyof typeof PIC_CLOCK_HZ;
 
 export interface CompileRequest {
-  board: BoardId;
+  board: CompiledBoardId;
   /** An Arduino sketch, or a C program for SDCC on PIC boards. */
   source: string;
   /** Also return where the program's global variables are in memory, for the debugger. */

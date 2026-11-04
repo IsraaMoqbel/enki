@@ -507,6 +507,30 @@ select {
   fill: var(--bg);
 }
 
+/* A board drawn as a chip (the Pico): a green circuit board with its USB socket and LED. */
+.chip-board {
+  --chip-body: #1d6b3c;
+}
+
+@media (prefers-color-scheme: dark) {
+  .chip-board {
+    --chip-body: #134a29;
+  }
+}
+
+.chip-usb {
+  fill: #b9bec6;
+}
+
+.chip-led {
+  fill: #6b7a70;
+}
+
+.chip-led.on {
+  fill: #7dff8a;
+  filter: drop-shadow(0 0 4px #7dff8a);
+}
+
 .chip-name {
   fill: var(--chip-text);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;

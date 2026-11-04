@@ -9,7 +9,8 @@ import { boardPinsUsed, isWired, partPins } from '../parts/partTypes';
 import { BOARDS } from '../sim/boards';
 import { EXAMPLES, exampleOn, examplesFor } from './examples';
 
-test.each(BOARD_IDS)('the %s has at least three examples, flowcharts first, each id once', (id) => {
+// The Pico gets its examples in roadmap week 47.
+test.each(BOARD_IDS.filter((id) => id !== 'pico'))('the %s has at least three examples, flowcharts first, each id once', (id) => {
   const examples = examplesFor(id);
   expect(examples.length).toBeGreaterThanOrEqual(3);
   expect(new Set(examples.map((example) => example.id)).size).toBe(examples.length);
@@ -37,7 +38,7 @@ describe.each(onBoards)('%s on the %s', (_name, id, example) => {
   test('its flowchart has no problems, and its Code tab is in the board’s language', () => {
     const problems = validateChart(flowchart, board, parts);
     expect([...problems.blocks.values(), ...problems.variables.values(), ...problems.parts.values()]).toEqual([]);
-    expect(code).toContain(board.language === 'c' ? 'void main(void)' : 'void setup()');
+    expect(code).toContain({ c: 'void main(void)', arduino: 'void setup()', python: 'from machine import' }[board.language]);
   });
 
   // Roadmap week 31.

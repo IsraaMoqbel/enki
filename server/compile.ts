@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  BOARD_IDS,
+  COMPILED_BOARD_IDS,
   PIC_CLOCK_HZ,
-  type BoardId,
+  type CompiledBoardId,
   type CompileOptions,
   type CompileResponse,
   type Diagnostic,
@@ -18,7 +18,7 @@ import { AVR_DATA_OFFSET, parseFunctions } from './dwarf.ts';
 import { parsePicFunctions } from './picLocals.ts';
 
 /** Arduino boards, by the FQBN arduino-cli compiles for. */
-const FQBN: Record<Exclude<BoardId, PicBoardId>, string> = {
+const FQBN: Record<Exclude<CompiledBoardId, PicBoardId>, string> = {
   uno: 'arduino:avr:uno',
   nano: 'arduino:avr:nano:cpu=atmega328',
   mega: 'arduino:avr:mega:cpu=atmega2560',
@@ -67,8 +67,9 @@ const DEBUG_BUILD = ['compiler.c.extra_flags', 'compiler.cpp.extra_flags', 'comp
   (property) => ['--build-property', `${property}=-Og`],
 );
 
-export function isBoardId(value: unknown): value is BoardId {
-  return (BOARD_IDS as readonly unknown[]).includes(value);
+/** Whether `value` is a board the server compiles for: any but the Pico, which runs Python as it is. */
+export function isBoardId(value: unknown): value is CompiledBoardId {
+  return (COMPILED_BOARD_IDS as readonly unknown[]).includes(value);
 }
 
 /**
@@ -77,7 +78,7 @@ export function isBoardId(value: unknown): value is BoardId {
  * program's global variables are in memory; with `lines`, compiles it for the debugger and returns where its lines
  * and local variables are. A program that only fits the chip compiled as usual is compiled so, without them.
  */
-export async function compileSketch(source: string, board: BoardId, options: CompileOptions = {}): Promise<CompileResponse> {
+export async function compileSketch(source: string, board: CompiledBoardId, options: CompileOptions = {}): Promise<CompileResponse> {
   const { symbols = false, lines = false } = options;
   const compile = (debug: boolean) =>
     isPic(board) ? compilePic(source, board, symbols, debug) : compileArduino(source, board, symbols, debug);
@@ -91,7 +92,7 @@ export async function compileSketch(source: string, board: BoardId, options: Com
 const TOO_BIG =
   /Sketch too big|section exceeds available space|Not enough memory|will not fit in region|overflowed by|No target memory available/;
 
-function isPic(board: BoardId): board is PicBoardId {
+function isPic(board: CompiledBoardId): board is PicBoardId {
   return Object.hasOwn(PIC_CLOCK_HZ, board);
 }
 
