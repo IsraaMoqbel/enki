@@ -18,13 +18,15 @@ interface Props {
   onLineEnding: (ending: string) => void;
   onSend: (text: string) => void;
   onClear: () => void;
+  /** What the box to send text says while a program runs, if not that it sends text to the program. */
+  sendHint?: string;
 }
 
 /**
  * What the program sends from its serial port (Serial.print, or a flowchart's Print block), and a box to send it a
  * line of text, as Arduino's serial monitor does.
  */
-export function SerialMonitor({ text, running, lineEnding, onLineEnding, onSend, onClear }: Props) {
+export function SerialMonitor({ text, running, lineEnding, onLineEnding, onSend, onClear, sendHint }: Props) {
   const [line, setLine] = useState('');
   const output = useRef<HTMLPreElement>(null);
   // Follows new output while scrolled to the bottom; scrolling up to read stops that until scrolled back down.
@@ -64,7 +66,7 @@ export function SerialMonitor({ text, running, lineEnding, onLineEnding, onSend,
       >
         <input
           aria-label="Text to send"
-          placeholder={running ? 'Text to send to the program' : 'Run a program to send it text'}
+          placeholder={running ? (sendHint ?? 'Text to send to the program') : 'Run a program to send it text'}
           value={line}
           disabled={!running}
           spellCheck={false}

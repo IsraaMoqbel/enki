@@ -28,6 +28,7 @@ import { BOARDS, samePin, serialPins, type BoardModel } from './sim/boards';
 import { globalVariables } from './sim/declarations';
 import { loadPico } from './sim/pico/appAssets';
 import { pythonProgramHex } from './sim/pico/flash';
+import { programError } from './sim/pico/traceback';
 import { useCircuit, type Program } from './sim/useCircuit';
 import { change, editingGroup, redo, startHistory, undo, watchEditing, type History } from './history';
 import { keepProject, keptProject, type Project } from './project';
@@ -454,7 +455,13 @@ export function App() {
 
   const removePart = (id: string) => setParts(placed.filter((part) => part.id !== id));
 
-  const errors = diagnostics.filter((d) => d.severity === 'error');
+  // On the Pico, MicroPython reports an error in the program over the serial port, as a traceback, and runs on at its
+  // prompt. The error shows at its line in the editor, as a compiler's does, until the next Run or Stop.
+  const pythonError = python && program ? programError(circuit.serial) : null;
+  const pythonErrorKey = pythonError && `${pythonError.line}:${pythonError.message}`;
+  // Kept by the error's key, so the editor gets a new list when the error changes, not with each line printed.
+  const shownDiagnostics = useMemo(() => (pythonErrorKey ? [pythonError!] : diagnostics), [pythonErrorKey, diagnostics]);
+  const errors = shownDiagnostics.filter((d) => d.severity === 'error');
 
   return (
     <main>
@@ -634,7 +641,7 @@ export function App() {
               key={editorId}
               initialValue={source}
               onChange={setSource}
-              diagnostics={diagnostics}
+              diagnostics={shownDiagnostics}
               initialBreakpoints={editorBreakpoints}
               onBreakpoints={(lines) => setLineBreakpoints((old) => ({ ...old, [editorId]: lines }))}
               running={codeRunning && circuit.debug ? { line: circuit.debug.line, paused } : null}
@@ -644,7 +651,7 @@ export function App() {
           {view === 'code' && codeRunning && circuit.debug?.watch && (
             <WatchPanel watch={circuit.debug.watch} paused={paused} hasLocals={program?.code?.functions !== undefined} />
           )}
-          {status === 'failed' && (
+          {(status === 'failed' || (python && errors.length > 0)) && (
             <div className="problems" role="alert">
               {view === 'code' && errors.map((d) => (
                 <p key={`${d.line}:${d.column}:${d.message}`}>
@@ -719,6 +726,7 @@ export function App() {
               lineEnding={lineEnding}
               onLineEnding={setLineEnding}
               onSend={circuit.sendSerial}
+              sendHint={python ? 'A line for input(), or Python at the >>> prompt' : undefined}
               onClear={circuit.clearSerial}
             />
           )}

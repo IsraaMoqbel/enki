@@ -3,6 +3,7 @@ import { BOARDS } from '../boards';
 import { pythonProgramHex, type LittleFsModule } from './flash';
 import { PICO_LED, type PicoBoard } from './picoBoard';
 import { loadPicoForTests } from './testAssets';
+import { programError } from './traceback';
 
 let littlefs: LittleFsModule;
 beforeAll(async () => {
@@ -90,5 +91,28 @@ print("reading", knob.read_u16())
     const { board, output } = runPython('x = 1\nprint(y)\n');
     board.run(0.5);
     expect(output()).toContain('File "main.py", line 2, in <module>\nNameError: name \'y\' isn\'t defined');
+    expect(programError(output())).toMatchObject({ line: 2, message: "NameError: name 'y' isn't defined" });
+  });
+
+  test('input() reads a line typed in the serial monitor, whatever it ends with', () => {
+    for (const ending of ['\n', '\r', '\r\n']) {
+      const { board, output } = runPython('name = input("Name? ")\nprint("Hi", name)\n');
+      board.run(0.3);
+      expect(output()).toMatch(/Name\? $/);
+      board.sendSerial(`Ann${ending}`);
+      board.run(0.2);
+      expect(output()).toMatch(/^Name\? Ann\nHi Ann\n/);
+    }
+  });
+
+  test('a run starts afresh: what one run typed and set is gone in the next', () => {
+    const program = 'import machine\nprint(machine.reset_cause(), "count" in globals())\n';
+    const first = runPython(program);
+    first.board.run(0.3);
+    first.board.sendSerial('count = 5\r');
+    first.board.run(0.1);
+    const second = runPython(program);
+    second.board.run(0.3);
+    expect(second.output()).toMatch(/^\d+ False\n/);
   });
 });
