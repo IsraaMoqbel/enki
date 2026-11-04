@@ -24,6 +24,7 @@ import {
   picStarter,
   STARTER,
   TRAFFIC_LIGHT,
+  TYPING,
   type Example,
 } from '../src/examples/examples.ts';
 import { generateArduino } from '../src/flowchart/codegen.ts';
@@ -1856,6 +1857,21 @@ void loop() {}
         const expected = [...Array(7).keys()].map((segment) => ((pattern >> segment) & 1) === 1);
         expect(lit, `segments A–G and DP for ${digit}`).toEqual([...expected, false]);
       }
+    });
+
+    // Roadmap week 41.
+    test.runIf(TYPING.boards.includes(boardId))('typing readings: each press types the knob’s reading, then Enter', async () => {
+      const circuit = await runExample(boardId, TYPING);
+      const { board } = circuit;
+      board.run(0.3);
+      for (const knob of [512, 1023, 0]) {
+        circuit.setInput('knob', knob);
+        circuit.setInput('button', 1);
+        board.run(0.1);
+        circuit.setInput('button', 0);
+        board.run(0.1);
+      }
+      expect(board.keyboard?.text).toBe('512\n1023\n0\n');
     });
 
     test.runIf(tiny)('a knob, LED, button and buzzer flowchart fits in five pins', async () => {

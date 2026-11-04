@@ -23,7 +23,7 @@ export interface Example {
 }
 
 /** The ATmega boards, which have the pins and peripherals of an Arduino Uno or more. */
-const ATMEGA_BOARDS: BoardId[] = ['uno', 'nano', 'mega', 'atmega328p'];
+const ATMEGA_BOARDS: BoardId[] = ['uno', 'nano', 'mega', 'leonardo', 'atmega328p'];
 
 /** `example` on `board`: its flowchart and parts on the board's pins, and the program its Code tab starts with. */
 export function exampleOn(example: Example, board: BoardModel): { flowchart: Flowchart; parts: PartConfig[]; code: string } {
@@ -46,13 +46,16 @@ export function examplesFor(board: BoardId): Example[] {
   return [...runs.filter((example) => example.flowchart), ...runs.filter((example) => !example.flowchart)];
 }
 
-/** A knob dims an LED and a button plays a note. */
+/**
+ * A knob dims an LED and a button plays a note. The LED is on pin 6, which every board dims while a tone plays: on
+ * the Leonardo, tone() takes the timer that dims pin 5.
+ */
 export const STARTER: Example = {
   id: 'starter',
   name: 'Knob, LED and button',
   boards: ATMEGA_BOARDS,
   code: () => `// Turn the knob to dim the LED. Hold the button to play a note.
-const int LED_PIN = 5;      // a ~ (PWM) pin, so analogWrite can dim it
+const int LED_PIN = 6;      // a ~ (PWM) pin, so analogWrite can dim it
 const int BUTTON_PIN = 2;
 const int KNOB_PIN = A0;
 const int BUZZER_PIN = 8;
@@ -75,7 +78,7 @@ void loop() {
 }
 `,
   parts: [
-    { id: 'led', kind: 'led', name: 'led', pins: { pin: '5' } },
+    { id: 'led', kind: 'led', name: 'led', pins: { pin: '6' } },
     { id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } },
     { id: 'knob', kind: 'potentiometer', name: 'knob', pins: { pin: 'A0' }, value: 512 },
     { id: 'buzzer', kind: 'buzzer', name: 'buzzer', pins: { pin: '8' } },
@@ -183,6 +186,43 @@ void loop() {
       pins: { a: '2', b: '3', c: '4', d: '5', e: '6', f: '7', g: '8', dp: '9' },
       variant: 'cathode',
     },
+  ],
+};
+
+/** The Leonardo as a USB keyboard: each press of the button types the knob's reading, then Enter. */
+export const TYPING: Example = {
+  id: 'typing',
+  name: 'Typing readings',
+  boards: ['leonardo'],
+  code: () => `// The Leonardo can be a USB keyboard. Press the button and it types the
+// knob's reading, then Enter, as if you'd typed them: into a spreadsheet,
+// each reading goes in the next row. A real Leonardo types into whichever
+// window is in front, so open an empty one first.
+#include <Keyboard.h>
+
+const int BUTTON_PIN = 2;
+const int KNOB_PIN = A0;
+
+bool wasPressed = false;
+
+void setup() {
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  Keyboard.begin();
+}
+
+void loop() {
+  bool pressed = digitalRead(BUTTON_PIN) == LOW;
+  if (pressed && !wasPressed) {
+    int reading = analogRead(KNOB_PIN);   // 0 to 1023
+    Keyboard.println(reading);            // its digits, then Enter
+  }
+  wasPressed = pressed;
+  delay(10);   // a real button bounces for a few milliseconds
+}
+`,
+  parts: [
+    { id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } },
+    { id: 'knob', kind: 'potentiometer', name: 'knob', pins: { pin: 'A0' }, value: 512 },
   ],
 };
 
@@ -663,6 +703,7 @@ export const EXAMPLES: Example[] = [
   STARTER,
   DISTANCE_METER,
   COUNTER,
+  TYPING,
   PIC_STARTER,
   PIC_DISTANCE_METER,
   PIC_COUNTER,
