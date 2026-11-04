@@ -34,6 +34,7 @@ import { readingsNow } from '../src/flowchart/watch.ts';
 import type { LcdScreen } from '../src/parts/hd44780.ts';
 import { fitPartToBoard, newPart } from '../src/parts/partTypes.ts';
 import type { PartConfig } from '../src/parts/types.ts';
+import type { AvrBoard } from '../src/sim/avr/avrBoard.ts';
 import type { Board } from '../src/sim/board.ts';
 import { BOARDS, samePin, serialPins } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
@@ -69,10 +70,10 @@ async function compile(board: BoardId, source: string): Promise<string> {
 
 /** The code made from a flowchart for the board: Arduino C++, or C on a PIC. */
 function generateFor(board: BoardId, chart: Flowchart, parts: PartConfig[], debug = false) {
-  const { pins, language } = BOARDS[board];
+  const { pins, language, serial } = BOARDS[board];
   return language === 'c'
     ? generatePic(chart, parts, { pins, chip: board as PicBoardId, debug })
-    : generateArduino(chart, parts, { pins, debug });
+    : generateArduino(chart, parts, { pins, debug, usbSerial: serial === 'usb' });
 }
 
 /** Checks a flowchart has no problems on the board, then compiles the code made from it. */
@@ -257,10 +258,12 @@ function serialText(board: Board): () => string {
   return () => text;
 }
 
-// Answers what it's sent in capitals, after saying it's ready.
+// Answers what it's sent in capitals, after saying it's ready. On the Leonardo, Serial is USB, and what's sent
+// before the computer opens it is lost.
 const ARDUINO_ECHO = `
 void setup() {
   Serial.begin(9600);
+  while (!Serial);
   Serial.println("Ready");
 }
 
@@ -507,6 +510,42 @@ void loop() {
       expect(settle(circuit).get('buzzer')).toBe(0);
       expect(digitShown(settle(circuit).get('display') as number[])).toBe(presses);
     }
+  });
+
+  // Roadmap week 39.
+  test('the computer enumerates the Leonardo and opens its serial port, as Serial.println shows and Serial.read gets', async () => {
+    const source = `void setup() {
+  Serial.begin(9600);
+  Serial.println("Too soon");  // before the computer opens the port, so it's lost
+  while (!Serial);
+  Serial.print("Opened at ");
+  Serial.print(millis());
+  Serial.println(" ms");
+}
+
+void loop() {
+  if (Serial.available()) Serial.write(toupper(Serial.read()));
+}
+`;
+    const board = BOARDS.leonardo.create(await compile('leonardo', source)) as AvrBoard;
+    const text = serialText(board);
+    board.run(0.3);
+    expect(board.usbDevice).toMatchObject({
+      vendorId: 0x2341,
+      productId: 0x8036,
+      manufacturer: 'Arduino LLC',
+      product: 'Arduino Leonardo',
+    });
+    // USB has the computer wait 100 ms after the board attaches, then reset it for 10 ms and give it 10 ms more.
+    const opened = Number(/^Opened at (\d+) ms\r\n$/.exec(text())?.[1]);
+    expect(opened, text()).toBeGreaterThan(120);
+    expect(opened).toBeLessThan(200);
+
+    // Typed text in more than one packet's worth, while the sketch answers.
+    const typed = 'the quick brown fox jumps over the lazy dog, '.repeat(4);
+    board.sendSerial(typed);
+    board.run(0.2);
+    expect(text().split('\r\n')[1]).toBe(typed.toUpperCase());
   });
 
   // Roadmap week 36.
@@ -1024,7 +1063,7 @@ void main(void) {
       const source = BOARDS[boardId].language === 'c' ? `${picHeader(boardId as PicBoardId)}${PIC_ECHO}` : ARDUINO_ECHO;
       const board = BOARDS[boardId].create(await compile(boardId, source));
       const text = serialText(board);
-      board.run(0.1);
+      board.run(0.2);
       expect(text()).toBe('Ready\r\n');
       board.sendSerial('Hello, PIC!\n');
       board.run(0.1);
@@ -1133,7 +1172,9 @@ void main(void) {
           debug.readWatch();
           return line;
         };
-        const over = Array.from({ length: 10 }, () => expectPaused(stepOver()));
+        // A loop on one line, such as waiting for the Leonardo's USB serial port to open, steps over a turn at a time.
+        const over: (number | null)[] = [];
+        while (over.length < 10 || (new Set(over).size < 3 && over.length < 30)) over.push(expectPaused(stepOver()));
         expect(new Set(over).size, `${example.name}: ${over.join(', ')}`).toBeGreaterThanOrEqual(3);
         // Into one of the program's own functions, if it calls one, and back out.
         for (let i = 0; i < 30 && !debug.canStepOut; i++) expectPaused(step());

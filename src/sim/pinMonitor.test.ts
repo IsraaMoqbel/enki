@@ -83,6 +83,22 @@ test('measures frequency and pulse length, and goes quiet when the pin stops', (
   expect(monitor.frequency()).toBe(0);
 });
 
+test('averages the frequency over a few periods, so an edge another interrupt delays doesn’t show', () => {
+  const { board, setAt } = fakeBoard();
+  const monitor = new PinMonitor(board, '9');
+  const period = 1 / 440;
+  for (let i = 0; i < 20; i++) {
+    // Every third edge is 4 µs late, as the Leonardo's USB interrupt makes tone()'s.
+    const late = i % 3 === 2 ? 4e-6 : 0;
+    setAt(i * period + late, 'high');
+    setAt((i + 0.5) * period, 'low');
+    expect(Math.round(monitor.frequency()), `after ${i + 1} periods`).toBe(i === 0 ? 0 : 440);
+  }
+  // A new note shows from its first period.
+  squareWave(setAt, 20 * period, 1 / 880, 0.5, 2);
+  expect(monitor.frequency()).toBeCloseTo(880, 1);
+});
+
 test('can measure time spent low, where an input pin does not count', () => {
   const { board, setAt } = fakeBoard();
   setAt(0, 'input');

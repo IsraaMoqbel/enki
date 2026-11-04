@@ -17,6 +17,8 @@ import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
 import { AvrPll } from './pll';
 import { AvrTimer4 } from './timer4';
+import { AvrUsb } from './usb';
+import { UsbHost, type UsbDevice } from './usbHost';
 
 const LEVELS: Record<PinState, PinLevel> = {
   [PinState.High]: 'high',
@@ -86,6 +88,8 @@ export class AvrBoard implements Board {
   private readonly i2c: AvrI2cBus | null;
   /** Absent on chips without a serial port, such as the ATtiny85. */
   private readonly usart: AVRUSART | null;
+  /** On chips with USB, the computer at the other end of the cable, whose serial port is Arduino's Serial. */
+  private readonly usbHost: UsbHost | null = null;
   private readonly serialListeners = new Set<(byte: number) => void>();
   /** Bytes from the serial monitor still to arrive, after the one on its way. */
   private readonly serialInput: number[] = [];
@@ -143,6 +147,12 @@ export class AvrBoard implements Board {
     } else {
       this.usart = null;
     }
+    if (chip.usb) {
+      this.usbHost = new UsbHost(this.cpu, new AvrUsb(this.cpu, chip.usb), spec.clockHz);
+      this.usbHost.onSerialData = (bytes) => {
+        for (const byte of bytes) this.serialListeners.forEach((listener) => listener(byte));
+      };
+    }
     for (const [letter, config] of Object.entries(chip.ports)) {
       const port = new AVRIOPort(this.cpu, config);
       // A write to PORT can switch a pull-up on or off.
@@ -175,6 +185,11 @@ export class AvrBoard implements Board {
 
   get timeSeconds(): number {
     return this.cpu.cycles / this.clockHz;
+  }
+
+  /** On a chip with USB, the board as the computer at the other end of the cable enumerated it. */
+  get usbDevice(): UsbDevice | null {
+    return this.usbHost?.device ?? null;
   }
 
   /** The stack grows down from the top of RAM. */
@@ -265,12 +280,13 @@ export class AvrBoard implements Board {
   }
 
   onSerialOutput(listener: (byte: number) => void): () => void {
-    if (!this.usart) return () => {};
+    if (!this.usart && !this.usbHost) return () => {};
     this.serialListeners.add(listener);
     return () => this.serialListeners.delete(listener);
   }
 
   sendSerial(text: string): void {
+    if (this.usbHost) return this.usbHost.sendSerial([...new TextEncoder().encode(text)]);
     if (!this.usart) return;
     this.serialInput.push(...new TextEncoder().encode(text));
     if (!this.usart.rxBusy) this.receiveNextByte();

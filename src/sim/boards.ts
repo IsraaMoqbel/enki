@@ -24,8 +24,11 @@ export interface BoardModel {
   pins: readonly PinInfo[];
   /** The pins the I2C bus uses, on boards that have one. */
   i2c: { sda: PinName; scl: PinName } | null;
-  /** The serial port's pins, on boards with one the serial monitor shows (Arduino's Serial). */
-  serial: { tx: PinName; rx: PinName } | null;
+  /**
+   * The serial port the serial monitor shows (Arduino's Serial): its pins, or 'usb' for one over USB that takes none,
+   * as the Leonardo's. Null on boards without one the simulator reads.
+   */
+  serial: { tx: PinName; rx: PinName } | 'usb' | null;
   /**
    * On Arduino boards, the timers that tone() and the Servo library take, while a tone plays or once a servo is
    * attached, and the PWM pins those timers dim, which analogWrite then doesn't.
@@ -108,13 +111,13 @@ export const BOARDS: Record<BoardId, BoardModel> = {
     },
     { chip: ATMEGA2560, clockHz: 16_000_000, pins: avrPins(MEGA_DIGITAL, 'F0 F1 F2 F3 F4 F5 F6 F7 K0 K1 K2 K3 K4 K5 K6 K7') },
   ),
-  // Its Serial is a USB port, not on pins 0 and 1 (those are Serial1), and the simulator doesn't read it yet.
+  // Its Serial is a USB port; pins 0 and 1 are Serial1, which the simulator doesn't read.
   leonardo: avrBoard(
     {
       id: 'leonardo',
       name: 'Arduino Leonardo',
       i2c: { sda: '2', scl: '3' },
-      serial: null,
+      serial: 'usb',
       timers: { tone: { timer: 3, pins: ['5'] }, servo: { timer: 1, pins: ['9', '10'] } },
     },
     { chip: ATMEGA32U4, clockHz: 16_000_000, pins: leonardoPins() },
@@ -246,5 +249,5 @@ export function samePin(name: PinName, from: readonly PinInfo[], to: readonly Pi
 
 /** The pins the board's serial port uses, which new parts avoid. */
 export function serialPins(board: BoardModel): PinName[] {
-  return board.serial ? [board.serial.tx, board.serial.rx] : [];
+  return board.serial && board.serial !== 'usb' ? [board.serial.tx, board.serial.rx] : [];
 }

@@ -256,6 +256,15 @@ test('Print starts the serial port and prints with println, or print to stay on 
   expect(loopBody(code)).toEqual(['Serial.print("Count: ");', 'Serial.println(count * 2);']);
 });
 
+// Roadmap week 39.
+test('on a board whose Serial is USB, setup() waits for the computer to open the port', () => {
+  const printing = chart([{ id: 'hello', type: 'print', text: '"Hello"', newLine: true }]);
+  const { code } = generateArduino(printing, [], { usbSerial: true });
+  expect(code).toContain('  Serial.begin(9600);\n  while (!Serial) {}  // Serial is USB: wait for the computer to open it\n');
+  // Without Print, it doesn't wait.
+  expect(generateArduino(chart([]), [], { usbSerial: true }).code).not.toContain('Serial');
+});
+
 test('each line of code knows the block or variable that wrote it, report lines too', () => {
   const { code, lineOwners } = generateArduino(
     chart(

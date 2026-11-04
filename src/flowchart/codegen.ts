@@ -139,15 +139,16 @@ const COUNTER_NAMES = ['i', 'j', 'k', 'm', 'n'];
  * Turns a flowchart into an Arduino sketch. Expects a chart without problems (see validateChart); anything it can't
  * read is written out as typed, so the compiler reports it. `debug` adds block reports for the debugger. `pins` are
  * the board's, for boards whose code numbers pins differently from their names (bare chips); without them, pin
- * names are used as they are, which suits Arduino boards.
+ * names are used as they are, which suits Arduino boards. `usbSerial` is for a board whose Serial is a USB port, as
+ * the Leonardo's: what it sends before the computer opens the port is lost, so setup() waits for it.
  */
 export function generateArduino(
   chart: Flowchart,
   parts: readonly PartConfig[],
-  { debug = false, pins = [] as readonly PinInfo[] } = {},
+  { debug = false, pins = [] as readonly PinInfo[], usbSerial = false } = {},
 ): GeneratedCode {
   // A part with a pin that isn't wired gets no code; blocks that use it have a problem (validateChart).
-  return generate(chart, parts.filter(isWired), arduinoDialect(pins), debug);
+  return generate(chart, parts.filter(isWired), arduinoDialect(pins, usbSerial), debug);
 }
 
 /** Turns a flowchart into code in `dialect`; see generateArduino. */
@@ -383,7 +384,7 @@ export function mapValues(record: Record<string, string>, change: (value: string
 }
 
 /** Arduino C++, with pins named as Arduino code refers to them on the board: PB3 is 3 on the ATtiny85, A3 in analogRead. */
-function arduinoDialect(pins: readonly PinInfo[]): Dialect {
+function arduinoDialect(pins: readonly PinInfo[], usbSerial: boolean): Dialect {
   const pinsByName = new Map(pins.map((pin) => [pin.name, pin]));
   const pinCode = (name: string) => pinsByName.get(name)?.code ?? name;
   const analogCode = (name: string) => pinsByName.get(name)?.analogCode ?? pinCode(name);
@@ -403,6 +404,7 @@ function arduinoDialect(pins: readonly PinInfo[]): Dialect {
     loopHeader: 'void loop()',
     setup: (used, outputPins, chart) => [
       ...(usesSerial(chart) ? ['Serial.begin(9600);'] : []),
+      ...(usesSerial(chart) && usbSerial ? ['while (!Serial) {}  // Serial is USB: wait for the computer to open it'] : []),
       ...used.flatMap((part) => PART_CODE[part.kind].setup?.(part) ?? []),
       ...outputPins.map((pin) => `pinMode(${pinCode(pin)}, OUTPUT);`),
     ],

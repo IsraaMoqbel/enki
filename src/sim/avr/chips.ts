@@ -34,6 +34,7 @@ import {
 
 import type { PllConfig } from './pll';
 import type { Timer4Config } from './timer4';
+import type { UsbConfig } from './usb';
 
 // avr8js doesn't export the type of its USART configurations.
 type USARTConfig = typeof usart0Config;
@@ -59,6 +60,8 @@ export interface AvrChip {
   usart?: USARTConfig;
   /** The PLL that clocks USB, on chips with USB (see pll.ts). */
   pll?: PllConfig;
+  /** The USB controller, whose serial port (CDC) is Arduino's Serial on chips that have it (see usb.ts). */
+  usb?: UsbConfig;
   /** Data addresses of GPIOR0, GPIOR1 and GPIOR2, which the flowchart debugger uses (see avrBoard.ts). */
   gpior: [number, number, number];
 }
@@ -370,5 +373,31 @@ export const ATMEGA32U4: AvrChip = {
   // Same registers as the ATmega328P; only the interrupt vector differs.
   twi: { ...twiConfig, twiInterrupt: vector(36) },
   pll: { PLLCSR: 0x49 },
+  usb: {
+    USBCON: 0xd8,
+    USBSTA: 0xd9,
+    UDCON: 0xe0,
+    UDINT: 0xe1,
+    UDIEN: 0xe2,
+    UDADDR: 0xe3,
+    UDFNUML: 0xe4,
+    UDFNUMH: 0xe5,
+    UEINTX: 0xe8,
+    UENUM: 0xe9,
+    UERST: 0xea,
+    UECONX: 0xeb,
+    UECFG0X: 0xec,
+    UECFG1X: 0xed,
+    UESTA0X: 0xee,
+    UESTA1X: 0xef,
+    UEIENX: 0xf0,
+    UEDATX: 0xf1,
+    UEBCLX: 0xf2,
+    UEBCHX: 0xf3,
+    UEINT: 0xf4,
+    endpoints: 7,
+    generalInterrupt: vector(10),
+    endpointInterrupt: vector(11),
+  },
   gpior: [0x3e, 0x4a, 0x4b],
 };

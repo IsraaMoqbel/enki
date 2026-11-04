@@ -127,7 +127,7 @@ export function App() {
   const debugCode = () =>
     pic
       ? generatePic(flowchart, parts, { pins: board.pins, chip: pic, debug: true })
-      : generateArduino(flowchart, parts, { pins: board.pins, debug: true });
+      : generateArduino(flowchart, parts, { pins: board.pins, debug: true, usbSerial: board.serial === 'usb' });
   const pinUsers = countPinUsers(parts, board);
   const sharedPins = new Set([...pinUsers].filter(([, users]) => users > 1).map(([pin]) => pin));
   const chartProblems = useMemo(
@@ -158,7 +158,7 @@ export function App() {
     () =>
       pic
         ? generatePic(flowchart, parts, { pins: board.pins, chip: pic })
-        : generateArduino(flowchart, parts, { pins: board.pins }),
+        : generateArduino(flowchart, parts, { pins: board.pins, usbSerial: board.serial === 'usb' }),
     [pic, flowchart, parts, board],
   );
 
@@ -389,7 +389,8 @@ export function App() {
     const pin = board.pins.find((p) => p.name === to)!;
     const problem = pinMisfit(partPin, pin, part.variant);
     const others = placed.filter((other) => other.id !== part.id && boardPinsUsed(other, board).includes(to));
-    const serial = board.serial && (to === board.serial.tx ? 'TX' : to === board.serial.rx ? 'RX' : undefined);
+    const [tx, rx] = serialPins(board);
+    const serial = to === tx ? 'TX' : to === rx ? 'RX' : undefined;
     const notes = [
       partPin.note?.(pin),
       others.length ? `also used by ${others.map((other) => other.name).join(', ')}` : undefined,

@@ -36,7 +36,7 @@ export function exampleOn(example: Example, board: BoardModel): { flowchart: Flo
     example.code?.(board.id) ??
     (board.language === 'c'
       ? generatePic(flowchart, parts, { pins: board.pins, chip: board.id as PicBoardId }).code
-      : generateArduino(flowchart, parts, { pins: board.pins }).code);
+      : generateArduino(flowchart, parts, { pins: board.pins, usbSerial: board.serial === 'usb' }).code);
   return { flowchart, parts, code };
 }
 

@@ -2,6 +2,11 @@ import type { Board, PinLevel, PinName } from './board';
 
 // A pin that hasn't become active for this long counts as steady, so a buzzer goes quiet soon after noTone().
 const SILENCE_SECONDS = 0.05;
+// tone() toggles its pin from an interrupt, which another interrupt (the Leonardo's USB, each millisecond) can delay by
+// a few microseconds, so the frequency is the average over this many periods. A period well off that average is a new
+// note, and the average starts again from it.
+const AVERAGED_PERIODS = 4;
+const NEW_NOTE = 0.05;
 
 /**
  * Measures how a pin spends its time at one level (`active`, high unless given), in chip time: the share of time,
@@ -16,6 +21,7 @@ export class PinMonitor {
   private activeSeconds = 0;
   private changesInWindow = 0;
   private lastStart = Number.NaN;
+  private starts: number[] = [];
   private period = 0;
   private lastPulse = 0;
 
@@ -65,7 +71,11 @@ export class PinMonitor {
     this.changesInWindow++;
     if (this.active) this.activeSeconds += now - this.changedAt;
     if (active) {
-      this.period = Number.isNaN(this.lastStart) ? 0 : now - this.lastStart;
+      const sameNote = Math.abs(now - this.lastStart - this.period) <= this.period * NEW_NOTE;
+      if (!sameNote) this.starts = [this.lastStart];
+      this.starts.push(now);
+      if (this.starts.length > AVERAGED_PERIODS + 1) this.starts.shift();
+      this.period = Number.isNaN(this.starts[0]) ? 0 : (now - this.starts[0]) / (this.starts.length - 1);
       this.lastStart = now;
     } else if (!Number.isNaN(this.lastStart)) {
       this.lastPulse = now - this.lastStart;
