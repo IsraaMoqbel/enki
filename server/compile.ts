@@ -22,6 +22,7 @@ const FQBN: Record<Exclude<BoardId, PicBoardId>, string> = {
   uno: 'arduino:avr:uno',
   nano: 'arduino:avr:nano:cpu=atmega328',
   mega: 'arduino:avr:mega:cpu=atmega2560',
+  leonardo: 'arduino:avr:leonardo',
   // A bare ATmega328P with a 16 MHz crystal runs the same code as an Uno.
   atmega328p: 'arduino:avr:uno',
   // ATTinyCore, internal 8 MHz oscillator (see the Dockerfile).

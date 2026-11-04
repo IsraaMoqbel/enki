@@ -458,15 +458,17 @@ export function App() {
             {[
               ['Flowcharts', examples.filter((e) => e.flowchart)] as const,
               [arduino ? 'Arduino sketches' : 'C programs', examples.filter((e) => !e.flowchart)] as const,
-            ].map(([label, group]) => (
-              <optgroup key={label} label={label}>
-                {group.map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.name}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
+            ]
+              .filter(([, group]) => group.length)
+              .map(([label, group]) => (
+                <optgroup key={label} label={label}>
+                  {group.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
           </select>
         </label>
         <ProjectMenu

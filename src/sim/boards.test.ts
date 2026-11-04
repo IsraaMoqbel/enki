@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import attinyCheckHex from '../../firmware/attiny85-check/attiny85-check.hex?raw';
 import blinkHex from '../../firmware/blink/blink.hex?raw';
-import type { Board } from './board';
+import leonardoCheckHex from '../../firmware/leonardo-check/leonardo-check.hex?raw';
+import type { Board, PinName } from './board';
 import { BOARDS, samePin } from './boards';
 import { pinToggleTimes } from './measure';
 
@@ -26,6 +27,71 @@ describe('ATtiny85', () => {
 
   test('the debugger registers are at the ATtiny85’s own addresses', () => {
     const board = BOARDS.attiny85.create(attinyCheckHex);
+    const reported: number[] = [];
+    board.onBlock((index) => {
+      reported.push(index);
+      return reported.length === 3;
+    });
+    expect(board.run(0.1)).toBe(true);
+    expect(reported).toEqual([7, 7, 7]);
+  });
+});
+
+/** How much of the next `seconds` `pin` is HIGH. */
+function highFraction(board: Board, pin: PinName, seconds: number): number {
+  let high = 0;
+  let since = board.timeSeconds;
+  let level = board.isHigh(pin);
+  const stop = board.watch(pin, (now) => {
+    if (level) high += board.timeSeconds - since;
+    since = board.timeSeconds;
+    level = now === 'high';
+  });
+  board.run(seconds);
+  if (level) high += board.timeSeconds - since;
+  stop();
+  return high / seconds;
+}
+
+describe('Leonardo (ATmega32U4)', () => {
+  test('it starts once its PLL locks, and timer 0’s overflow interrupt toggles pin 13 every 1024 × 256 clocks', () => {
+    const board = BOARDS.leonardo.create(leonardoCheckHex);
+    const toggles: number[] = [];
+    board.watch('13', () => toggles.push(board.timeSeconds));
+    board.run(0.1);
+    expect(toggles.length).toBeGreaterThanOrEqual(5);
+    for (let i = 1; i < toggles.length; i++) {
+      expect(toggles[i] - toggles[i - 1]).toBeCloseTo((1024 * 256) / 16_000_000, 5);
+    }
+  });
+
+  test('timer 3 makes PWM on pin 5 (OC3A)', () => {
+    const board = BOARDS.leonardo.create(leonardoCheckHex);
+    board.run(0.01);
+    expect(highFraction(board, '5', 0.05)).toBeCloseTo(64 / 255, 2);
+  });
+
+  test('the ADC reads pin 4 as ADC8 (A6), which MUX5 selects', () => {
+    const board = BOARDS.leonardo.create(leonardoCheckHex);
+    board.setVoltage('4', 4);
+    board.run(0.01);
+    expect(board.isHigh('8')).toBe(true);
+    board.setVoltage('4', 1);
+    board.run(0.01);
+    expect(board.isHigh('8')).toBe(false);
+  });
+
+  test('INT6 on pin 7 sees a falling edge', () => {
+    const board = BOARDS.leonardo.create(leonardoCheckHex);
+    board.run(0.01);
+    expect(board.isHigh('9')).toBe(false);
+    board.drive('7', false);
+    board.run(0.01);
+    expect(board.isHigh('9')).toBe(true);
+  });
+
+  test('the debugger registers are at the ATmega32U4’s addresses', () => {
+    const board = BOARDS.leonardo.create(leonardoCheckHex);
     const reported: number[] = [];
     board.onBlock((index) => {
       reported.push(index);
@@ -76,6 +142,15 @@ describe('pin tables', () => {
   test('Nano: like the Uno, plus analog-only A6 and A7', () => {
     expect(names('nano', 'digital')).toEqual(names('uno', 'digital'));
     expect(names('nano', 'analog')).toEqual([...names('uno', 'analog'), 'A6', 'A7']);
+  });
+
+  test('Leonardo: the Uno’s pin names, with A6–A11 on pins 4, 6, 8, 9, 10 and 12, and PWM on 3, 5, 9, 10, 11', () => {
+    expect(names('leonardo', 'digital')).toEqual(names('uno', 'digital'));
+    expect(BOARDS.leonardo.pins.filter((pin) => pin.analog).map((pin) => `${pin.name} ${pin.analogCode}`)).toEqual(
+      ['4 A6', '6 A7', '8 A8', '9 A9', '10 A10', '12 A11', 'A0 A0', 'A1 A1', 'A2 A2', 'A3 A3', 'A4 A4', 'A5 A5'],
+    );
+    // Pins 6 and 13 dim with timer 4, which comes in roadmap week 38.
+    expect(names('leonardo', 'pwm')).toEqual(['3', '5', '9', '10', '11']);
   });
 
   test('bare ATmega328P: the Uno’s pins, named by port, with the Uno’s numbers in code', () => {

@@ -32,6 +32,8 @@ import {
   type TWIConfig,
 } from 'avr8js';
 
+import type { PllConfig } from './pll';
+
 // avr8js doesn't export the type of its USART configurations.
 type USARTConfig = typeof usart0Config;
 
@@ -46,10 +48,14 @@ export interface AvrChip {
   /** The ATtiny25/45/85's own Timer1, which works differently from the ATmega timers. */
   attinyTimer1?: ATtinyTimer1Config;
   adc: ADCConfig;
+  /** ADCSRB's bit for MUX5, where it isn't the one avr8js knows (bit 3, the ATmega2560's). */
+  adcMux5Bit?: number;
   /** The I2C controller ("two-wire interface"), on chips that have one. */
   twi?: TWIConfig;
   /** The serial port Arduino's Serial uses (USART0), on chips that have one. */
   usart?: USARTConfig;
+  /** The PLL that clocks USB, on chips with USB (see pll.ts). */
+  pll?: PllConfig;
   /** Data addresses of GPIOR0, GPIOR1 and GPIOR2, which the flowchart debugger uses (see avrBoard.ts). */
   gpior: [number, number, number];
 }
@@ -273,5 +279,69 @@ export const ATMEGA2560: AvrChip = {
     dataRegisterEmptyInterrupt: vector(26),
     txCompleteInterrupt: vector(27),
   },
+  gpior: [0x3e, 0x4a, 0x4b],
+};
+
+// ATmega32U4 values come from avr-libc's iom32u4.h and the datasheet. Its vectors are numbered as the ATmega2560's up
+// to the ADC's, so INT0–INT3, INT6, PCINT0 and timers 0 and 1 have the Mega's.
+const atmega32u4AdcChannels: ADCMuxConfiguration = {
+  0x1e: { type: ADCMuxInputType.Constant, voltage: 1.1 },
+  0x1f: { type: ADCMuxInputType.Constant, voltage: 0 },
+};
+// ADC0, ADC1 and ADC4–ADC7 are on PF0, PF1 and PF4–PF7. ADC8–ADC13, selected with MUX5 set, are on PD4, PD6, PD7, PB4,
+// PB5 and PB6.
+for (const channel of [0, 1, 4, 5, 6, 7]) {
+  atmega32u4AdcChannels[channel] = { type: ADCMuxInputType.SingleEnded, channel };
+}
+for (let i = 0; i < 6; i++) atmega32u4AdcChannels[0x20 + i] = { type: ADCMuxInputType.SingleEnded, channel: 8 + i };
+
+/** Timer 3's registers are the Mega's, but of its compare outputs only OC3A (PC6) has a pin, and it has no clock pin. */
+const atmega32u4Timer3: AVRTimerConfig = {
+  ...timer16(0x90, 31, { TIMSK: 0x71, TIFR: 0x38 }, { port: portCConfig, firstPin: 6 }, { port: portCConfig, pin: 0 }),
+  compPortB: 0,
+  compPortC: 0,
+  externalClockPort: 0,
+};
+
+export const ATMEGA32U4: AvrChip = {
+  flashBytes: 0x8000,
+  sramBytes: 0xa00,
+  ports: {
+    // PCINT0–7 are on port B. INT0–INT3 are on PD0–PD3, and INT6 on PE6.
+    B: { ...portBConfig, pinChange: { ...PCINT0, pinChangeInterrupt: vector(9) } },
+    C: { ...portCConfig, pinChange: undefined },
+    D: { ...portDConfig, pinChange: undefined, externalInterrupts: megaInterrupts.slice(0, 4) },
+    E: { ...portEConfig, externalInterrupts: [null, null, null, null, null, null, megaInterrupts[6]] },
+    F: portFConfig,
+  },
+  timers: [
+    {
+      ...timer0Config,
+      compAInterrupt: vector(21),
+      compBInterrupt: vector(22),
+      ovfInterrupt: vector(23),
+      compPortA: portBConfig.PORT,
+      compPinA: 7,
+      compPortB: portDConfig.PORT,
+      compPinB: 0,
+      externalClockPort: portDConfig.PORT,
+      externalClockPin: 7,
+    },
+    timer16(0x80, 16, { TIMSK: 0x6f, TIFR: 0x36 }, { port: portBConfig, firstPin: 5 }, { port: portDConfig, pin: 6 }),
+    atmega32u4Timer3,
+  ],
+  adc: {
+    ...adcConfig,
+    numChannels: 14,
+    muxInputMask: 0x3f,
+    muxChannels: atmega32u4AdcChannels,
+    adcInterrupt: vector(29),
+    // REFS1:REFS0 = 10 is reserved on this chip, and 11 is the internal 2.56 V reference.
+    adcReferences: [ADCReference.AREF, ADCReference.AVCC, ADCReference.Reserved, ADCReference.Internal2V56],
+  },
+  adcMux5Bit: 5,
+  // Same registers as the ATmega328P; only the interrupt vector differs.
+  twi: { ...twiConfig, twiInterrupt: vector(36) },
+  pll: { PLLCSR: 0x49 },
   gpior: [0x3e, 0x4a, 0x4b],
 };

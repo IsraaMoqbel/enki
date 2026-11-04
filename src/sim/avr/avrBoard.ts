@@ -8,12 +8,14 @@ import {
   CPU,
   PinState,
   avrInstruction,
+  type ADCConfig,
   type TWIEventHandler,
 } from 'avr8js';
 import { SKIP_WAIT, addressMarks, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
 import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inputs';
 import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
+import { AvrPll } from './pll';
 
 const LEVELS: Record<PinState, PinLevel> = {
   [PinState.High]: 'high',
@@ -42,8 +44,9 @@ export interface AvrBoardSpec {
 
 /**
  * Builds a pin table from codes in the board's pin order: "D3" is port D bit 3, and a trailing "~" marks a PWM pin.
- * Analog codes are A0, A1, … in order and continue the digital numbering (A0 is pin 14 on the Uno).
- * "-" is an analog-only pin with no port.
+ * Analog codes are A0, A1, … in order and continue the digital numbering (A0 is pin 14 on the Uno). Each reads the
+ * ADC channel of its place, or the one after a colon ("F7:7" is ADC7, the Leonardo's A0). "-" is an analog-only pin
+ * with no port.
  */
 export function avrPins(digital: string, analog: string): AvrPin[] {
   const pins: AvrPin[] = digital.split(' ').map((code, number) => ({
@@ -52,9 +55,10 @@ export function avrPins(digital: string, analog: string): AvrPin[] {
     bit: Number(code[1]),
     pwm: code.endsWith('~'),
   }));
-  analog.split(' ').forEach((code, channel) => {
+  analog.split(' ').forEach((code, place) => {
     const port = code === '-' ? {} : { port: code[0], bit: Number(code[1]) };
-    pins.push({ name: `A${channel}`, ...port, adcChannel: channel, pwm: false });
+    const channel = code.includes(':') ? Number(code.split(':')[1]) : place;
+    pins.push({ name: `A${place}`, ...port, adcChannel: channel, pwm: false });
   });
   return pins;
 }
@@ -120,7 +124,9 @@ export class AvrBoard implements Board {
     // Peripherals hook into the CPU when constructed. Arduino's millis() and delay() need timer 0.
     for (const config of chip.timers) new AVRTimer(this.cpu, config);
     if (chip.attinyTimer1) new ATtinyTimer1(this.cpu, chip.attinyTimer1);
+    if (chip.pll) new AvrPll(this.cpu, chip.pll);
     this.adc = new AVRADC(this.cpu, chip.adc);
+    if (chip.adcMux5Bit !== undefined) moveMux5(this.cpu, chip.adc, chip.adcMux5Bit);
     if (chip.twi) {
       const twi = new AVRTWI(this.cpu, chip.twi, spec.clockHz);
       this.i2c = new AvrI2cBus(twi);
@@ -301,6 +307,24 @@ export class AvrBoard implements Board {
     if (!pin?.port || !port) throw new RangeError(`Pin ${name} is not a digital pin on this board`);
     return { port, letter: pin.port, bit: pin.bit! };
   }
+}
+
+// The bit avr8js reads MUX5 from.
+const AVR8JS_MUX5 = 1 << 3;
+
+/**
+ * Makes avr8js's A/D see MUX5 at `bit` of ADCSRB. It picks the input as a write to ADCSRA starts a conversion, so for
+ * that write it's shown ADCSRB with MUX5 where it looks; the program reads ADCSRB as it wrote it.
+ */
+function moveMux5(cpu: CPU, { ADCSRA, ADCSRB }: ADCConfig, bit: number) {
+  const startConversion = cpu.writeHooks[ADCSRA];
+  cpu.writeHooks[ADCSRA] = (...args) => {
+    const written = cpu.data[ADCSRB];
+    cpu.data[ADCSRB] = (written & ~AVR8JS_MUX5) | (written & (1 << bit) ? AVR8JS_MUX5 : 0);
+    const handled = startConversion(...args);
+    cpu.data[ADCSRB] = written;
+    return handled;
+  };
 }
 
 /** Passes the chip's I2C traffic to the device at the addressed address. An address with no device doesn't acknowledge. */

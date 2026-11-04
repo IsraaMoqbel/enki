@@ -1,5 +1,6 @@
 import type { BoardId } from '../shared/compileApi';
 import { ChipView } from './ChipView';
+import { LeonardoView } from './LeonardoView';
 import type { PinLevel } from './sim/board';
 import { BOARDS } from './sim/boards';
 
@@ -20,6 +21,8 @@ export function BoardView({ board, led13, powered, levels }: Props) {
       return <wokwi-arduino-nano led13={led13} ledPower={powered} />;
     case 'mega':
       return <wokwi-arduino-mega led13={led13} ledPower={powered} />;
+    case 'leonardo':
+      return <LeonardoView led13={led13} powered={powered} />;
     case 'atmega328p':
     case 'attiny85':
     case 'pic16f877a':

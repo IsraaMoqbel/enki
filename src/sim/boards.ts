@@ -1,6 +1,6 @@
 import { PIC_CLOCK_HZ, type BoardId } from '../../shared/compileApi';
 import { AvrBoard, avrPins, pinInfo, type AvrBoardSpec, type AvrPin } from './avr/avrBoard';
-import { ATMEGA2560, ATMEGA328P, ATTINY85 } from './avr/chips';
+import { ATMEGA2560, ATMEGA328P, ATMEGA32U4, ATTINY85 } from './avr/chips';
 import type { Board, PinInfo, PinName } from './board';
 import { seededRandom } from './inputs';
 import { PIC16F84A, PIC16F877A } from './pic/chips';
@@ -34,6 +34,27 @@ const ATMEGA328P_DIGITAL = 'D0 D1 D2 D3~ D4 D5~ D6~ D7 B0 B1~ B2~ B3~ B4 B5';
 const MEGA_DIGITAL =
   'E0 E1 E4~ E5~ G5~ E3~ H3~ H4~ H5~ H6~ B4~ B5~ B6~ B7~ J1 J0 H1 H0 D3 D2 D1 D0 ' +
   'A0 A1 A2 A3 A4 A5 A6 A7 C7 C6 C5 C4 C3 C2 C1 C0 D7 G2 G1 G0 L7 L6 L5~ L4~ L3~ L2 L1 L0 B3 B2 B1 B0';
+// Pins 6 and 13 have PWM from timer 4, which isn't simulated yet, so they aren't marked.
+const LEONARDO_DIGITAL = 'D2 D3 D1 D0~ D4 C6~ D7 E6 B4 B5~ B6~ B7~ D6 C7';
+
+/**
+ * The Leonardo's pins. Its A6–A11 are digital pins 4, 6, 8, 9, 10 and 12 read as analog inputs (ADC8–ADC13), so those
+ * pins are analog too, with those names in analogRead.
+ */
+function leonardoPins(): AvrPin[] {
+  const shared: Record<string, [number, string]> = {
+    4: [8, 'A6'],
+    6: [10, 'A7'],
+    8: [11, 'A8'],
+    9: [12, 'A9'],
+    10: [13, 'A10'],
+    12: [9, 'A11'],
+  };
+  return avrPins(LEONARDO_DIGITAL, 'F7:7 F6:6 F5:5 F4:4 F1:1 F0:0').map((pin) => {
+    const analog = shared[pin.name];
+    return analog ? { ...pin, adcChannel: analog[0], analogCode: analog[1] } : pin;
+  });
+}
 
 /**
  * A bare chip's pin, named by port and bit ("PB3"). `code` is how its Arduino core numbers it, and analog pins
@@ -66,6 +87,11 @@ export const BOARDS: Record<BoardId, BoardModel> = {
   mega: avrBoard(
     { id: 'mega', name: 'Arduino Mega 2560', i2c: { sda: '20', scl: '21' }, serial: { tx: '1', rx: '0' } },
     { chip: ATMEGA2560, clockHz: 16_000_000, pins: avrPins(MEGA_DIGITAL, 'F0 F1 F2 F3 F4 F5 F6 F7 K0 K1 K2 K3 K4 K5 K6 K7') },
+  ),
+  // Its Serial is a USB port, not on pins 0 and 1 (those are Serial1), and the simulator doesn't read it yet.
+  leonardo: avrBoard(
+    { id: 'leonardo', name: 'Arduino Leonardo', i2c: { sda: '2', scl: '3' }, serial: null },
+    { chip: ATMEGA32U4, clockHz: 16_000_000, pins: leonardoPins() },
   ),
   // On a breadboard with a 16 MHz crystal, so it runs Uno code; PB6 and PB7 hold the crystal and PC6 is reset.
   atmega328p: avrBoard(

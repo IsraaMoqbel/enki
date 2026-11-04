@@ -88,7 +88,7 @@ USER node
 # Keep this list in step with FQBN in compile.ts.
 RUN mkdir -p /tmp/warmup/warmup \
  && printf 'void setup() {}\nvoid loop() {}\n' > /tmp/warmup/warmup/warmup.ino \
- && for fqbn in arduino:avr:uno arduino:avr:nano:cpu=atmega328 arduino:avr:mega:cpu=atmega2560 \
+ && for fqbn in arduino:avr:uno arduino:avr:nano:cpu=atmega328 arduino:avr:mega:cpu=atmega2560 arduino:avr:leonardo \
       ATTinyCore:avr:attinyx5:chip=85,clock=8internal; do \
       arduino-cli compile --fqbn "$fqbn" /tmp/warmup/warmup || exit 1; \
     done \

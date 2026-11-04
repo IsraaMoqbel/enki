@@ -35,9 +35,10 @@ const PICTURES: Record<PartKind, Size> = {
   lcd: { width: 303, height: 140 },
 };
 
-/** The Arduino boards' pictures; bare chips are drawn by ChipView. */
+/** The Arduino boards' pictures; bare chips are drawn by ChipView. The Leonardo is drawn at the Uno's size. */
 const BOARD_PICTURES: Partial<Record<string, Size>> = {
   uno: { width: 275, height: 206 },
+  leonardo: { width: 275, height: 206 },
   nano: { width: 170, height: 71 },
   mega: { width: 388, height: 196 },
 };

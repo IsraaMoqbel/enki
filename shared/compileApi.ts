@@ -1,7 +1,7 @@
 // Request and response types of the compile server, shared by the server and the app.
 
 export const BOARD_IDS = [
-  'uno', 'nano', 'mega', 'atmega328p', 'attiny85',
+  'uno', 'nano', 'mega', 'leonardo', 'atmega328p', 'attiny85',
   'pic16f877a', 'pic16f84a', 'pic18f4550',
 ] as const;
 export type BoardId = (typeof BOARD_IDS)[number];

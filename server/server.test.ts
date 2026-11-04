@@ -348,22 +348,14 @@ void setup() {
 void loop() {}
 `;
 
-// Copies whether each analog input reads high onto its own digital output.
-const ANALOG_TO_DIGITAL = `
-#if defined(__AVR_ATmega2560__)
-const uint8_t FIRST_OUTPUT = 22;
-#else
-const uint8_t FIRST_OUTPUT = 2;
-#endif
+// Reads each analog input in turn into readings, A0 first.
+const ANALOG_READINGS = `
+volatile int readings[NUM_ANALOG_INPUTS];
 
-void setup() {
-  for (uint8_t i = 0; i < NUM_ANALOG_INPUTS; i++) pinMode(FIRST_OUTPUT + i, OUTPUT);
-}
+void setup() {}
 
 void loop() {
-  for (uint8_t i = 0; i < NUM_ANALOG_INPUTS; i++) {
-    digitalWrite(FIRST_OUTPUT + i, analogRead(A0 + i) > 512 ? HIGH : LOW);
-  }
+  for (uint8_t i = 0; i < NUM_ANALOG_INPUTS; i++) readings[i] = analogRead(A0 + i);
 }
 `;
 
@@ -394,6 +386,34 @@ describe.skipIf(!serverUp)('compile server', () => {
     expect(toggles.length).toBeGreaterThanOrEqual(3);
     for (let i = 1; i < toggles.length; i++) {
       expect(toggles[i] - toggles[i - 1]).toBeCloseTo(0.5, 2);
+    }
+  });
+
+  // Roadmap week 37.
+  test('Blink runs on the Leonardo, once Arduino’s core has seen its PLL lock', async () => {
+    const toggles = pinToggleTimes(BOARDS.leonardo.create(await compile('leonardo', BLINK)), '13', 1.6);
+
+    expect(toggles.length).toBeGreaterThanOrEqual(3);
+    for (let i = 1; i < toggles.length; i++) {
+      expect(toggles[i] - toggles[i - 1]).toBeCloseTo(0.5, 2);
+    }
+  });
+
+  test('a knob on the Leonardo’s A0 dims an LED on pin 9', async () => {
+    const source = `void setup() {}
+
+void loop() {
+  analogWrite(9, analogRead(A0) / 4);
+}
+`;
+    const parts: PartConfig[] = [
+      { id: 'knob', kind: 'potentiometer', name: 'knob', pins: { pin: 'A0' }, value: 0 },
+      { id: 'led', kind: 'led', name: 'led', pins: { pin: '9' } },
+    ];
+    const circuit = new Circuit(BOARDS.leonardo.create(await compile('leonardo', source)), parts);
+    for (const [knob, brightness] of [[0, 0], [256, 0.25], [768, 0.75], [1023, 1]]) {
+      circuit.setInput('knob', knob);
+      expect(settle(circuit).get('led'), `brightness with the knob at ${knob}`).toBeCloseTo(brightness, 1);
     }
   });
 
@@ -1258,7 +1278,15 @@ void main(void) {
     });
 
     test.skipIf(tiny || bare)('every kind of part block and reading works', async () => {
-      const parts = onBoard(ALL_PART_BLOCKS.parts);
+      // On the Leonardo, tone() takes timer 3, which dims pin 5, so the lamp goes on pin 9 (timer 1), and the
+      // display's segment there on 13.
+      const onLeonardo = (part: PartConfig): PartConfig =>
+        part.id === 'led'
+          ? { ...part, pins: { pin: '9' } }
+          : part.id === 'display'
+            ? { ...part, pins: { ...part.pins, e: '13' } }
+            : part;
+      const parts = onBoard(ALL_PART_BLOCKS.parts).map((part) => (boardId === 'leonardo' ? onLeonardo(part) : part));
       const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, ALL_PART_BLOCKS.chart, parts)), parts);
       const settle = () => {
         circuit.board.run(0.05);
@@ -1519,19 +1547,28 @@ void main(void) {
       for (const pin of digital) board.watch(pin, (level) => level === 'high' && rises.push(pin));
 
       board.run(0.01);
-      expect(rises).toEqual(digital);
+      // The Leonardo's core numbers A6–A11 24–29, which are pins 4, 6, 8, 9, 10 and 12 again.
+      const again = boardId === 'leonardo' ? ['4', '6', '8', '9', '10', '12'] : [];
+      expect(rises).toEqual([...digital, ...again]);
     });
 
     test.skipIf(tiny)('analog pins are numbered like the Arduino core', async () => {
-      const board = BOARDS[boardId].create(await compile(boardId, ANALOG_TO_DIGITAL));
-      const analog = board.pins.filter((pin) => pin.analog).map((pin) => pin.name);
-      const firstOutput = boardId === 'mega' ? 22 : 2;
+      const { result } = await post({ board: boardId, source: ANALOG_READINGS, symbols: true });
+      if (!result.ok) throw new Error(result.output);
+      const board = BOARDS[boardId].create(result.hex);
+      const analog = board.pins.filter((pin) => pin.analog);
+      const { address } = result.symbols!.readings;
 
       for (const input of analog) {
-        for (const pin of analog) board.setVoltage(pin, pin === input ? 5 : 0);
+        for (const pin of analog) board.setVoltage(pin.name, pin === input ? 5 : 0);
         board.run(0.01);
-        const outputs = analog.map((_, i) => board.isHigh(pin(String(firstOutput + i))));
-        expect(outputs, `with 5 V on ${input}`).toEqual(analog.map((pin) => pin === input));
+        // readings[n] is what analogRead(An) read.
+        const bytes = board.readMemory(address, 2 * analog.length);
+        const high = analog.map(({ analogCode }) => {
+          const n = Number(analogCode!.slice(1));
+          return (bytes[2 * n] | (bytes[2 * n + 1] << 8)) > 512;
+        });
+        expect(high, `with 5 V on ${input.name}`).toEqual(analog.map((pin) => pin === input));
       }
     });
 

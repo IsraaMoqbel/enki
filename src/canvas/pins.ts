@@ -22,16 +22,19 @@ const DIRECTIONS: Record<Side, Point> = {
   down: { x: 0, y: 1 },
 };
 
+const UNO_PINS =
+  'A5.2@87,9 A4.2@97,9 AREF@106,9 GND.1@115.5,9 13@125,9 12@134.5,9 11@144,9 10@153.5,9 9@163,9 8@173,9 7@189,9 ' +
+  '6@198.5,9 5@208,9 4@217.5,9 3@227,9 2@236.5,9 1@246,9 0@255.5,9 IOREF@131,191.5 RESET@140.5,191.5 3.3V@150,191.5 ' +
+  '5V@160,191.5 GND.2@169.5,191.5 GND.3@179,191.5 VIN@188.5,191.5 A0@208,191.5 A1@217.5,191.5 A2@227,191.5 ' +
+  'A3@236.5,191.5 A4@246,191.5 A5@255.5,191.5';
+
 /**
  * The Arduino boards' pins, as @wokwi/elements 1.9.2 gives them (each element's pinInfo): name@x,y on its picture.
- * Pins on the top half of a board face up, the others down.
+ * The Leonardo, drawn by LeonardoView, has the Uno's headers. Pins on the top half of a board face up, the others down.
  */
 const BOARD_PINS: Partial<Record<string, string>> = {
-  uno:
-    'A5.2@87,9 A4.2@97,9 AREF@106,9 GND.1@115.5,9 13@125,9 12@134.5,9 11@144,9 10@153.5,9 9@163,9 8@173,9 7@189,9 ' +
-    '6@198.5,9 5@208,9 4@217.5,9 3@227,9 2@236.5,9 1@246,9 0@255.5,9 IOREF@131,191.5 RESET@140.5,191.5 3.3V@150,191.5 ' +
-    '5V@160,191.5 GND.2@169.5,191.5 GND.3@179,191.5 VIN@188.5,191.5 A0@208,191.5 A1@217.5,191.5 A2@227,191.5 ' +
-    'A3@236.5,191.5 A4@246,191.5 A5@255.5,191.5',
+  uno: UNO_PINS,
+  leonardo: UNO_PINS,
   nano:
     '12@19.7,4.8 11@29.3,4.8 10@38.9,4.8 9@48.5,4.8 8@58.1,4.8 7@67.7,4.8 6@77.3,4.8 5@86.9,4.8 4@96.5,4.8 3@106.1,4.8 ' +
     '2@115.7,4.8 GND.2@125.3,4.8 RESET.2@134.9,4.8 0@144.5,4.8 1@154.1,4.8 13@19.7,62.4 3.3V@29.3,62.4 AREF@38.9,62.4 ' +
