@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import type { CompileRequest } from '../shared/compileApi.ts';
 import { compileSketch, isBoardId } from './compile.ts';
+import { CompileQueue } from './compileQueue.ts';
 import { RateLimiter } from './rateLimit.ts';
 
 const PORT = Number(process.env.PORT ?? 3001);
@@ -10,8 +11,15 @@ const PORT = Number(process.env.PORT ?? 3001);
 const MAX_SOURCE_BYTES = 64 * 1024;
 // JSON escapes some characters, such as a newline as \n.
 const MAX_BODY_BYTES = 4 * MAX_SOURCE_BYTES;
-// Each compile runs gcc; running more at once slows every request down.
-const MAX_CONCURRENT_COMPILES = 2;
+/**
+ * Compiles run at once: CONCURRENT_COMPILES, about one for each of the server's CPUs, as each runs gcc and more at
+ * once slows every one down. A compile that finds them all busy waits for one, for up to COMPILE_WAIT_SECONDS, behind
+ * at most MAX_WAITING others, each holding its program meanwhile.
+ */
+const CONCURRENT_COMPILES = Number(process.env.CONCURRENT_COMPILES ?? 2);
+const COMPILE_WAIT_SECONDS = Number(process.env.COMPILE_WAIT_SECONDS ?? 30);
+const MAX_WAITING = 100;
+const queue = new CompileQueue(CONCURRENT_COMPILES, COMPILE_WAIT_SECONDS * 1000, MAX_WAITING);
 /**
  * Compiles each client address may start: RATE_LIMIT_BURST at once, then RATE_LIMIT_PER_MINUTE. A class behind one
  * school address shares them, so a server for one school can raise them.
@@ -19,8 +27,6 @@ const MAX_CONCURRENT_COMPILES = 2;
 const limiter = new RateLimiter(Number(process.env.RATE_LIMIT_PER_MINUTE ?? 20), Number(process.env.RATE_LIMIT_BURST ?? 10));
 /** Behind a reverse proxy, every request comes from the proxy: TRUST_PROXY=1 takes the address it forwards instead. */
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
-
-let activeCompiles = 0;
 
 const server = createServer(async (req, res) => {
   try {
@@ -40,20 +46,20 @@ async function handleCompile(req: IncomingMessage, res: ServerResponse) {
   if (!request) return send(res, 400, { error: 'Expected JSON: {"board": "uno", "source": "..."}' });
   const bytes = Buffer.byteLength(request.source);
   if (bytes > MAX_SOURCE_BYTES) return send(res, 413, { error: tooLong(bytes) });
-  if (activeCompiles >= MAX_CONCURRENT_COMPILES) return send(res, 503, { error: 'The compiler is busy, try again' });
   const wait = limiter.take(clientAddress(req));
   if (wait) {
     const error = `Too many programs from your address. Try again in ${wait} second${wait === 1 ? '' : 's'}.`;
     return send(res, 429, { error }, { 'retry-after': String(wait) });
   }
 
-  activeCompiles++;
-  try {
-    const { source, board, symbols, lines } = request;
-    send(res, 200, await compileSketch(source, board, { symbols, lines }));
-  } finally {
-    activeCompiles--;
-  }
+  // A client that goes away while its program waits, as when its page closes, gives its place back.
+  const gone = new AbortController();
+  res.on('close', () => gone.abort());
+  const { source, board, symbols, lines } = request;
+  const result = await queue.run(() => compileSketch(source, board, { symbols, lines }), gone.signal);
+  if (res.destroyed) return;
+  if (!result) return send(res, 503, { error: 'The compiler is busy, try again' });
+  send(res, 200, result);
 }
 
 function tooLong(bytes?: number): string {
@@ -103,6 +109,11 @@ async function readOnly(): Promise<boolean> {
   const mounts = await readFile('/proc/mounts', 'utf8').catch(() => '');
   const root = mounts.split('\n').find((line) => line.split(' ')[1] === '/');
   return root?.split(' ')[3]?.split(',').includes('ro') ?? false;
+}
+
+if (!(Number.isInteger(CONCURRENT_COMPILES) && CONCURRENT_COMPILES >= 1 && COMPILE_WAIT_SECONDS >= 0)) {
+  console.error('CONCURRENT_COMPILES must be a whole number, 1 or more, and COMPILE_WAIT_SECONDS 0 or more.');
+  process.exit(1);
 }
 
 if (!(await readOnly()) && process.env.ENKI_WRITABLE !== '1') {

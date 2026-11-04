@@ -88,3 +88,9 @@ test('the server won’t start on a writable file system unless told to', async 
   expect(refused.url).toBeUndefined();
   expect(refused.output).toContain('The file system is writable');
 });
+
+test('the server won’t start with no compiles at once', async () => {
+  const refused = await start({ ENKI_WRITABLE: '1', CONCURRENT_COMPILES: '0' });
+  expect(refused.url).toBeUndefined();
+  expect(refused.output).toContain('CONCURRENT_COMPILES must be a whole number, 1 or more');
+});

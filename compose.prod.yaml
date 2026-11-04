@@ -1,0 +1,41 @@
+# Enki on a public server, on top of compose.yaml, which sets up the compile server's locked-down container:
+#
+#   docker compose -f compose.yaml -f compose.prod.yaml up -d --build
+#
+# `web` is Caddy with the built app. It serves the site at ENKI_DOMAIN over HTTPS and passes /api to the compile server,
+# which is reachable otherwise only from the server itself. Settings come from .env beside this file (deploy/env.example).
+services:
+  compiler:
+    restart: unless-stopped
+    environment:
+      # Count each client by the address Caddy forwards, not by Caddy's own.
+      TRUST_PROXY: "1"
+      # A public server's limits, in place of compose.yaml's for running the tests locally.
+      RATE_LIMIT_BURST: ${RATE_LIMIT_BURST:-10}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-20}
+      CONCURRENT_COMPILES: ${CONCURRENT_COMPILES:-2}
+      COMPILE_WAIT_SECONDS: ${COMPILE_WAIT_SECONDS:-30}
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/web.Dockerfile
+    restart: unless-stopped
+    depends_on: [compiler]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ENKI_DOMAIN: ${ENKI_DOMAIN:?Set ENKI_DOMAIN in .env to the domain Enki is served at}
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      # Caddy's certificates and keys, kept across restarts so it doesn't ask Let's Encrypt for new ones each time.
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

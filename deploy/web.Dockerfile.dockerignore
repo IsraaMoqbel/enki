@@ -1,0 +1,8 @@
+# The site's image builds from the whole repository (the compile server's, in .dockerignore, only from server/ and
+# shared/), but not from what's built or installed here, or the deploy settings.
+node_modules
+dist
+.git
+.claude
+.env
+**/.DS_Store
