@@ -1,4 +1,5 @@
 import type { CPU } from 'avr8js';
+import { HidKeyboard, HidMouse, reportKinds, type ReportKind } from '../hid';
 import type { AvrUsb, UsbReply } from './usb';
 
 /** An interface of the board's configuration, with its endpoints. */
@@ -7,8 +8,13 @@ export interface UsbInterface {
   class: number;
   subclass: number;
   protocol: number;
-  /** Each endpoint's address (with 0x80 for IN), type (2 bulk, 3 interrupt) and largest packet. */
-  endpoints: { address: number; type: number; size: number }[];
+  /**
+   * Each endpoint's address (with 0x80 for IN), type (2 bulk, 3 interrupt), largest packet, and for an interrupt
+   * endpoint, how many frames apart the computer asks it for data.
+   */
+  endpoints: { address: number; type: number; size: number; interval: number }[];
+  /** A HID interface's report descriptor length, from its HID descriptor. */
+  reportLength?: number;
 }
 
 /** What the computer learnt of the board as it enumerated it. */
@@ -30,6 +36,9 @@ interface Request {
   data?: number[];
 }
 
+/** A step of a sequence the computer runs (see run()), which calls `next` once it's done. */
+type Step = (next: () => void) => void;
+
 interface Transfer {
   setup: number[];
   data?: number[];
@@ -40,7 +49,7 @@ interface Transfer {
   done: (data: number[] | null) => void;
 }
 
-// Standard requests and descriptor types (USB 2.0, chapter 9), and CDC's (USB CDC 1.2, PSTN 6.3).
+// Standard requests and descriptor types (USB 2.0, chapter 9), CDC's (USB CDC 1.2, PSTN 6.3) and HID's (HID 1.11, 7).
 const GET_DESCRIPTOR = 6;
 const SET_ADDRESS = 5;
 const SET_CONFIGURATION = 9;
@@ -49,11 +58,16 @@ const CONFIGURATION = 2;
 const STRING = 3;
 const INTERFACE = 4;
 const ENDPOINT = 5;
+const HID_DESCRIPTOR = 0x21;
+const REPORT_DESCRIPTOR = 0x22;
+const SET_IDLE = 0x0a;
+const HID = 0x03;
 const SET_LINE_CODING = 0x20;
 const SET_CONTROL_LINE_STATE = 0x22;
 const CDC_COMMUNICATION = 0x02;
 const CDC_DATA = 0x0a;
 const BULK = 2;
+const INTERRUPT = 3;
 // The serial monitor's settings: 9600 baud, 1 stop bit, no parity, 8 data bits; DTR and RTS on, as a port opens.
 const LINE_CODING = [0x80, 0x25, 0x00, 0x00, 0, 0, 8];
 const DTR_RTS = 0x03;
@@ -73,7 +87,9 @@ const ADDRESS = 1;
  * The computer at the other end of a board's USB cable, as the serial monitor sees it. When the board attaches, it
  * resets it, sends a start of frame each millisecond, and enumerates it: reads its descriptors, gives it an address and
  * picks its configuration. If it has a serial port (a CDC interface), the computer opens it at once, as if the serial
- * monitor were open: it sets its line coding and DTR, reads what it sends, and sends it what's typed.
+ * monitor were open: it sets its line coding and DTR, reads what it sends, and sends it what's typed. If it's a
+ * keyboard or mouse (a HID interface), the computer reads its report descriptor, then asks it for reports as often as
+ * its endpoint says (each millisecond on Arduino's), and types what the keyboard's say or moves the pointer.
  */
 export class UsbHost {
   /** Bytes the board sent on its serial port. */
@@ -82,6 +98,10 @@ export class UsbHost {
   device: UsbDevice | null = null;
   /** Whether the board's serial port is open (DTR set). */
   serialOpen = false;
+  /** What the board has typed, once the computer has found it's a keyboard. */
+  keyboard: HidKeyboard | null = null;
+  /** Where the board has put the pointer, once the computer has found it's a mouse. */
+  mouse: HidMouse | null = null;
   private readonly cpu: CPU;
   private readonly usb: AvrUsb;
   private readonly clockHz: number;
@@ -94,6 +114,9 @@ export class UsbHost {
   private serviceSoon = false;
   private serial: { endpointIn: number; endpointOut: number } | null = null;
   private readonly typed: number[] = [];
+  /** The board's HID endpoints the computer asks for reports, and what each report ID is. */
+  private hid: { endpoint: number; interval: number; kinds: Map<number, ReportKind> }[] = [];
+  private frames = 0;
 
   constructor(cpu: CPU, usb: AvrUsb, clockHz: number) {
     this.cpu = cpu;
@@ -130,13 +153,26 @@ export class UsbHost {
       this.device = null;
       this.serial = null;
       this.serialOpen = false;
+      this.hid = [];
     }
   }
 
   private frame(session: number) {
     if (session !== this.session) return;
     this.usb.frame();
+    this.frames++;
     this.service();
+    const seconds = this.cpu.cycles / this.clockHz;
+    for (const { endpoint, interval, kinds } of this.hid) {
+      if (this.frames % interval) continue;
+      const reply = this.usb.in(this.address, endpoint);
+      if (!Array.isArray(reply) || !reply.length) continue;
+      // Arduino's reports start with their report ID.
+      const [id, ...data] = reply;
+      if (kinds.get(id) === 'keyboard') this.keyboard?.report(data, seconds);
+      else if (kinds.get(id) === 'mouse') this.mouse?.report(data);
+    }
+    this.keyboard?.tick(seconds);
     this.after(FRAME_SECONDS, () => this.frame(session));
   }
 
@@ -226,7 +262,7 @@ export class UsbHost {
   }
 
   /** Runs `steps` in turn, each starting the next when it's done; a step that fails stops them. */
-  private run(steps: ((next: () => void) => void)[]) {
+  private run(steps: Step[]) {
     const session = this.session;
     const next = (index: number) => () => {
       if (session === this.session) steps[index]?.(next(index + 1));
@@ -288,19 +324,22 @@ export class UsbHost {
       this.request(() => ({ type: 0x00, request: SET_CONFIGURATION, value: configuration.value, index: 0, length: 0 })),
       (next) => {
         this.device = device;
-        this.openSerial(device);
+        this.run([...this.openSerial(device), ...this.openHid(device)]);
         next();
       },
     ]);
   }
 
-  /** Opens the board's serial port, if it has one: the CDC communication interface and the data interface after it. */
-  private openSerial(device: UsbDevice) {
+  /**
+   * The steps that open the board's serial port, if it has one: the CDC communication interface and the data interface
+   * after it.
+   */
+  private openSerial(device: UsbDevice): Step[] {
     const control = device.interfaces.find((i) => i.class === CDC_COMMUNICATION);
     const data = device.interfaces.find((i) => i.class === CDC_DATA);
     const bulkIn = data?.endpoints.find((e) => e.type === BULK && e.address & 0x80);
     const bulkOut = data?.endpoints.find((e) => e.type === BULK && !(e.address & 0x80));
-    if (!control || !bulkIn || !bulkOut) return;
+    if (!control || !bulkIn || !bulkOut) return [];
     this.serial = { endpointIn: bulkIn.address & 0x0f, endpointOut: bulkOut.address };
     const classRequest = (request: number, value: number, data?: number[]): Request => ({
       type: 0x21,
@@ -310,10 +349,36 @@ export class UsbHost {
       length: data?.length ?? 0,
       data,
     });
-    this.run([
+    return [
       this.request(classRequest(SET_LINE_CODING, 0, LINE_CODING)),
       this.request(classRequest(SET_CONTROL_LINE_STATE, DTR_RTS), () => (this.serialOpen = true)),
-    ]);
+    ];
+  }
+
+  /**
+   * The steps that start reading each of the board's HID interfaces: it's asked to send reports only when they
+   * change (SET_IDLE, which a device may refuse), then for its report descriptor, which says which reports are a
+   * keyboard's and which a mouse's.
+   */
+  private openHid(device: UsbDevice): Step[] {
+    return device.interfaces.flatMap((hid) => {
+      const endpoint = hid.endpoints.find((e) => e.type === INTERRUPT && e.address & 0x80);
+      if (hid.class !== HID || !endpoint || !hid.reportLength) return [];
+      const { number, reportLength } = hid;
+      const setIdle: Step = (next) =>
+        this.control({ type: 0x21, request: SET_IDLE, value: 0, index: number, length: 0 }, next);
+      const getReportDescriptor = this.request(
+        { type: 0x81, request: GET_DESCRIPTOR, value: REPORT_DESCRIPTOR << 8, index: number, length: reportLength },
+        (data) => {
+          const kinds = reportKinds(data);
+          const found = new Set(kinds.values());
+          if (found.has('keyboard')) this.keyboard ??= new HidKeyboard();
+          if (found.has('mouse')) this.mouse ??= new HidMouse();
+          this.hid.push({ endpoint: endpoint.address & 0x0f, interval: Math.max(endpoint.interval, 1), kinds });
+        },
+      );
+      return [setIdle, getReportDescriptor];
+    });
   }
 }
 
@@ -331,7 +396,11 @@ function parseInterfaces(data: readonly number[]): UsbInterface[] {
       });
     } else if (data[at + 1] === ENDPOINT && interfaces.length) {
       const size = data[at + 4] | (data[at + 5] << 8);
-      interfaces.at(-1)!.endpoints.push({ address: data[at + 2], type: data[at + 3] & 0x03, size });
+      const endpoint = { address: data[at + 2], type: data[at + 3] & 0x03, size, interval: data[at + 6] };
+      interfaces.at(-1)!.endpoints.push(endpoint);
+    } else if (data[at + 1] === HID_DESCRIPTOR && interfaces.length) {
+      // The first class descriptor it lists is the report descriptor.
+      interfaces.at(-1)!.reportLength = data[at + 7] | (data[at + 8] << 8);
     }
   }
   return interfaces;

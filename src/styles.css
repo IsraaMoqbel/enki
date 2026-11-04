@@ -569,3 +569,72 @@ select {
 .chip-key.input::before {
   background: var(--chip-input);
 }
+
+/* The Leonardo as a USB keyboard and mouse: what it types, and the computer's screen with its pointer. */
+.typed-caret {
+  display: inline-block;
+  width: 1px;
+  height: 1.1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--text);
+  animation: typed-caret-blink 1s steps(1) infinite;
+}
+
+@keyframes typed-caret-blink {
+  50% {
+    visibility: hidden;
+  }
+}
+
+.usb-status {
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.usb-status kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+}
+
+.mouse-screen {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--bg);
+}
+
+.mouse-pointer {
+  fill: var(--surface);
+  stroke: var(--text);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.mouse-pointer-down {
+  fill: var(--accent);
+}
+
+.mouse-click {
+  fill: none;
+  stroke-width: 3;
+}
+
+.mouse-click-left {
+  stroke: var(--accent);
+}
+
+.mouse-click-right {
+  stroke: var(--error-text);
+}
+
+.mouse-click-middle {
+  stroke: var(--muted);
+}

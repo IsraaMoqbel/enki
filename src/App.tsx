@@ -16,6 +16,7 @@ import { generatePic } from './flowchart/picCodegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
 import { EMPTY_FLOWCHART, changePins, renameVariable, type Flowchart } from './flowchart/model';
 import { mergeProblems, placeCompileErrors, problemCount, validateChart, type ChartProblems } from './flowchart/validate';
+import { KeyboardBox, MouseBox } from './KeyboardMouse';
 import { PartSettings } from './parts/PartSettings';
 import { PartVisual, partReading } from './parts/PartVisual';
 import { PIN_WIRING, usesI2c } from './parts/lcd';
@@ -682,6 +683,8 @@ export function App() {
               onClear={circuit.clearSerial}
             />
           )}
+          {circuit.keyboard && <KeyboardBox {...circuit.keyboard} onClear={circuit.clearKeyboard} />}
+          {circuit.mouse && <MouseBox {...circuit.mouse} />}
         </section>
       </div>
     </main>

@@ -7,6 +7,7 @@ import { BOARDS } from './boards';
 import { Circuit } from './circuit';
 import { CodeDebugger, type CodeDebugInfo, type CodeWatch } from './codeDebugger';
 import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue } from './flowchartDebugger';
+import type { Click } from './hid';
 
 // After the tab was hidden, catch up at most this much chip time in one frame so the page doesn't freeze.
 const MAX_FRAME_SECONDS = 0.05;
@@ -56,13 +57,29 @@ interface Frame {
 
 const STOPPED: Frame = { simSeconds: 0, led13: false, outputs: new Map(), levels: {}, debug: null };
 
+/** What the board has typed as a USB keyboard (see HidKeyboard). */
+export interface KeyboardView {
+  text: string;
+  lastKey: string;
+}
+
+/** Where the board has put the pointer as a USB mouse (see HidMouse). */
+export interface MouseView {
+  x: number;
+  y: number;
+  buttons: number;
+  wheel: number;
+  clicks: readonly Click[];
+}
+
 /**
  * Runs `program` in real time with `parts` connected, from reset each time a new program object is passed. Null stops it.
  * Adding, removing or moving parts rewires them without restarting the program. Programs with debug info can be
  * paused, stepped block by block or line by line (a step runs at the browser's full speed), and stopped at
  * `breakpoints` (block ids) or `lineBreakpoints`. What
  * the program sends from its serial port collects in `serial`, which stays after it stops and empties when the next
- * program starts.
+ * program starts. Likewise `keyboard` and `mouse`: what a board that's a USB keyboard or mouse has typed, and where it
+ * put the pointer, or null if it isn't one.
  */
 export function useCircuit(
   program: Program | null,
@@ -72,6 +89,8 @@ export function useCircuit(
 ) {
   const [frame, setFrame] = useState<Frame>(STOPPED);
   const [serial, setSerial] = useState('');
+  const [keyboard, setKeyboard] = useState<KeyboardView | null>(null);
+  const [mouse, setMouse] = useState<MouseView | null>(null);
   const serialText = useRef('');
   const circuit = useRef<Circuit | null>(null);
   const debuggerRef = useRef<FlowchartDebugger | CodeDebugger | null>(null);
@@ -99,6 +118,8 @@ export function useCircuit(
     const decoder = new TextDecoder();
     serialText.current = '';
     setSerial('');
+    setKeyboard(null);
+    setMouse(null);
     const stopSerial = running.board.onSerialOutput((byte) => {
       const text = decoder.decode(Uint8Array.of(byte), { stream: true }).replace('\r', '');
       serialText.current = (serialText.current + text).slice(-SERIAL_KEEP);
@@ -122,6 +143,10 @@ export function useCircuit(
       // measurement instead.
       if (running.board.timeSeconds > before) outputs = running.readOutputs();
       setSerial(serialText.current);
+      // The computer finds a keyboard or mouse as it enumerates the board, a moment after it starts.
+      const { keyboard, mouse } = running.board;
+      if (keyboard) setKeyboard({ text: keyboard.text, lastKey: keyboard.lastKey });
+      if (mouse) setMouse({ x: mouse.x, y: mouse.y, buttons: mouse.buttons, wheel: mouse.wheel, clicks: mouse.clicks });
       setFrame({
         simSeconds: running.board.timeSeconds,
         led13: hasLed13 && running.board.isHigh('13'),
@@ -162,6 +187,12 @@ export function useCircuit(
     clearSerial: () => {
       serialText.current = '';
       setSerial('');
+    },
+    keyboard,
+    mouse,
+    clearKeyboard: () => {
+      circuit.current?.board.keyboard?.clear();
+      setKeyboard((last) => last && { text: '', lastKey: '' });
     },
     setInput: (partId: string, value: number) => circuit.current?.setInput(partId, value),
     pause: () => debuggerRef.current?.pause(),

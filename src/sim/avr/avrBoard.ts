@@ -12,6 +12,7 @@ import {
   type TWIEventHandler,
 } from 'avr8js';
 import { SKIP_WAIT, addressMarks, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
+import type { HidKeyboard, HidMouse } from '../hid';
 import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inputs';
 import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
@@ -190,6 +191,14 @@ export class AvrBoard implements Board {
   /** On a chip with USB, the board as the computer at the other end of the cable enumerated it. */
   get usbDevice(): UsbDevice | null {
     return this.usbHost?.device ?? null;
+  }
+
+  get keyboard(): HidKeyboard | null {
+    return this.usbHost?.keyboard ?? null;
+  }
+
+  get mouse(): HidMouse | null {
+    return this.usbHost?.mouse ?? null;
   }
 
   /** The stack grows down from the top of RAM. */

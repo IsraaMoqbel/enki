@@ -548,6 +548,80 @@ void loop() {
     expect(text().split('\r\n')[1]).toBe(typed.toUpperCase());
   });
 
+  // Roadmap week 40.
+  test('a button on pin 2 that runs Keyboard.print("hello") types hello on the computer', async () => {
+    const source = `#include <Keyboard.h>
+
+bool wasPressed = false;
+
+void setup() {
+  pinMode(2, INPUT_PULLUP);
+  Keyboard.begin();
+  Serial.begin(9600);
+}
+
+void loop() {
+  bool pressed = digitalRead(2) == LOW;
+  if (pressed && !wasPressed) Keyboard.print("hello");
+  wasPressed = pressed;
+  delay(10);
+}
+`;
+    const parts: PartConfig[] = [{ id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } }];
+    const circuit = new Circuit(BOARDS.leonardo.create(await compile('leonardo', source)), parts);
+    const board = circuit.board as AvrBoard;
+    board.run(0.3);
+    // The board is a serial port and a keyboard at once.
+    expect(board.usbDevice?.interfaces.map((i) => i.class)).toEqual([0x02, 0x0a, 0x03]);
+    expect(board.keyboard?.text).toBe('');
+    for (const typed of ['hello', 'hellohello']) {
+      circuit.setInput('button', 1);
+      board.run(0.1);
+      circuit.setInput('button', 0);
+      board.run(0.1);
+      expect(board.keyboard?.text).toBe(typed);
+    }
+    expect(board.mouse).toBeNull();
+  });
+
+  test('the computer reads the Leonardo’s keys, shortcuts, held keys and mouse', async () => {
+    const source = `#include <Keyboard.h>
+#include <Mouse.h>
+
+void setup() {
+  Keyboard.begin();
+  Mouse.begin();
+  delay(300);
+  Keyboard.println("Hi!");
+  Keyboard.print("abcx");
+  Keyboard.write(KEY_BACKSPACE);
+  Keyboard.press(KEY_LEFT_CTRL);
+  Keyboard.press(KEY_LEFT_ALT);
+  Keyboard.press(KEY_DELETE);
+  Keyboard.releaseAll();
+  Mouse.move(100, -50);
+  Mouse.click();
+  Mouse.move(0, 0, 3);
+  Mouse.press(MOUSE_RIGHT);
+  // Held: the computer repeats it after half a second, 30 times a second.
+  Keyboard.press('z');
+  delay(600);
+  Keyboard.releaseAll();
+}
+
+void loop() {}
+`;
+    const board = BOARDS.leonardo.create(await compile('leonardo', source)) as AvrBoard;
+    board.run(1.2);
+    expect(board.keyboard?.text).toMatch(/^Hi!\nabcz{4,5}$/);
+    expect(board.keyboard?.lastKey).toBe('Ctrl+Alt+Delete');
+    expect(board.mouse).toMatchObject({ x: 420, y: 130, wheel: 3, buttons: 2 });
+    expect(board.mouse?.clicks).toEqual([
+      { x: 420, y: 130, button: 1 },
+      { x: 420, y: 130, button: 2 },
+    ]);
+  });
+
   // Roadmap week 36.
   test('a sketch that fits the ATtiny85 only compiled as usual runs without the debugger', async () => {
     // 60 functions like this take about 7 KB of the 8 KB compiled as usual, and over 10 KB with -Og.

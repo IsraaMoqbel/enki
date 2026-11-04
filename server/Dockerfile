@@ -33,8 +33,9 @@ FROM node:24-slim
 
 ARG ARDUINO_CLI_VERSION=1.5.1
 ARG ARDUINO_AVR_VERSION=1.8.8
-# Libraries the parts need. Sketches can only use libraries installed here (Wire comes with the AVR core).
-ARG LIBRARIES="Servo@1.3.0|LiquidCrystal@1.0.7|LiquidCrystal I2C@1.1.2"
+# Libraries the parts need, and the Leonardo's Keyboard and Mouse. Sketches can only use libraries installed here (Wire
+# and HID come with the AVR core).
+ARG LIBRARIES="Servo@1.3.0|LiquidCrystal@1.0.7|LiquidCrystal I2C@1.1.2|Keyboard@1.0.7|Mouse@1.0.1"
 # ATTinyCore, the Arduino core for the ATtiny85. Its usual package index (drazzy.com) has an expired HTTPS
 # certificate, so the release comes from GitHub instead, checked against this SHA-256.
 ARG ATTINYCORE_VERSION=1.5.2

@@ -1,3 +1,5 @@
+import type { HidKeyboard, HidMouse } from './hid';
+
 /** A pin's name as printed on the board, such as "13" or "A0". */
 export type PinName = string;
 
@@ -110,4 +112,11 @@ export interface Board {
   onSerialOutput(listener: (byte: number) => void): () => void;
   /** Sends `text` to the program's serial port as UTF-8, one byte a frame's time after another, as a serial monitor does. */
   sendSerial(text: string): void;
+  /**
+   * On a board that can be a USB keyboard (the Leonardo, with Arduino's Keyboard library), what the computer at the
+   * other end of its cable has seen it type. Null until the computer finds the keyboard.
+   */
+  readonly keyboard?: HidKeyboard | null;
+  /** Likewise, the pointer the board moves as a USB mouse (with Arduino's Mouse library). */
+  readonly mouse?: HidMouse | null;
 }
