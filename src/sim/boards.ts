@@ -10,6 +10,12 @@ import { PIC18F4550 } from './pic18/chips';
 import { Pic18Board, pic18f4550Pins } from './pic18/pic18Board';
 import { loadPic18Hex } from './pic18/pic18Hex';
 
+/** A timer that a library takes, and the PWM pins it dims. */
+export interface TakenTimer {
+  timer: number;
+  pins: PinName[];
+}
+
 export interface BoardModel {
   id: BoardId;
   name: string;
@@ -20,6 +26,11 @@ export interface BoardModel {
   i2c: { sda: PinName; scl: PinName } | null;
   /** The serial port's pins, on boards with one the serial monitor shows (Arduino's Serial). */
   serial: { tx: PinName; rx: PinName } | null;
+  /**
+   * On Arduino boards, the timers that tone() and the Servo library take, while a tone plays or once a servo is
+   * attached, and the PWM pins those timers dim, which analogWrite then doesn't.
+   */
+  timers?: { tone: TakenTimer; servo?: TakenTimer };
   /** For a bare chip: its package and each physical pin's label, from pin 1. A label that starts with a pin's name shows that pin's level. */
   chip?: { package: string; pins: string[] };
   /**
@@ -31,11 +42,13 @@ export interface BoardModel {
 
 // Pin codes follow the Arduino core's variants/*/pins_arduino.h (see avrPins for the format).
 const ATMEGA328P_DIGITAL = 'D0 D1 D2 D3~ D4 D5~ D6~ D7 B0 B1~ B2~ B3~ B4 B5';
+// tone() takes timer 2 and the Servo library timer 1, as on every ATmega328P.
+const UNO_TIMERS: BoardModel['timers'] = { tone: { timer: 2, pins: ['3', '11'] }, servo: { timer: 1, pins: ['9', '10'] } };
 const MEGA_DIGITAL =
   'E0 E1 E4~ E5~ G5~ E3~ H3~ H4~ H5~ H6~ B4~ B5~ B6~ B7~ J1 J0 H1 H0 D3 D2 D1 D0 ' +
   'A0 A1 A2 A3 A4 A5 A6 A7 C7 C6 C5 C4 C3 C2 C1 C0 D7 G2 G1 G0 L7 L6 L5~ L4~ L3~ L2 L1 L0 B3 B2 B1 B0';
-// Pins 6 and 13 have PWM from timer 4, which isn't simulated yet, so they aren't marked.
-const LEONARDO_DIGITAL = 'D2 D3 D1 D0~ D4 C6~ D7 E6 B4 B5~ B6~ B7~ D6 C7';
+// PWM on 3 and 11 is timer 0's, on 9 and 10 timer 1's, on 5 timer 3's, and on 6 and 13 timer 4's.
+const LEONARDO_DIGITAL = 'D2 D3 D1 D0~ D4 C6~ D7~ E6 B4 B5~ B6~ B7~ D6 C7~';
 
 /**
  * The Leonardo's pins. Its A6–A11 are digital pins 4, 6, 8, 9, 10 and 12 read as analog inputs (ADC8–ADC13), so those
@@ -77,20 +90,33 @@ function avrBoard(model: Omit<BoardModel, 'language' | 'pins' | 'create'>, spec:
 
 export const BOARDS: Record<BoardId, BoardModel> = {
   uno: avrBoard(
-    { id: 'uno', name: 'Arduino Uno', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' } },
+    { id: 'uno', name: 'Arduino Uno', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' }, timers: UNO_TIMERS },
     { chip: ATMEGA328P, clockHz: 16_000_000, pins: avrPins(ATMEGA328P_DIGITAL, 'C0 C1 C2 C3 C4 C5') },
   ),
   nano: avrBoard(
-    { id: 'nano', name: 'Arduino Nano', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' } },
+    { id: 'nano', name: 'Arduino Nano', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' }, timers: UNO_TIMERS },
     { chip: ATMEGA328P, clockHz: 16_000_000, pins: avrPins(ATMEGA328P_DIGITAL, 'C0 C1 C2 C3 C4 C5 - -') },
   ),
   mega: avrBoard(
-    { id: 'mega', name: 'Arduino Mega 2560', i2c: { sda: '20', scl: '21' }, serial: { tx: '1', rx: '0' } },
+    {
+      id: 'mega',
+      name: 'Arduino Mega 2560',
+      i2c: { sda: '20', scl: '21' },
+      serial: { tx: '1', rx: '0' },
+      // The Servo library takes timer 5 for its first 12 servos.
+      timers: { tone: { timer: 2, pins: ['9', '10'] }, servo: { timer: 5, pins: ['44', '45', '46'] } },
+    },
     { chip: ATMEGA2560, clockHz: 16_000_000, pins: avrPins(MEGA_DIGITAL, 'F0 F1 F2 F3 F4 F5 F6 F7 K0 K1 K2 K3 K4 K5 K6 K7') },
   ),
   // Its Serial is a USB port, not on pins 0 and 1 (those are Serial1), and the simulator doesn't read it yet.
   leonardo: avrBoard(
-    { id: 'leonardo', name: 'Arduino Leonardo', i2c: { sda: '2', scl: '3' }, serial: null },
+    {
+      id: 'leonardo',
+      name: 'Arduino Leonardo',
+      i2c: { sda: '2', scl: '3' },
+      serial: null,
+      timers: { tone: { timer: 3, pins: ['5'] }, servo: { timer: 1, pins: ['9', '10'] } },
+    },
     { chip: ATMEGA32U4, clockHz: 16_000_000, pins: leonardoPins() },
   ),
   // On a breadboard with a 16 MHz crystal, so it runs Uno code; PB6 and PB7 hold the crystal and PC6 is reset.
@@ -100,6 +126,7 @@ export const BOARDS: Record<BoardId, BoardModel> = {
       name: 'ATmega328P (bare chip)',
       i2c: { sda: 'PC4', scl: 'PC5' },
       serial: { tx: 'PD1', rx: 'PD0' },
+      timers: { tone: { timer: 2, pins: ['PD3', 'PB3'] }, servo: { timer: 1, pins: ['PB1', 'PB2'] } },
       chip: {
         package: 'DIP-28',
         pins: [
@@ -126,6 +153,8 @@ export const BOARDS: Record<BoardId, BoardModel> = {
       i2c: null,
       // ATTinyCore's Serial is in software, on PB0 and PB1; the simulator doesn't read it.
       serial: null,
+      // ATTinyCore's tone() takes timer 1, which makes the PWM on PB1 and PB4. The Servo library isn't installed for it.
+      timers: { tone: { timer: 1, pins: ['PB1', 'PB4'] } },
       chip: { package: 'DIP-8', pins: ['PB5 RESET', 'PB3', 'PB4', 'GND', 'PB0', 'PB1', 'PB2', 'VCC'] },
     },
     {

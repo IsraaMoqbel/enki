@@ -33,6 +33,7 @@ import {
 } from 'avr8js';
 
 import type { PllConfig } from './pll';
+import type { Timer4Config } from './timer4';
 
 // avr8js doesn't export the type of its USART configurations.
 type USARTConfig = typeof usart0Config;
@@ -47,6 +48,8 @@ export interface AvrChip {
   timers: AVRTimerConfig[];
   /** The ATtiny25/45/85's own Timer1, which works differently from the ATmega timers. */
   attinyTimer1?: ATtinyTimer1Config;
+  /** The ATmega32U4's 10-bit high-speed Timer4 (see timer4.ts). */
+  timer4?: Timer4Config;
   adc: ADCConfig;
   /** ADCSRB's bit for MUX5, where it isn't the one avr8js knows (bit 3, the ATmega2560's). */
   adcMux5Bit?: number;
@@ -330,6 +333,30 @@ export const ATMEGA32U4: AvrChip = {
     timer16(0x80, 16, { TIMSK: 0x6f, TIFR: 0x36 }, { port: portBConfig, firstPin: 5 }, { port: portDConfig, pin: 6 }),
     atmega32u4Timer3,
   ],
+  // OC4A and ~OC4A are PC7 and PC6, OC4B and ~OC4B PB6 and PB5, OC4D and ~OC4D PD7 and PD6.
+  timer4: {
+    TCNT: 0xbe,
+    TC4H: 0xbf,
+    TCCRA: 0xc0,
+    TCCRB: 0xc1,
+    TCCRC: 0xc2,
+    TCCRD: 0xc3,
+    OCRA: 0xcf,
+    OCRB: 0xd0,
+    OCRC: 0xd1,
+    OCRD: 0xd2,
+    TIMSK: 0x72,
+    TIFR: 0x39,
+    compAInterrupt: vector(38),
+    compBInterrupt: vector(39),
+    compDInterrupt: vector(40),
+    ovfInterrupt: vector(41),
+    outputs: {
+      A: { pin: { port: portCConfig.PORT, bit: 7 }, inverse: { port: portCConfig.PORT, bit: 6 } },
+      B: { pin: { port: portBConfig.PORT, bit: 6 }, inverse: { port: portBConfig.PORT, bit: 5 } },
+      D: { pin: { port: portDConfig.PORT, bit: 7 }, inverse: { port: portDConfig.PORT, bit: 6 } },
+    },
+  },
   adc: {
     ...adcConfig,
     numChannels: 14,

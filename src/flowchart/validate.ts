@@ -70,7 +70,8 @@ export function problemCount(problems: ChartProblems): number {
 
 /**
  * Finds what would stop the flowchart from becoming working code on `board` with these parts. On a PIC it also checks
- * what only that chip can't do (picProblems).
+ * what only that chip can't do (picProblems), and on an Arduino board brightness on a pin whose timer a tone or a
+ * servo needs (timerProblems).
  */
 export function validateChart(chart: Flowchart, board: BoardModel, parts: readonly PartConfig[] = []): ChartProblems {
   const { pins } = board;
@@ -181,6 +182,7 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
   if (pic) {
     for (const [id, problem] of picProblems(chart, wired, pins, pic)) if (!blocks.has(id)) blocks.set(id, problem);
   }
+  for (const [id, problem] of timerProblems(chart, board, wired)) if (!blocks.has(id)) blocks.set(id, problem);
   const serialUser = serialPinUser(chart, board, wired);
   for (const { block } of allBlocks(chart)) {
     const serial = block.type === 'print' ? 'Print' : blockReadsTyped(block) ? TYPED : undefined;
@@ -201,6 +203,38 @@ function notWired(part: PartConfig): string | undefined {
       ? 'pin'
       : `${labels.length > 1 ? `${labels.slice(0, -1).join(', ')} and ${labels.at(-1)}` : labels[0]} pin${labels.length > 1 ? 's' : ''}`;
   return `${part.name} isn’t wired: drag a wire from its ${which} to the board`;
+}
+
+/**
+ * On an Arduino board, brightness on a pin whose timer tone() or the Servo library takes, in a flowchart that plays
+ * tones or turns a servo, by block id: the pin doesn't dim while the timer does the other job (BoardModel.timers).
+ */
+function timerProblems(chart: Flowchart, board: BoardModel, parts: readonly PartConfig[]): Map<string, string> {
+  const problems = new Map<string, string>();
+  if (!board.timers) return problems;
+  const partsById = new Map(parts.map((part) => [part.id, part]));
+  const actions = allBlocks(chart).flatMap(({ block }) =>
+    block.type === 'partAction' && partsById.has(block.partId) ? [{ block, part: partsById.get(block.partId)! }] : [],
+  );
+  const tones = actions.some(({ block, part }) => part.kind === 'buzzer' && block.action !== 'stop');
+  const used = usedParts(chart, parts);
+  const servos = parts.some((part) => part.kind === 'servo' && used.has(part.id));
+  const { tone, servo } = board.timers;
+  const name = board.name.replace(' (bare chip)', '');
+  for (const { block, part } of actions) {
+    if (part.kind !== 'led' || block.action !== 'brightness') continue;
+    const pin = part.pins.pin;
+    const clash =
+      tones && tone.pins.includes(pin)
+        ? { by: 'tones', timer: tone.timer }
+        : servos && servo?.pins.includes(pin)
+          ? { by: 'servos', timer: servo.timer }
+          : undefined;
+    if (!clash) continue;
+    const problem = `On the ${name}, ${clash.by} and brightness on pin ${pin} both need timer ${clash.timer}.`;
+    problems.set(block.id, `${problem} Move the LED to another ~ pin.`);
+  }
+  return problems;
 }
 
 /**

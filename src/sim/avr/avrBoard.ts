@@ -16,6 +16,7 @@ import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inp
 import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
 import { AvrPll } from './pll';
+import { AvrTimer4 } from './timer4';
 
 const LEVELS: Record<PinState, PinLevel> = {
   [PinState.High]: 'high',
@@ -124,6 +125,7 @@ export class AvrBoard implements Board {
     // Peripherals hook into the CPU when constructed. Arduino's millis() and delay() need timer 0.
     for (const config of chip.timers) new AVRTimer(this.cpu, config);
     if (chip.attinyTimer1) new ATtinyTimer1(this.cpu, chip.attinyTimer1);
+    if (chip.timer4) new AvrTimer4(this.cpu, chip.timer4);
     if (chip.pll) new AvrPll(this.cpu, chip.pll);
     this.adc = new AVRADC(this.cpu, chip.adc);
     if (chip.adcMux5Bit !== undefined) moveMux5(this.cpu, chip.adc, chip.adcMux5Bit);

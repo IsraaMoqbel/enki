@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import attinyCheckHex from '../../firmware/attiny85-check/attiny85-check.hex?raw';
 import blinkHex from '../../firmware/blink/blink.hex?raw';
 import leonardoCheckHex from '../../firmware/leonardo-check/leonardo-check.hex?raw';
+import timer4CheckHex from '../../firmware/timer4-check/timer4-check.hex?raw';
 import type { Board, PinName } from './board';
 import { BOARDS, samePin } from './boards';
 import { pinToggleTimes } from './measure';
@@ -90,6 +91,33 @@ describe('Leonardo (ATmega32U4)', () => {
     expect(board.isHigh('9')).toBe(true);
   });
 
+  /** The chip times `pin` changes level at over the next `seconds`. */
+  const changeTimes = (board: Board, pin: PinName, seconds: number) => {
+    const times: number[] = [];
+    const stop = board.watch(pin, () => times.push(board.timeSeconds));
+    board.run(seconds);
+    stop();
+    return times;
+  };
+
+  test.each([
+    ['phase and frequency correct', true, 64 / 255, 192 / 255, (2 * 255 * 64) / 16e6],
+    ['fast', false, 65 / 256, 193 / 256, (256 * 64) / 16e6],
+  ] as const)('timer 4 makes %s PWM on pins 13 and 6, with 6’s inverse on 12', (_, phaseCorrect, a, d, period) => {
+    const board = BOARDS.leonardo.create(timer4CheckHex);
+    if (!phaseCorrect) board.drive('7', false);
+    board.run(0.01);
+    // Over a whole number of periods.
+    expect(highFraction(board, '13', 25 * period)).toBeCloseTo(a, 3);
+    expect(highFraction(board, '6', 25 * period)).toBeCloseTo(d, 3);
+    expect(highFraction(board, '12', 25 * period)).toBeCloseTo(1 - d, 3);
+    // An overflow each period; a compare match on channel A each time the counter passes 64.
+    const overflows = changeTimes(board, '8', 0.05);
+    for (let i = 1; i < overflows.length; i++) expect(overflows[i] - overflows[i - 1]).toBeCloseTo(period, 6);
+    const matches = changeTimes(board, '9', 0.05).length;
+    expect(matches).toBeCloseTo(((phaseCorrect ? 2 : 1) * 0.05) / period, -0.5);
+  });
+
   test('the debugger registers are at the ATmega32U4’s addresses', () => {
     const board = BOARDS.leonardo.create(leonardoCheckHex);
     const reported: number[] = [];
@@ -144,13 +172,12 @@ describe('pin tables', () => {
     expect(names('nano', 'analog')).toEqual([...names('uno', 'analog'), 'A6', 'A7']);
   });
 
-  test('Leonardo: the Uno’s pin names, with A6–A11 on pins 4, 6, 8, 9, 10 and 12, and PWM on 3, 5, 9, 10, 11', () => {
+  test('Leonardo: the Uno’s pin names, with A6–A11 on pins 4, 6, 8, 9, 10 and 12, and PWM on 3, 5, 6, 9, 10, 11, 13', () => {
     expect(names('leonardo', 'digital')).toEqual(names('uno', 'digital'));
     expect(BOARDS.leonardo.pins.filter((pin) => pin.analog).map((pin) => `${pin.name} ${pin.analogCode}`)).toEqual(
       ['4 A6', '6 A7', '8 A8', '9 A9', '10 A10', '12 A11', 'A0 A0', 'A1 A1', 'A2 A2', 'A3 A3', 'A4 A4', 'A5 A5'],
     );
-    // Pins 6 and 13 dim with timer 4, which comes in roadmap week 38.
-    expect(names('leonardo', 'pwm')).toEqual(['3', '5', '9', '10', '11']);
+    expect(names('leonardo', 'pwm')).toEqual(['3', '5', '6', '9', '10', '11', '13']);
   });
 
   test('bare ATmega328P: the Uno’s pins, named by port, with the Uno’s numbers in code', () => {

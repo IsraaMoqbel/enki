@@ -224,6 +224,30 @@ describe('on the PIC', () => {
   });
 });
 
+// Roadmap week 38.
+test('on an Arduino board, brightness can’t share a timer with tones or a servo', () => {
+  const parts: PartConfig[] = [
+    { id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: '5' } },
+    { id: 'glow', kind: 'led', name: 'glow', pins: { pin: '9' } },
+    { id: 'bell', kind: 'buzzer', name: 'bell', pins: { pin: '8' } },
+    { id: 'arm', kind: 'servo', name: 'arm', pins: { signal: '7' } },
+  ];
+  const dim = (id: string, partId: string): Block => ({ id, type: 'partAction', partId, action: 'brightness', settings: { level: '100' } });
+  const ring: Block = { id: 'ring', type: 'partAction', partId: 'bell', action: 'tone', settings: { frequency: '440' } };
+  const turn: Block = { id: 'turn', type: 'partAction', partId: 'arm', action: 'turn', settings: { angle: '90' } };
+  const stop: Block = { id: 'stop', type: 'partAction', partId: 'bell', action: 'stop', settings: {} };
+  const chart = (...loop: Block[]): Flowchart => ({ variables: [], setup: [], loop: [dim('dim', 'lamp'), dim('glow', 'glow'), ...loop] });
+
+  expect(Object.fromEntries(validateChart(chart(ring, turn), BOARDS.leonardo, parts).blocks)).toEqual({
+    dim: 'On the Arduino Leonardo, tones and brightness on pin 5 both need timer 3. Move the LED to another ~ pin.',
+    glow: 'On the Arduino Leonardo, servos and brightness on pin 9 both need timer 1. Move the LED to another ~ pin.',
+  });
+  // On the Uno, tones take timer 2, which dims pins 3 and 11.
+  expect([...validateChart(chart(ring, turn), BOARDS.uno, parts).blocks.keys()]).toEqual(['glow']);
+  // Without tones or a servo, the timers are free; stopping the buzzer plays none.
+  expect(validateChart(chart(stop), BOARDS.leonardo, parts).blocks.size).toBe(0);
+});
+
 test('on the PIC16F84A, parts and functions that need what it hasn’t got have a problem', () => {
   const parts: PartConfig[] = [
     { id: 'arm', kind: 'servo', name: 'arm', pins: { signal: 'RB3' } },

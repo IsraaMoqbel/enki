@@ -417,6 +417,98 @@ void loop() {
     }
   });
 
+  // Roadmap week 38.
+  test('the Phase 1 parts work on the Leonardo, with an LED dimming on pin 13', async () => {
+    const source = `#include <LiquidCrystal_I2C.h>
+#include <Servo.h>
+
+// The knob dims the LED and turns the servo, the button plays a note, the LCD shows the distance, and the display
+// counts the presses.
+const byte SEGMENTS[] = {0, 1, 6, 10, 11, 12, A1, A2};  // a to g, then dp
+const byte DIGITS[] = {0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f};
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+Servo pointer;
+int presses = 0;
+bool wasPressed = false;
+
+void setup() {
+  pinMode(7, INPUT_PULLUP);
+  pinMode(4, OUTPUT);
+  pinMode(5, INPUT);
+  for (byte pin : SEGMENTS) pinMode(pin, OUTPUT);
+  pointer.attach(9);
+  lcd.init();
+  lcd.backlight();
+}
+
+void loop() {
+  int knob = analogRead(A0);
+  analogWrite(13, knob / 4);
+  pointer.write(map(knob, 0, 1023, 0, 180));
+
+  bool pressed = digitalRead(7) == LOW;
+  if (pressed && !wasPressed) {
+    presses++;
+    tone(8, 440);
+  }
+  if (!pressed && wasPressed) noTone(8);
+  wasPressed = pressed;
+  for (byte i = 0; i < 8; i++) digitalWrite(SEGMENTS[i], DIGITS[presses % 10] >> i & 1);
+
+  digitalWrite(4, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(4, LOW);
+  long cm = pulseIn(5, HIGH, 30000) / 58;
+  lcd.setCursor(0, 0);
+  lcd.print(cm);
+  lcd.print(" cm   ");
+  delay(20);
+}
+`;
+    const parts: PartConfig[] = [
+      { id: 'led', kind: 'led', name: 'led', pins: { pin: '13' } },
+      { id: 'knob', kind: 'potentiometer', name: 'knob', pins: { pin: 'A0' }, value: 0 },
+      { id: 'button', kind: 'button', name: 'button', pins: { pin: '7' } },
+      { id: 'buzzer', kind: 'buzzer', name: 'buzzer', pins: { pin: '8' } },
+      { id: 'servo', kind: 'servo', name: 'servo', pins: { signal: '9' } },
+      { id: 'sensor', kind: 'ultrasonic', name: 'sensor', pins: { trig: '4', echo: '5' }, value: 120 },
+      {
+        id: 'display',
+        kind: 'sevenSegment',
+        name: 'display',
+        pins: { a: '0', b: '1', c: '6', d: '10', e: '11', f: '12', g: 'A1', dp: 'A2' },
+        variant: 'cathode',
+      },
+      { id: 'lcd', kind: 'lcd', name: 'lcd', pins: {}, variant: '0x27' },
+    ];
+    const circuit = new Circuit(BOARDS.leonardo.create(await compile('leonardo', source)), parts);
+    // LiquidCrystal_I2C's init() waits a second.
+    circuit.board.run(1.5);
+
+    for (const [knob, brightness, angle] of [[0, 0, 0], [256, 0.25, 45], [768, 0.75, 135], [1023, 1, 180]]) {
+      circuit.setInput('knob', knob);
+      const outputs = settle(circuit);
+      expect(outputs.get('led'), `brightness with the knob at ${knob}`).toBeCloseTo(brightness, 1);
+      expect(Math.abs((outputs.get('servo') as number) - angle), `servo with the knob at ${knob}`).toBeLessThanOrEqual(2);
+    }
+    for (const cm of [120, 30]) {
+      circuit.setInput('sensor', cm);
+      circuit.board.run(0.2);
+      const [shown] = lcdText(circuit, 'lcd');
+      expect(Math.abs(Number(/^(\d+) cm/.exec(shown)?.[1]) - cm), `LCD shows "${shown}" for ${cm} cm`).toBeLessThanOrEqual(2);
+    }
+    expect(settle(circuit).get('buzzer')).toBe(0);
+    expect(digitShown(settle(circuit).get('display') as number[])).toBe(0);
+    for (const presses of [1, 2]) {
+      circuit.setInput('button', 1);
+      expect(settle(circuit).get('buzzer')).toBeCloseTo(440, 0);
+      circuit.setInput('button', 0);
+      expect(settle(circuit).get('buzzer')).toBe(0);
+      expect(digitShown(settle(circuit).get('display') as number[])).toBe(presses);
+    }
+  });
+
   // Roadmap week 36.
   test('a sketch that fits the ATtiny85 only compiled as usual runs without the debugger', async () => {
     // 60 functions like this take about 7 KB of the 8 KB compiled as usual, and over 10 KB with -Og.
@@ -1278,15 +1370,10 @@ void main(void) {
     });
 
     test.skipIf(tiny || bare)('every kind of part block and reading works', async () => {
-      // On the Leonardo, tone() takes timer 3, which dims pin 5, so the lamp goes on pin 9 (timer 1), and the
-      // display's segment there on 13.
-      const onLeonardo = (part: PartConfig): PartConfig =>
-        part.id === 'led'
-          ? { ...part, pins: { pin: '9' } }
-          : part.id === 'display'
-            ? { ...part, pins: { ...part.pins, e: '13' } }
-            : part;
-      const parts = onBoard(ALL_PART_BLOCKS.parts).map((part) => (boardId === 'leonardo' ? onLeonardo(part) : part));
+      // On the Leonardo, tone() takes timer 3, which dims pin 5, so the lamp goes on pin 13 (timer 4).
+      const parts = onBoard(ALL_PART_BLOCKS.parts).map((part) =>
+        boardId === 'leonardo' && part.id === 'led' ? { ...part, pins: { pin: '13' } } : part,
+      );
       const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, ALL_PART_BLOCKS.chart, parts)), parts);
       const settle = () => {
         circuit.board.run(0.05);
@@ -1550,6 +1637,34 @@ void main(void) {
       // The Leonardo's core numbers A6–A11 24–29, which are pins 4, 6, 8, 9, 10 and 12 again.
       const again = boardId === 'leonardo' ? ['4', '6', '8', '9', '10', '12'] : [];
       expect(rises).toEqual([...digital, ...again]);
+    });
+
+    // Roadmap week 38.
+    test('tone() and the Servo library take the timers of the PWM pins the board says', async () => {
+      const model = BOARDS[boardId];
+      const pwm = model.pins.filter((p) => p.pwm);
+      // The tone or the servo goes on a digital pin without PWM, past the serial port's.
+      const other = model.pins.find((p) => p.digital && !p.pwm && !['0', '1'].includes(p.code))!;
+      /** The PWM pins that don't dim an LED half way once `start` has run. */
+      const notDimming = async (start: string, before = '') => {
+        const source = `${before}
+void setup() {
+  ${start}
+${pwm.map((p) => `  analogWrite(${p.code}, 128);`).join('\n')}
+}
+
+void loop() {}
+`;
+        const parts = pwm.map((p): PartConfig => ({ id: p.name, kind: 'led', name: `led${p.name}`, pins: { pin: p.name } }));
+        const circuit = new Circuit(model.create(await compile(boardId, source)), parts);
+        const outputs = settle(circuit);
+        return pwm.filter((p) => Math.abs((outputs.get(p.name) as number) - 0.5) > 0.05).map((p) => p.name);
+      };
+      const { tone, servo } = model.timers!;
+      expect(await notDimming(`tone(${other.code}, 440);`), 'while a tone plays').toEqual(tone.pins);
+      if (servo) {
+        expect(await notDimming(`servo.attach(${other.code});`, '#include <Servo.h>\nServo servo;'), 'with a servo').toEqual(servo.pins);
+      }
     });
 
     test.skipIf(tiny)('analog pins are numbered like the Arduino core', async () => {
