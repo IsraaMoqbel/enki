@@ -1,4 +1,6 @@
 import { loadIntelHex, writeIntelHex } from '../intelHex';
+import BOOT_PY from './python/boot.py?raw';
+import LCD_PY from './python/lcd.py?raw';
 
 /** Where the RP2040 sees its flash (XIP). */
 export const FLASH_START = 0x1000_0000;
@@ -52,22 +54,13 @@ export interface LittleFsModule {
 }
 
 /**
- * MicroPython's boot.py, which it runs before main.py. MicroPython drops what it prints before the computer has opened
- * its USB serial port, and starts USB only after boot.py, so main.py's first lines would be lost. This starts USB
- * first, then waits while the simulated computer opens the port (about 10 ms of chip time).
+ * A MicroPython program for the Pico, as the HEX file of its file system: `main` as main.py, beside Enki's own files.
+ * boot.py, which MicroPython runs first: MicroPython drops what it prints before the computer has opened the USB serial
+ * port, and starts USB only after boot.py, so main.py's first lines would be lost; Enki's starts USB itself, then waits
+ * while the simulated computer opens the port (about 10 ms of chip time). lcd.py, the LCD's driver.
  */
-const BOOT_PY = `# Enki: start USB and let the computer open its serial port, so main.py's first print() isn't lost.
-import machine, time
-usb = machine.USBDevice()
-usb.builtin_driver = usb.BUILTIN_DEFAULT
-usb.active(True)
-time.sleep_ms(50)
-del machine, time, usb
-`;
-
-/** A MicroPython program for the Pico, as the HEX file of its file system: `main` as main.py, after Enki's boot.py. */
 export function pythonProgramHex(littlefs: LittleFsModule, main: string): string {
-  return fileSystemHex(littlefs, { 'boot.py': BOOT_PY, 'main.py': main });
+  return fileSystemHex(littlefs, { 'boot.py': BOOT_PY, 'lcd.py': LCD_PY, 'main.py': main });
 }
 
 /** The image littlefs works on, and the callbacks it uses to: once per module, as the module can't remove them. */

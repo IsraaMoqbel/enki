@@ -9,7 +9,7 @@ import { loadPicHex } from './pic/picHex';
 import { PIC18F4550 } from './pic18/chips';
 import { Pic18Board, pic18f4550Pins } from './pic18/pic18Board';
 import { loadPic18Hex } from './pic18/pic18Hex';
-import { PICO_HEADER, PICO_LED, PICO_PINS, PicoBoard, picoFirmware } from './pico/picoBoard';
+import { PICO_HEADER, PICO_I2C, PICO_LED, PICO_PINS, PicoBoard, picoFirmware } from './pico/picoBoard';
 
 /** A timer that a library takes, and the PWM pins it dims. */
 export interface TakenTimer {
@@ -251,7 +251,7 @@ export const BOARDS: Record<BoardId, BoardModel> = {
     language: 'python',
     pins: PICO_PINS,
     led: PICO_LED,
-    i2c: null,
+    i2c: PICO_I2C,
     serial: 'usb',
     chip: { package: 'Pico', pins: PICO_HEADER },
     create: (hex, random = seededRandom(1)) => new PicoBoard(picoFirmware(), hex, random),

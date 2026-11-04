@@ -11,7 +11,9 @@ export const ultrasonic: PartType = {
   kind: 'ultrasonic',
   name: 'Ultrasonic sensor (HC-SR04)',
   baseName: 'sensor',
-  wiring: 'TRIG and ECHO → pins. A 10 µs HIGH pulse on TRIG starts a reading; ECHO then stays HIGH for 58 µs per cm.',
+  wiring:
+    'TRIG and ECHO → pins. A 10 µs HIGH pulse on TRIG starts a reading; ECHO then stays HIGH for 58 µs per cm, which ' +
+    'pulseIn measures, or time_pulse_us(echo, 1) on the Pico.',
   pins: [
     { id: 'trig', label: 'TRIG', fits: digitalPin },
     { id: 'echo', label: 'ECHO', fits: digitalPin },

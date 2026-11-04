@@ -1,7 +1,8 @@
-import { ConsoleLogger, GPIOPinState, LogLevel, Simulator, type GPIOPin, type RP2040 } from 'rp2040js';
+import { ConsoleLogger, GPIOPinState, I2CMode, LogLevel, Simulator, type GPIOPin, type RP2040, type RPI2C } from 'rp2040js';
 import type { Board, I2cDevice, PinInfo, PinLevel, PinName } from '../board';
 import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS } from '../inputs';
 import { FLASH_START, loadFlashHex, loadUf2 } from './flash';
+import { I2cPinBus } from './i2cPins';
 import { UsbSerial } from './usbSerial';
 
 /** What every Pico runs: the RP2040's boot ROM, and MicroPython in flash. */
@@ -50,6 +51,11 @@ export const PICO_PINS: readonly PinInfo[] = HEADER_GPIOS.map((n) => {
   };
 });
 
+/** Where the LCD's I2C wires go: GP4 and GP5, where MicroPython's I2C(0) has its SDA and SCL unless told otherwise. */
+export const PICO_I2C = { sda: 'GP4', scl: 'GP5' };
+/** The function a GPIO takes to be an I2C controller's SDA or SCL (RP2040 datasheet, section 2.19.2). */
+const FUNCTION_I2C = 3;
+
 /** The Pico's 40 pins, from pin 1 at the top left by the USB socket, as BoardModel.chip lists them. */
 export const PICO_HEADER = [
   'GP0', 'GP1', 'GND', 'GP2', 'GP3', 'GP4', 'GP5', 'GND', 'GP6', 'GP7',
@@ -89,6 +95,8 @@ export class PicoBoard implements Board {
   private readonly usb: UsbSerial;
   private readonly inputs = new Map<number, PinInput>();
   private readonly random: (() => number) | null;
+  private readonly i2cDevices = new Map<number, I2cDevice>();
+  private readonly i2cWires = new I2cPinBus(this.i2cDevices);
 
   /**
    * `hex` is the HEX file of the flash the program is in (fileSystemHex). Without `random`, a pin with nothing
@@ -104,6 +112,7 @@ export class PicoBoard implements Board {
     loadUf2(firmware.micropython, mcu.flash);
     loadFlashHex(hex, mcu.flash);
     this.usb = new UsbSerial(mcu.usbCtrl);
+    mcu.i2c.forEach((controller, index) => this.connectI2c(controller, index));
     // A pin the program stops driving, or whose pull it changes, reads what holds it now.
     for (const gpio of mcu.gpio) gpio.addListener(() => this.updateInput(gpio));
     if (random) {
@@ -176,9 +185,13 @@ export class PicoBoard implements Board {
     this.simulator.clock.createAlarm(callback).schedule(Math.max(1, seconds * 1e9));
   }
 
-  // I2C on the Pico comes in roadmap week 44.
-  addI2cDevice(_address: number, _device: I2cDevice): () => void {
-    return () => {};
+  addI2cDevice(address: number, device: I2cDevice): () => void {
+    this.i2cDevices.set(address, device);
+    this.updateI2cWires();
+    return () => {
+      if (this.i2cDevices.get(address) === device) this.i2cDevices.delete(address);
+      for (const pin of [PICO_I2C.sda, PICO_I2C.scl]) this.updateInput(this.gpio(pin));
+    };
   }
 
   onSerialOutput(listener: (byte: number) => void): () => void {
@@ -187,6 +200,49 @@ export class PicoBoard implements Board {
 
   sendSerial(text: string): void {
     this.usb.send(new TextEncoder().encode(text));
+  }
+
+  /**
+   * Puts the I2C devices on controller `index`'s bus while the program has that controller on the pins they're wired
+   * to (PICO_I2C): GP4 and GP5 are I2C0's, as are every other pair of GPIOs from GP0. Transfers complete at once, as on
+   * the AVR boards. With nothing at an address, or the wrong pins, nothing answers, and MicroPython raises OSError.
+   */
+  private connectI2c(controller: RPI2C, index: number): void {
+    const wired = () =>
+      [PICO_I2C.sda, PICO_I2C.scl].every((pin) => {
+        const gpio = this.gpio(pin);
+        return gpio.functionSelect === FUNCTION_I2C && ((gpio.index >> 1) & 1) === index;
+      });
+    let device: I2cDevice | undefined;
+    controller.onStart = () => controller.completeStart();
+    controller.onConnect = (address, mode) => {
+      device = wired() ? this.i2cDevices.get(address) : undefined;
+      controller.completeConnect(device?.connect(mode === I2CMode.Read) ?? false);
+    };
+    controller.onWriteByte = (value) => controller.completeWrite(device?.write(value) ?? false);
+    controller.onReadByte = () => controller.completeRead(device?.read() ?? 0xff);
+    controller.onStop = () => {
+      device?.stop();
+      device = undefined;
+      controller.completeStop();
+    };
+  }
+
+  /**
+   * With a device on the I2C bus, SDA and SCL have its pull-ups: each wire is high unless the chip drives it low, or a
+   * device holds SDA low to acknowledge its address, sent bit by bit (I2cPinBus).
+   */
+  private updateI2cWires(): void {
+    const sda = this.gpio(PICO_I2C.sda);
+    const scl = this.gpio(PICO_I2C.scl);
+    const drivenLow = (gpio: GPIOPin) => gpio.outputEnable && !gpio.outputValue;
+    // An acknowledge holds SDA low, which the bus then sees too, so it goes round until SDA settles.
+    for (let held = !this.i2cWires.holdingSda; held !== this.i2cWires.holdingSda; ) {
+      held = this.i2cWires.holdingSda;
+      this.i2cWires.update(!drivenLow(sda) && !held, !drivenLow(scl));
+    }
+    sda.setInputValue(!drivenLow(sda) && !this.i2cWires.holdingSda);
+    scl.setInputValue(!drivenLow(scl));
   }
 
   private gpio(pin: PinName): GPIOPin {
@@ -207,6 +263,7 @@ export class PicoBoard implements Board {
    * the voltage the same way.
    */
   private updateInput(gpio: GPIOPin): void {
+    if (this.i2cDevices.size && [PICO_I2C.sda, PICO_I2C.scl].includes(`GP${gpio.index}`)) return this.updateI2cWires();
     const { driven, volts, floating } = this.inputs.get(gpio.index) ?? {};
     const pull = gpio.pullupEnabled ? SUPPLY_VOLTS : gpio.pulldownEnabled ? 0 : undefined;
     const level = (high: boolean) => (high ? SUPPLY_VOLTS : 0);

@@ -13,7 +13,7 @@ export const led: PartType = {
   kind: 'led',
   name: 'LED',
   baseName: 'led',
-  wiring: 'Pin → LED → resistor → GND. analogWrite dims it on ~ pins.',
+  wiring: 'Pin → LED → resistor → GND. analogWrite dims it on ~ pins; on the Pico, PWM(Pin(n)).duty_u16(…) on any pin.',
   pins: [
     {
       ...SINGLE_PIN[0],
@@ -40,7 +40,9 @@ export const button: PartType = {
   kind: 'button',
   name: 'Push button',
   baseName: 'button',
-  wiring: 'Pin → button → GND, so it reads LOW while pressed. Use pinMode(pin, INPUT_PULLUP); on a PIC, a PORTB pin with nRBPU = 0.',
+  wiring:
+    'Pin → button → GND, so it reads LOW while pressed. Use pinMode(pin, INPUT_PULLUP); on a PIC, a PORTB pin with ' +
+    'nRBPU = 0; on the Pico, Pin(n, Pin.IN, Pin.PULL_UP).',
   variants: [
     { id: 'gnd', name: 'Wired to GND' },
     {
@@ -48,7 +50,7 @@ export const button: PartType = {
       name: 'Wired to 5 V',
       wiring:
         '5 V → button → pin, and a 10 kΩ resistor from the pin to GND, so it reads HIGH while pressed. ' +
-        'Use pinMode(pin, INPUT); on a PIC, any pin with its TRIS bit set.',
+        'Use pinMode(pin, INPUT); on a PIC, any pin with its TRIS bit set; on the Pico, Pin(n, Pin.IN).',
     },
   ],
   // Wired to GND, it needs the pin's pull-up to read HIGH while released; wired to 5 V, its own resistor pulls it down.
@@ -77,7 +79,9 @@ export const potentiometer: PartType = {
   kind: 'potentiometer',
   name: 'Potentiometer',
   baseName: 'knob',
-  wiring: 'Outer legs to 5 V and GND, middle leg to the pin. analogRead gives 0–1023.',
+  wiring:
+    'Outer legs to 5 V (3.3 V on the Pico) and GND, middle leg to the pin. analogRead gives 0–1023; on the Pico, ' +
+    'ADC(n).read_u16() gives 0–65535 on GP26–GP28.',
   pins: [
     {
       id: 'pin',
@@ -100,7 +104,7 @@ export const buzzer: PartType = {
   kind: 'buzzer',
   name: 'Buzzer',
   baseName: 'buzzer',
-  wiring: 'Pin → buzzer → GND. tone(pin, frequency) plays a note.',
+  wiring: 'Pin → buzzer → GND. tone(pin, frequency) plays a note; on the Pico, PWM(Pin(n), freq=440, duty_u16=32768).',
   pins: SINGLE_PIN,
   connect(board, part) {
     const monitor = new PinMonitor(board, part.pins.pin);

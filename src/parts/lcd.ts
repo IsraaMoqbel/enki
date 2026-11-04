@@ -89,7 +89,9 @@ export const lcd: PartType = {
   kind: 'lcd',
   name: 'LCD 16×2',
   baseName: 'lcd',
-  wiring: 'I2C backpack on the board’s SDA and SCL pins. Use LiquidCrystal_I2C lcd(address, 16, 2).',
+  wiring:
+    'I2C backpack on the board’s SDA and SCL pins. Use LiquidCrystal_I2C lcd(address, 16, 2); on the Pico, ' +
+    'LCD(I2C(0), address) from Enki’s lcd module.',
   pins: [
     { id: 'rs', label: 'RS', fits: digitalPin, variants: [PIN_WIRING] },
     { id: 'e', label: 'E', fits: digitalPin, variants: [PIN_WIRING] },
@@ -103,7 +105,7 @@ export const lcd: PartType = {
       name: 'Wired to 6 pins',
       wiring:
         'RS, E and D4–D7 → pins; RW → GND, and V0 → a 10 kΩ knob for contrast. Use LiquidCrystal lcd(rs, e, d4, d5, d6, ' +
-        'd7); on a PIC, lcd_init_pins with the same pins.',
+        'd7); on a PIC, lcd_init_pins with the same pins; on the Pico, LCD(rs=…, e=…, d4=…, d5=…, d6=…, d7=…).',
     },
   ],
   connect(board, part) {

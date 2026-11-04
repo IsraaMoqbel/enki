@@ -10,7 +10,9 @@ export const servo: PartType = {
   kind: 'servo',
   name: 'Servo motor',
   baseName: 'servo',
-  wiring: 'Signal wire → pin. With the Servo library: servo.attach(pin), then servo.write(angle).',
+  wiring:
+    'Signal wire → pin. With the Servo library: servo.attach(pin), then servo.write(angle). On the Pico, PWM at 50 Hz, ' +
+    'with duty_ns from 544000 (0°) to 2400000 (180°).',
   pins: [{ id: 'signal', label: 'Signal', fits: digitalPin }],
   connect(board, part) {
     const monitor = new PinMonitor(board, part.pins.signal);
