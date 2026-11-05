@@ -63,10 +63,12 @@ export class FlowchartDebugger {
   }
 
   private readVariable({ type, location }: DebugInfo['variables'][number]): VariableValue {
-    if (!location) return undefined;
-    const bytes = this.board.readMemory(location.address, location.size);
+    const base = this.board.variablesAt;
+    if (!location || base === null) return undefined;
+    const bytes = this.board.readMemory((base ?? 0) + location.address, location.size);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    // AVR stores values little-endian: long is 4 bytes, float is IEEE 754 single precision, bool is 1 byte.
+    // AVR stores values little-endian, as the Pico's code does: long is 4 bytes, float is IEEE 754 single precision,
+    // bool is 1 byte.
     if (type === 'boolean') return bytes[0] !== 0;
     if (bytes.length < 4) return undefined;
     return type === 'decimal' ? view.getFloat32(0, true) : view.getInt32(0, true);

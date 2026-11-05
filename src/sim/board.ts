@@ -86,6 +86,12 @@ export interface Board {
   readonly callDepth: number;
   /** Bytes of the chip's data memory, for reading variables. */
   readMemory(address: number, length: number): Uint8Array;
+  /**
+   * Where code made from a flowchart in debug mode keeps its variables' values, on a board where that's known only as
+   * the program runs: the Pico's reports it as it starts (null until then), and DebugInfo's locations count from it.
+   * Left out on boards whose compiler places the variables.
+   */
+  readonly variablesAt?: number | null;
   level(pin: PinName): PinLevel;
   /** Whether the program is driving `pin` high. */
   isHigh(pin: PinName): boolean;

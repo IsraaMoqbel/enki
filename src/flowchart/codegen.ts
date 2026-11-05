@@ -1,3 +1,4 @@
+import type { VariableLocation } from '../../shared/compileApi';
 import { isWired } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { SKIP_WAIT, type PinInfo, type PinName } from '../sim/board';
@@ -19,6 +20,11 @@ export interface GeneratedCode {
   lineOwners: (LineOwner | undefined)[];
   /** In debug mode, the block id for each number the program reports (see DEBUG_REPORT). */
   blockIds: string[];
+  /**
+   * In debug mode, where the program keeps each variable's value, where the compiler doesn't say: on the Pico, from
+   * where its program says it keeps them (Board.variablesAt).
+   */
+  variableLocations?: VariableLocation[];
 }
 
 /**

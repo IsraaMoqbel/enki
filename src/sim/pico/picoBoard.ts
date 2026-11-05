@@ -1,6 +1,7 @@
 import { ConsoleLogger, GPIOPinState, I2CMode, LogLevel, Simulator, type GPIOPin, type RP2040, type RPI2C } from 'rp2040js';
-import type { Board, I2cDevice, PinInfo, PinLevel, PinName } from '../board';
+import { SKIP_WAIT, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
 import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS } from '../inputs';
+import { REPORT_BLOCK, SKIP_WAIT_AT, VARIABLES_AT } from './debugPort';
 import { FLASH_START, loadFlashHex, loadUf2 } from './flash';
 import { I2cPinBus } from './i2cPins';
 import { UsbSerial } from './usbSerial';
@@ -99,6 +100,11 @@ export class PicoBoard implements Board {
   private readonly random: (() => number) | null;
   private readonly i2cDevices = new Map<number, I2cDevice>();
   private readonly i2cWires = new I2cPinBus(this.i2cDevices);
+  private blockListener: ((index: number) => boolean) | null = null;
+  /** Whether a block listener has stopped run(). */
+  private stopped = false;
+  /** Writes one of the watchdog's registers, by its address, as the chip does. */
+  private readonly writeWatchdog: (address: number, value: number) => void;
 
   /**
    * `hex` is the HEX file of the flash the program is in (fileSystemHex). Without `random`, a pin with nothing
@@ -118,6 +124,16 @@ export class PicoBoard implements Board {
     loadFlashHex(hex, mcu.flash);
     this.usb = new UsbSerial(mcu.usbCtrl);
     mcu.i2c.forEach((controller, index) => this.connectI2c(controller, index));
+    // The debug port (debugPort.ts): a report ends a Wait the debugger stepped over, and may pause the run.
+    const watchdog = mcu.findPeripheral(REPORT_BLOCK);
+    const write = watchdog.writeUint32.bind(watchdog);
+    this.writeWatchdog = (address, value) => write(address & 0xfff, value);
+    watchdog.writeUint32 = (offset, value) => {
+      write(offset, value);
+      if (offset !== (REPORT_BLOCK & 0xfff)) return;
+      this.writeWatchdog(SKIP_WAIT_AT, 0);
+      if (this.blockListener?.(value)) this.stopped = true;
+    };
     // A pin the program stops driving, or whose pull it changes, reads what holds it now.
     for (const gpio of mcu.gpio) gpio.addListener(() => this.updateInput(gpio));
     if (random) {
@@ -144,18 +160,29 @@ export class PicoBoard implements Board {
     const { clock } = this.simulator;
     const { core } = this.mcu;
     const end = clock.nanos + seconds * 1e9;
-    while (clock.nanos < end) {
+    this.stopped = false;
+    while (clock.nanos < end && !this.stopped) {
       // While the core waits for an event or interrupt, time goes on to whatever happens next.
       if (core.waiting) clock.tick(Math.max(1, Math.min(clock.nanosToNextAlarm || Infinity, end - clock.nanos)));
       else clock.tick((core.executeInstruction() * 1e9) / this.mcu.clkSys);
     }
-    return false;
+    return this.stopped;
   }
 
-  // Debugging on the Pico comes in roadmap week 46.
-  onBlock(): void {}
+  onBlock(listener: ((index: number) => boolean) | null): void {
+    this.blockListener = listener;
+  }
+
+  skipWait(): void {
+    this.writeWatchdog(SKIP_WAIT_AT, SKIP_WAIT);
+  }
+
+  get variablesAt(): number | null {
+    return this.mcu.readUint32(VARIABLES_AT) || null;
+  }
+
+  // Stepping through typed MicroPython by line isn't done yet (docs/ROADMAP.md, Known gaps).
   onAddress(): void {}
-  skipWait(): void {}
 
   readMemory(address: number, length: number): Uint8Array {
     return Uint8Array.from({ length }, (_, offset) => this.mcu.readUint8(address + offset));

@@ -1,6 +1,7 @@
 import { isWired } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
-import type { PinInfo, PinName } from '../sim/board';
+import { SKIP_WAIT, type PinInfo, type PinName } from '../sim/board';
+import { REPORT_BLOCK, SKIP_WAIT_AT, VARIABLES_AT } from '../sim/pico/debugPort';
 import { TYPED, expressionsOf, mapValues, typeReader, usedParts, usesTyped, type GeneratedCode, type LineOwner } from './codegen';
 import { parseExpression, type BinaryOperator, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart } from './model';
@@ -42,7 +43,7 @@ const WORDS: Partial<Record<BinaryOperator, string>> = { '||': 'or', '&&': 'and'
 const COUNTER_NAMES = ['i', 'j', 'k', 'm', 'n'];
 
 /** The names machine has, which the code imports from it. The other names it uses are modules, and Enki's LCD. */
-const MACHINE = new Set(['ADC', 'I2C', 'PWM', 'Pin', 'time_pulse_us']);
+const MACHINE = new Set(['ADC', 'I2C', 'PWM', 'Pin', 'mem32', 'time_pulse_us']);
 
 const MAP_RANGE: PythonHelper = {
   code: `def map_range(value, from_low, from_high, to_low, to_high):
@@ -84,6 +85,42 @@ const READ_TYPED: PythonHelper = {
   uses: ['time'],
 };
 
+// In debug mode the program reports each block before it runs, so the simulator can highlight it and pause there, and
+// keeps the variables' values where the debugger reads them. It reports at the watchdog's scratch registers
+// (src/sim/pico/debugPort.ts), which a real Pico leaves to programs.
+const hex = (address: number) => `0x${address.toString(16).toUpperCase()}`;
+const VALUE_FORMATS: Record<Flowchart['variables'][number]['type'], { format: string; size: number }> = {
+  whole: { format: 'i', size: 4 },
+  decimal: { format: 'f', size: 4 },
+  boolean: { format: 'B', size: 1 },
+};
+
+/** The function that reports a block, with the variables' values packed in `_enki_values` first, if there are any. */
+const debugReport = (variables: Flowchart['variables']): PythonHelper => {
+  const format = variables.map((v) => VALUE_FORMATS[v.type].format).join('');
+  return {
+    code: [
+      'def _enki_at(block):',
+      '    # Enki\'s debugger: reports which block runs next, with the variables\' values. Not part of your program.',
+      ...(variables.length ? [`    struct.pack_into("<${format}", _enki_values, 0, ${variables.map((v) => v.name).join(', ')})`] : []),
+      `    mem32[${hex(REPORT_BLOCK)}] = block  # the watchdog's SCRATCH0`,
+    ].join('\n'),
+    uses: ['mem32', ...(variables.length ? ['struct'] : [])],
+  };
+};
+
+// In debug mode a Wait checks the watchdog's SCRATCH1 as it waits, which reads SKIP_WAIT when the debugger steps over
+// it, until the next report.
+const DEBUG_WAIT: PythonHelper = {
+  code: `def _enki_wait(ms):
+    # Enki's debugger: waits as time.sleep_ms does, but stops when the debugger steps over the Wait. Not part of your
+    # program.
+    start = time.ticks_ms()
+    while time.ticks_diff(time.ticks_ms(), start) < ms and mem32[${hex(SKIP_WAIT_AT)}] != ${SKIP_WAIT}:
+        time.sleep_ms(1)`,
+  uses: ['time', 'mem32'],
+};
+
 /**
  * Names a variable or part can't have on the Pico, as the MicroPython made from a flowchart uses them: Python's
  * keywords, the functions and modules it calls, and Enki's own.
@@ -93,10 +130,15 @@ export const PYTHON_RESERVED = new Set([
   ...'print range int float bool str len enumerate min max abs machine time random math select sys LCD'.split(' '),
   ...MACHINE,
   ...'map_range turn_servo read_distance_cm show_digit read_typed _typing _last_came _serial_in'.split(' '),
+  ...'mem32 struct uctypes _enki_at _enki_wait _enki_values'.split(' '),
 ]);
 
 /** Turns a flowchart into MicroPython for the Pico, with its `pins`; see generateArduino. */
-export function generatePython(chart: Flowchart, parts: readonly PartConfig[], { pins }: { pins: readonly PinInfo[] }): GeneratedCode {
+export function generatePython(
+  chart: Flowchart,
+  parts: readonly PartConfig[],
+  { pins, debug = false }: { pins: readonly PinInfo[]; debug?: boolean },
+): GeneratedCode {
   // A part with a pin that isn't wired gets no code; blocks that use it have a problem (validateChart).
   const wired = parts.filter(isWired);
   const pinsByName = new Map(pins.map((pin) => [pin.name, pin]));
@@ -198,6 +240,7 @@ export function generatePython(chart: Flowchart, parts: readonly PartConfig[], {
   const out: string[] = [];
   const owners: (LineOwner | undefined)[] = [];
   const starts = new Map<string, number>();
+  const blockIds: string[] = [];
   let owner: LineOwner | undefined;
   const write = (depth: number, line: string) => {
     out.push(line ? '    '.repeat(depth) + line : '');
@@ -209,8 +252,11 @@ export function generatePython(chart: Flowchart, parts: readonly PartConfig[], {
     for (const block of blocks) {
       const outer = owner;
       owner = { block: block.id };
+      // A loop reports again at the end of each time round, so the debugger sees every check, as in C.
+      const report = debug ? `_enki_at(${blockIds.push(block.id) - 1})` : '';
+      if (report) write(depth, report);
       starts.set(block.id, out.length);
-      writeBlock(block, depth, repeatDepth);
+      writeBlock(block, depth, repeatDepth, report);
       owner = outer;
     }
   };
@@ -219,20 +265,27 @@ export function generatePython(chart: Flowchart, parts: readonly PartConfig[], {
     if (!blocks.length) write(depth, 'pass');
     writeBlocks(blocks, depth, repeatDepth);
   };
-  // Each time round a loop, as at the start of each pass of Loop.
-  const writeBody = (blocks: Block[], depth: number, repeatDepth: number) => {
-    if (!readsTyped) return writeList(blocks, depth, repeatDepth);
+  // Each time round a loop, as at the start of each pass of Loop; then, in debug mode, the loop's report.
+  const writeBody = (blocks: Block[], depth: number, repeatDepth: number, report: string) => {
+    if (!readsTyped && !report) return writeList(blocks, depth, repeatDepth);
     writeBlocks(blocks, depth, repeatDepth);
-    write(depth, 'typed = read_typed()');
+    if (readsTyped) write(depth, 'typed = read_typed()');
+    if (report) write(depth, report);
   };
-  const writeBlock = (block: Block, depth: number, repeatDepth: number) => {
+  const writeBlock = (block: Block, depth: number, repeatDepth: number, report: string) => {
     switch (block.type) {
       case 'writePin':
         use('Pin');
         return write(depth, `Pin(${gpio(block.pin)}).value(${block.level === 'HIGH' ? 1 : 0})`);
-      case 'delay':
+      case 'delay': {
+        const milliseconds = parsed(block.milliseconds, (e) => whole(e));
+        if (debug) {
+          helpers.set('_enki_wait', DEBUG_WAIT);
+          return write(depth, `_enki_wait(${milliseconds})`);
+        }
         use('time');
-        return write(depth, `time.sleep_ms(${parsed(block.milliseconds, (e) => whole(e))})`);
+        return write(depth, `time.sleep_ms(${milliseconds})`);
+      }
       case 'setVariable': {
         // A variable keeps its kind of value, as in C: a whole number made from a decimal drops what's after the point,
         // and true/false made from a number is whether it isn't 0. A decimal can hold a whole number, as the code
@@ -261,11 +314,11 @@ export function generatePython(chart: Flowchart, parts: readonly PartConfig[], {
           return `math.ceil(${print(e, 0)})`;
         });
         write(depth, `for ${counter} in range(${times}):`);
-        return writeBody(block.body, depth + 1, repeatDepth + 1);
+        return writeBody(block.body, depth + 1, repeatDepth + 1, report);
       }
       case 'while':
         write(depth, `while ${parsed(block.condition, (e) => print(e, 0))}:`);
-        return writeBody(block.body, depth + 1, repeatDepth);
+        return writeBody(block.body, depth + 1, repeatDepth, report);
       case 'partAction': {
         const part = partsById.get(block.partId);
         const action = part && PYTHON_PART_CODE[part.kind].actions[block.action];
@@ -316,14 +369,19 @@ export function generatePython(chart: Flowchart, parts: readonly PartConfig[], {
     use('select');
     use('sys');
   }
-  for (const helper of functions.values()) for (const name of helper.uses ?? []) use(name);
-  return assemble(chart, { imports, globals, helpers: [...functions.values()], readsTyped }, blocks);
+  // The debugger's report goes first, with the place the variables' values go.
+  const reports = debug ? [debugReport(chart.variables), ...functions.values()] : [...functions.values()];
+  const values = debug && chart.variables.length ? debugValues(chart.variables) : undefined;
+  if (values) use('uctypes');
+  for (const helper of reports) for (const name of helper.uses ?? []) use(name);
+  const generated = assemble(chart, { imports, globals, values: values?.lines ?? [], helpers: reports, readsTyped }, blocks);
+  return { ...generated, blockIds, ...(debug && { variableLocations: values?.locations ?? [] }) };
 }
 
 /** The program, from its parts: the imports, the parts' objects, the helpers, the variables, then Setup and Loop. */
 function assemble(
   chart: Flowchart,
-  top: { imports: Set<string>; globals: string[]; helpers: PythonHelper[]; readsTyped: boolean },
+  top: { imports: Set<string>; globals: string[]; values: string[]; helpers: PythonHelper[]; readsTyped: boolean },
   blocks: { out: string[]; owners: (LineOwner | undefined)[]; starts: Map<string, number>; setupLines: number },
 ): GeneratedCode {
   const out: string[] = ['# Made from a flowchart in Enki. Edits here don’t change the flowchart.'];
@@ -352,6 +410,7 @@ function assemble(
   ]);
   section(top.globals);
   if (top.readsTyped) section(TYPED_DECLARATIONS.split('\n'));
+  section(top.values);
   for (const helper of top.helpers) section(helper.code.split('\n'), [], true);
   section(
     chart.variables.map((v) => `${v.name} = ${initialValue(v.initial, v.type)}`),
@@ -370,6 +429,25 @@ function assemble(
     lines.set(id, (start < blocks.setupLines ? setupAt + start : loopAt + start - blocks.setupLines) + 1);
   }
   return { code: out.join('\n') + '\n', lines, lineOwners, blockIds: [] };
+}
+
+/**
+ * Where a debug build keeps the variables' values for the debugger: a bytearray, whose address it reports as it starts
+ * (Board.variablesAt), with each value packed in at its offset, as FlowchartDebugger reads them.
+ */
+function debugValues(variables: Flowchart['variables']) {
+  let offset = 0;
+  const locations = variables.map((v) => {
+    const { size } = VALUE_FORMATS[v.type];
+    offset += size;
+    return { address: offset - size, size };
+  });
+  const lines = [
+    '# Enki\'s debugger: where the variables\' values go, for it to read. Not part of your program.',
+    `_enki_values = bytearray(${offset})`,
+    `mem32[${hex(VARIABLES_AT)}] = uctypes.addressof(_enki_values)  # the watchdog's SCRATCH2`,
+  ];
+  return { lines, locations };
 }
 
 /**

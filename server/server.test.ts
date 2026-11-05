@@ -77,7 +77,7 @@ async function compile(board: BoardId, source: string): Promise<string> {
 /** The code made from a flowchart for the board: Arduino C++, C on a PIC, or MicroPython on the Pico. */
 function generateFor(board: BoardId, chart: Flowchart, parts: PartConfig[], debug = false) {
   const { pins, language, serial } = BOARDS[board];
-  if (language === 'python') return generatePython(chart, parts, { pins });
+  if (language === 'python') return generatePython(chart, parts, { pins, debug });
   return language === 'c'
     ? generatePic(chart, parts, { pins, chip: board as PicBoardId, debug })
     : generateArduino(chart, parts, { pins, debug, usbSerial: serial === 'usb' });
@@ -156,13 +156,25 @@ function onBoardOf(boardId: BoardId) {
   };
 }
 
-/** Compiles a flowchart in debug mode, as the app does, and starts a debugger on it. */
+/**
+ * Compiles a flowchart in debug mode, as the app does, and starts a debugger on it. On the Pico there's nothing to
+ * compile, and the code says where it keeps its variables' values.
+ */
 async function debugFlowchart(board: BoardId, chart: Flowchart, parts: PartConfig[]) {
   const generated = generateFor(board, chart, parts, true);
-  const { result } = await post({ board, source: generated.code, symbols: true });
-  if (!result.ok) throw new Error(result.output);
-  const circuit = new Circuit(BOARDS[board].create(result.hex), parts);
-  const variables = chart.variables.map((v) => ({ name: v.name, type: v.type, location: result.symbols?.[v.name] }));
+  const { hex, symbols } =
+    board === 'pico'
+      ? { hex: pythonProgramHex(littlefs, generated.code), symbols: undefined }
+      : await post({ board, source: generated.code, symbols: true }).then(({ result }) => {
+          if (!result.ok) throw new Error(result.output);
+          return result;
+        });
+  const circuit = new Circuit(BOARDS[board].create(hex), parts);
+  const variables = chart.variables.map((v, index) => ({
+    name: v.name,
+    type: v.type,
+    location: generated.variableLocations?.[index] ?? symbols?.[v.name],
+  }));
   return { circuit, debug: new FlowchartDebugger(circuit.board, { blockIds: generated.blockIds, variables }) };
 }
 
@@ -1816,20 +1828,24 @@ function flowchartTests(boardId: BoardId) {
     expect(settle().get('buzzer')).toBe(0);
   });
 
-  // Roadmap week 46: debugging on the Pico.
-  test.skipIf(pico)('debugging: a breakpoint pauses before its block, and Step runs one block at a time', async () => {
+  test('debugging: a breakpoint pauses before its block, and Step runs one block at a time', async () => {
     const flowchart = chartOnBoard(TRAFFIC_LIGHT.flowchart!);
     const { circuit, debug } = await debugFlowchart(boardId, flowchart, onBoard(TRAFFIC_LIGHT.parts));
     const lights = ['2', '3', '4'].map(pin);
     // Green on, wait, green off, yellow on, wait, yellow off, …
-    const [, , , yellowOn, waitYellow, yellowOff] = flowchart.loop.map((block) => block.id);
+    const [greenOn, , , yellowOn, waitYellow, yellowOff] = flowchart.loop.map((block) => block.id);
+    // Timed from the first block, as the Pico's MicroPython takes a moment to start.
+    debug.breakpoints = new Set([greenOn]);
+    for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+    const started = circuit.board.timeSeconds;
     debug.breakpoints = new Set([yellowOn]);
+    debug.resume();
 
     // Runs green for 3 s, then pauses before turning yellow on: green is already off.
     for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
     expect(debug.mode).toBe('paused');
     expect(debug.current).toBe(yellowOn);
-    expect(circuit.board.timeSeconds).toBeCloseTo(3, 1);
+    expect(circuit.board.timeSeconds - started).toBeCloseTo(3, 1);
     expect(lights.filter((light) => circuit.board.isHigh(light))).toEqual([]);
 
     // While paused, no chip time passes.
@@ -1856,7 +1872,7 @@ function flowchartTests(boardId: BoardId) {
   }, 30_000);
 
   // Roadmap week 27. The PIC16F84A has no A/D for a knob.
-  test.skipIf(bare || pico)('debugging: Step over a 3 s Wait takes no time, and the knob’s position shows in the watch', async () => {
+  test.skipIf(bare)('debugging: Step over a 3 s Wait takes no time, and the knob’s position shows in the watch', async () => {
     const parts = onBoard([
       { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A0' }, value: 100 },
       { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } },
@@ -1904,7 +1920,7 @@ function flowchartTests(boardId: BoardId) {
     expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(3, 1);
   }, 30_000);
 
-  test.skipIf(bare || pico)('debugging: the variable watch reads whole, decimal and true/false variables', async () => {
+  test.skipIf(bare)('debugging: the variable watch reads whole, decimal and true/false variables', async () => {
     const { circuit, debug } = await debugFlowchart(boardId, COUNTING, []);
     debug.breakpoints = new Set(['wait']);
     const pauseAtWait = () => {

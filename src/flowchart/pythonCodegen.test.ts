@@ -333,3 +333,75 @@ describe('what doesn’t work on the Pico', () => {
     expect([...onUno.variables.values(), ...onUno.parts.values()]).toEqual([]);
   });
 });
+
+// Roadmap week 46. The server tests' "flowcharts on the pico" step through it.
+test('in debug mode, each block reports before it runs, loops each time round, and the variables’ values go where the debugger reads them', () => {
+  const { code, blockIds, variableLocations, lines } = generatePython(
+    chart(
+      [
+        { id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' },
+        { id: 'twice', type: 'repeat', times: '2', body: [{ id: 'halve', type: 'setVariable', variable: 'half', value: 'count / 2.0' }] },
+        { id: 'wait', type: 'delay', milliseconds: '100' },
+      ],
+      {
+        variables: [
+          { name: 'count', type: 'whole', initial: '0' },
+          { name: 'half', type: 'decimal', initial: '0' },
+          { name: 'even', type: 'boolean', initial: 'true' },
+        ],
+      },
+    ),
+    [],
+    { pins, debug: true },
+  );
+  expect(code).toBe(`# Made from a flowchart in Enki. Edits here don’t change the flowchart.
+
+from machine import mem32
+import struct
+import time
+import uctypes
+
+# Enki's debugger: where the variables' values go, for it to read. Not part of your program.
+_enki_values = bytearray(9)
+mem32[0x40058014] = uctypes.addressof(_enki_values)  # the watchdog's SCRATCH2
+
+
+def _enki_at(block):
+    # Enki's debugger: reports which block runs next, with the variables' values. Not part of your program.
+    struct.pack_into("<ifB", _enki_values, 0, count, half, even)
+    mem32[0x4005800C] = block  # the watchdog's SCRATCH0
+
+
+def _enki_wait(ms):
+    # Enki's debugger: waits as time.sleep_ms does, but stops when the debugger steps over the Wait. Not part of your
+    # program.
+    start = time.ticks_ms()
+    while time.ticks_diff(time.ticks_ms(), start) < ms and mem32[0x40058010] != 2:
+        time.sleep_ms(1)
+
+
+count = 0
+half = 0.0
+even = True
+
+# Loop: runs again and again.
+while True:
+    _enki_at(0)
+    count = count + 1
+    _enki_at(1)
+    for i in range(2):
+        _enki_at(2)
+        half = count / 2.0
+        _enki_at(1)
+    _enki_at(3)
+    _enki_wait(100)
+`);
+  expect(blockIds).toEqual(['add', 'twice', 'halve', 'wait']);
+  expect(variableLocations).toEqual([
+    { address: 0, size: 4 },
+    { address: 4, size: 4 },
+    { address: 8, size: 1 },
+  ]);
+  // A block's line is its own code's, after its report.
+  expect(code.split('\n')[lines.get('twice')! - 1]).toBe('    for i in range(2):');
+});

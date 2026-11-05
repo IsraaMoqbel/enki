@@ -141,9 +141,11 @@ export function App() {
   const edited = !opened || flowchart !== opened.flowchart || parts !== opened.parts || source !== opened.code;
   // A flowchart runs in debug mode, so its running block shows and it can pause, step and stop at breakpoints.
   const debugCode = () =>
-    pic
-      ? generatePic(flowchart, parts, { pins: board.pins, chip: pic, debug: true })
-      : generateArduino(flowchart, parts, { pins: board.pins, debug: true, usbSerial: board.serial === 'usb' });
+    python
+      ? generatePython(flowchart, parts, { pins: board.pins, debug: true })
+      : pic
+        ? generatePic(flowchart, parts, { pins: board.pins, chip: pic, debug: true })
+        : generateArduino(flowchart, parts, { pins: board.pins, debug: true, usbSerial: board.serial === 'usb' });
   const pinUsers = countPinUsers(parts, board);
   const sharedPins = new Set([...pinUsers].filter(([, users]) => users > 1).map(([pin]) => pin));
   const chartProblems = useMemo(
@@ -328,8 +330,14 @@ export function App() {
     setStatus('compiling');
     try {
       const littlefs = await loadPico();
-      const fromChart = view === 'flowchart' ? generated : null;
-      setProgram({ board: boardId, hex: pythonProgramHex(littlefs, fromChart?.code ?? source) });
+      const fromChart = view === 'flowchart' ? debugCode() : null;
+      // The program says where it keeps its variables' values as it starts (Board.variablesAt).
+      const variables = flowchart.variables.map((v, index) => ({ ...v, location: fromChart?.variableLocations?.[index] }));
+      setProgram({
+        board: boardId,
+        hex: pythonProgramHex(littlefs, fromChart?.code ?? source),
+        debug: fromChart ? { blockIds: fromChart.blockIds, variables } : undefined,
+      });
       setRanChart(fromChart && { chart: flowchart, lineOwners: fromChart.lineOwners });
       setStatus('running');
     } catch (error) {
