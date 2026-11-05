@@ -133,6 +133,96 @@ select {
   font-weight: 600;
 }
 
+/* The program's file and the user's own beside it (FileTabs). */
+.file-tabs {
+  margin-bottom: 8px;
+}
+
+.file-tabs [role='tablist'] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.file-tabs button,
+.file-tabs input {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 13px;
+}
+
+.file-tabs button {
+  cursor: pointer;
+}
+
+.file-tabs button[aria-selected='true'] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.file-tabs input {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.file-tabs input[aria-invalid='true'] {
+  border-color: var(--error-text);
+}
+
+/* A file's tab and its delete button, joined. */
+.file-tab {
+  display: inline-flex;
+}
+
+.file-tab button[role='tab'] {
+  border-right: 0;
+  border-radius: 6px 0 0 6px;
+}
+
+.file-tabs .delete-file {
+  padding: 3px 7px;
+  border-radius: 0 6px 6px 0;
+}
+
+.file-tabs .delete-file:hover {
+  color: var(--error-text);
+}
+
+.file-tabs .has-error::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--error-text);
+  vertical-align: middle;
+}
+
+.file-tabs .add-file {
+  border-style: dashed;
+}
+
+.file-name-problem,
+.file-name-hint {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.file-name-problem {
+  color: var(--error-text);
+}
+
+.file-name-hint {
+  color: var(--muted);
+}
+
 .tab-note {
   margin: 0 0 8px;
   color: var(--muted);

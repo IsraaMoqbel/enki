@@ -6,6 +6,7 @@ import {
   PIC_CLOCK_HZ,
   type PicBoardId,
 } from '../shared/compileApi.ts';
+import type { ProgramFile } from '../shared/programFiles.ts';
 import {
   BUTTON_COUNTER,
   COUNTER,
@@ -67,8 +68,8 @@ async function post(body: unknown): Promise<{ status: number; result: CompileRes
   return { status: response.status, result: (await response.json()) as CompileResponse };
 }
 
-async function compile(board: BoardId, source: string): Promise<string> {
-  const { status, result } = await post({ board, source });
+async function compile(board: BoardId, source: string, files: ProgramFile[] = []): Promise<string> {
+  const { status, result } = await post({ board, source, files });
   // A refusal such as "busy" has no compiler output, so show the whole reply.
   if (!result.ok) throw new Error(result.output ?? `${status} ${JSON.stringify(result)}`);
   return result.hex;
@@ -182,8 +183,8 @@ async function debugFlowchart(board: BoardId, chart: Flowchart, parts: PartConfi
  * Compiles typed code for the debugger, as the Code tab does, and starts a debugger on it, which runs up to `seconds`
  * of chip time for a step.
  */
-async function debugCode(board: BoardId, source: string, parts: PartConfig[] = [], seconds = 5) {
-  const { result } = await post({ board, source, lines: true, symbols: true });
+async function debugCode(board: BoardId, source: string, parts: PartConfig[] = [], seconds = 5, files: ProgramFile[] = []) {
+  const { result } = await post({ board, source, lines: true, symbols: true, files });
   if (!result.ok) throw new Error(result.output);
   const circuit = new Circuit(BOARDS[board].create(result.hex), parts);
   const globals = globalVariables(source, result.symbols);
@@ -1186,6 +1187,85 @@ void main(void) {
   });
 
   // Code made from a flowchart without problems compiles, so these flowcharts skip the checks.
+  // Roadmap week 48.
+  describe.each(['uno', 'pic16f877a', 'pic16f84a', 'pic18f4550'] as const)('files of the user’s own on the %s', (boardId) => {
+    const arduino = boardId === 'uno';
+    const pin = arduino ? '13' : 'RB0';
+    // A program that flashes an LED with a function in a file of its own, and counts the flashes.
+    const source = arduino
+      ? `#include "blink.h"
+
+int flashes;
+
+void setup() {
+  pinMode(LED, OUTPUT);
+}
+
+void loop() {
+  flash(LED);
+  flashes++;
+}
+`
+      : `${picHeader(boardId as PicBoardId)}#include "blink.h"
+
+int flashes;
+
+void main(void) {
+  TRISB0 = 0;
+  while (1) {
+    flash();
+    flashes++;
+  }
+}
+`;
+    const header = arduino
+      ? '#pragma once\n#include <Arduino.h>\n\nconst int LED = 13;\n\nvoid flash(int pin);\n'
+      : '#pragma once\n\nvoid flash(void);\n';
+    const latch = boardId === 'pic18f4550' ? 'LATB0' : 'RB0';
+    const code = (body: string) =>
+      arduino
+        ? `#include "blink.h"\n\nvoid flash(int pin) {\n${body}}\n`
+        : `#include <${boardId}.h>\n#include <delay.h>\n#include "blink.h"\n\nvoid flash(void) {\n${body}}\n`;
+    const on = arduino ? 'digitalWrite(pin, HIGH)' : `${latch} = 1`;
+    const off = arduino ? 'digitalWrite(pin, LOW)' : `${latch} = 0`;
+    const wait = arduino ? 'delay(250)' : 'delay_ms(250)';
+    const files = (body = `  ${on};\n  ${wait};\n  ${off};\n  ${wait};\n`, blinkH = header): ProgramFile[] => [
+      { name: 'blink.h', text: blinkH },
+      { name: arduino ? 'blink.cpp' : 'blink.c', text: code(body) },
+    ];
+
+    test('a program that includes a header of its own compiles and runs, with the code beside it', async () => {
+      const toggles = pinToggleTimes(BOARDS[boardId].create(await compile(boardId, source, files())), pin, 1.6);
+      expect(toggles.length).toBeGreaterThanOrEqual(4);
+      for (let i = 1; i < toggles.length; i++) expect(toggles[i] - toggles[i - 1]).toBeCloseTo(0.25, 2);
+    });
+
+    test('an error in a file of the user’s own is at its line in that file, once for a header both include', async () => {
+      const broken = await post({ board: boardId, source, files: files(undefined, `${header}int broken = ;\n`) });
+      expect(broken.result.ok).toBe(false);
+      const brokenLine = header.split('\n').length;
+      expect(broken.result.diagnostics.map(({ file, line, severity }) => ({ file, line, severity }))).toEqual([
+        { file: 'blink.h', line: brokenLine, severity: 'error' },
+      ]);
+
+      const body = `  ${on};\n  missing = 1;\n`;
+      const undeclared = await post({ board: boardId, source, files: files(body) });
+      const name = arduino ? 'blink.cpp' : 'blink.c';
+      expect(undeclared.result.diagnostics.filter((d) => d.severity === 'error').map(({ file, line }) => ({ file, line }))).toEqual([
+        { file: name, line: lineWith(code(body), 'missing') },
+      ]);
+    });
+
+    test('debugging steps through the program itself, and runs a function in a file of its own as it runs a library’s', async () => {
+      const { debug, lines, untilPaused, step } = await debugCode(boardId, source, [], 5, files());
+      expect(Math.max(...lines.map(({ line }) => line))).toBeLessThanOrEqual(source.split('\n').length);
+      debug.breakpoints = new Set([lineWith(source, 'flash(')]);
+      expect(untilPaused()).toBe(lineWith(source, 'flash('));
+      expect(step()).toBe(lineWith(source, 'flashes++'));
+      expect(watched(debug).globals.flashes).toBe('0');
+    });
+  });
+
   describe.each(['uno', 'pic16f877a'] as const)('compiler errors on the %s', (boardId) => {
     const errorsIn = async (chart: Flowchart) => {
       const generated = generateFor(boardId, chart, [], true);

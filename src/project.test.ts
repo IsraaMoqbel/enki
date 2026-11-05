@@ -32,6 +32,13 @@ const project: Project = {
     { id: 'l', kind: 'lcd', name: 'screen', pins: { rs: 'RC0', e: 'RC1', d4: 'RB4', d5: 'RB5', d6: 'RB6', d7: 'RB7' }, variant: 'pins' },
   ],
   code: { arduino: STARTER.code!('uno'), pic16f877a: '#include <enki.h>\nvoid main(void) {}\n' },
+  files: {
+    arduino: [
+      { name: 'tunes.h', text: '#pragma once\n\nvoid playTune();\n' },
+      { name: 'tunes.cpp', text: '#include <Arduino.h>\n#include "tunes.h"\n\nvoid playTune() {}\n' },
+    ],
+    pic16f877a: [{ name: 'motor.h', text: '#pragma once\n' }],
+  },
 };
 
 /** The project's JSON with `change` made to it. */
@@ -55,7 +62,14 @@ test('a link opens the project, and is short enough to send', async () => {
 // Roadmap week 47.
 test('a Pico project keeps its MicroPython program, beside the other boards’, in a file, a link and the browser', async () => {
   const { flowchart, parts, code } = exampleOn(PICO_STARTER, BOARDS.pico);
-  const pico: Project = { board: 'pico', view: 'code', flowchart, parts, code: { ...project.code, pico: code } };
+  const pico: Project = {
+    board: 'pico',
+    view: 'code',
+    flowchart,
+    parts,
+    code: { ...project.code, pico: code },
+    files: { ...project.files, pico: [{ name: 'tunes.py', text: 'def play():\n    pass\n' }] },
+  };
   expect(code).toContain('from machine import ADC, PWM, Pin');
   expect(projectFromJson(projectToJson(pico))).toEqual(pico);
   const link = await projectLink(pico, '');
@@ -95,6 +109,15 @@ test('a project from before pins could be unwired opens', () => {
   expect(projectFromJson(changed((json) => (json.enki = 1)))).toEqual(project);
 });
 
+// Roadmap week 48.
+test('a project from before programs had files of their own opens with none', () => {
+  const before = changed((json) => {
+    json.enki = 2;
+    delete json.files;
+  });
+  expect(projectFromJson(before)).toEqual({ ...project, files: {} });
+});
+
 test('a part’s position on the canvas is kept in whole pixels, and left out if it isn’t one', () => {
   const opened = projectFromJson(
     changed((json) => {
@@ -119,7 +142,7 @@ test('what isn’t a project, or is damaged, says what’s wrong', () => {
   expect(() => projectFromJson('<html>')).toThrow('This isn’t an Enki project.');
   expect(() => projectFromJson('{"board": "uno"}')).toThrow('This isn’t an Enki project.');
   const problems: [(json: Record<string, any>) => void, string][] = [
-    [(json) => (json.enki = 3), 'saved by a newer version of Enki'],
+    [(json) => (json.enki = 4), 'saved by a newer version of Enki'],
     [(json) => (json.board = 'esp32'), 'Enki doesn’t know the board “esp32”'],
     [(json) => (json.flowchart.loop[0].type = 'goto'), 'Enki doesn’t know the block “goto”'],
     [(json) => (json.flowchart.loop[1].id = 'w'), 'two blocks have the same id'],
@@ -129,6 +152,14 @@ test('what isn’t a project, or is damaged, says what’s wrong', () => {
     [(json) => (json.parts[1].pins = { pin: 2 }), 'a part’s pins isn’t text'],
     [(json) => (json.parts[1].id = 'led'), 'two parts have the same id'],
     [(json) => (json.code.arduino = 42), 'a program isn’t text'],
+    [(json) => (json.files = []), 'the files is missing'],
+    [(json) => (json.files.arduino = { 'tunes.h': '' }), 'a program’s files are missing'],
+    [(json) => (json.files.arduino[0].text = null), 'a file isn’t text'],
+    [(json) => (json.files.arduino[0].name = '../../tunes.h'), 'a file’s name won’t do (A file’s name is letters'],
+    [(json) => (json.files.arduino[1].name = 'Tunes.h'), 'There’s already a file called Tunes.h'],
+    // A PIC program's files are C.
+    [(json) => (json.files.pic16f877a[0].name = 'motor.cpp'), 'motor.cpp needs to end in .c or .h'],
+    [(json) => (json.files.arduino = Array(17).fill({ name: 'a.h', text: '' })), 'a program has more than 16 files'],
   ];
   for (const [change, message] of problems) expect(() => projectFromJson(changed(change)), message).toThrow(message);
 });

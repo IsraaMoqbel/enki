@@ -1,5 +1,7 @@
 // Request and response types of the compile server, shared by the server and the app.
 
+import type { ProgramFile } from './programFiles';
+
 export const BOARD_IDS = [
   'uno', 'nano', 'mega', 'leonardo', 'atmega328p', 'attiny85',
   'pic16f877a', 'pic16f84a', 'pic18f4550', 'pico',
@@ -30,10 +32,12 @@ export interface CompileRequest {
    * fit the chip is compiled as usual instead (CompileResponse.tooBigToDebug).
    */
   lines?: boolean;
+  /** Files of the user's own to put beside the program: .h and .cpp beside a sketch, .c and .h beside a PIC program. */
+  files?: ProgramFile[];
 }
 
 /** How to compile a program, besides its board and source. */
-export type CompileOptions = Pick<CompileRequest, 'symbols' | 'lines'>;
+export type CompileOptions = Pick<CompileRequest, 'symbols' | 'lines' | 'files'>;
 
 /** Where the code for one of the program's lines starts in program memory. */
 export interface LineAddress {
@@ -50,6 +54,8 @@ export interface VariableLocation {
 
 /** A compiler message about one place in the sketch. Lines and columns start at 1. */
 export interface Diagnostic {
+  /** The file of the user's own it's in (CompileRequest.files); none in the program itself. */
+  file?: string;
   line: number;
   column: number;
   severity: 'error' | 'warning';

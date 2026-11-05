@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BOARD_IDS, type BoardId, type Diagnostic, type PicBoardId } from '../shared/compileApi';
+import { MAIN_FILE, fileNameProblem, type ProgramFile } from '../shared/programFiles';
 import { unlockSound } from './audio/sound';
 import { BoardView } from './BoardView';
 import { Canvas } from './canvas/Canvas';
@@ -9,6 +10,8 @@ import { aroundBoard } from './canvas/routing';
 import { ProjectMenu } from './ProjectMenu';
 import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
+import { FileTabs } from './editor/FileTabs';
+import { newFileText } from './editor/newFile';
 import { WatchPanel } from './editor/WatchPanel';
 import { EXAMPLES, PICO_BLINK, exampleOn, examplesFor, picStarter, type Example } from './examples/examples';
 import { generateArduino, type LineOwner } from './flowchart/codegen';
@@ -70,7 +73,7 @@ function startingProject() {
   if (!kept) {
     const design: Design = { board: 'uno', flowchart: FIRST.flowchart, parts: FIRST.parts, opened: FIRST };
     const view = FIRST.example.flowchart ? 'flowchart' : 'code';
-    return { design, view, sources: { arduino: FIRST.code }, name: FIRST.example.name } as const;
+    return { design, view, sources: { arduino: FIRST.code }, files: {}, name: FIRST.example.name } as const;
   }
   const { project, name, example, edited } = kept;
   const board = BOARDS[project.board];
@@ -82,7 +85,7 @@ function startingProject() {
       ? { example: from, ...exampleOn(from, board) }
       : { example: from, flowchart: project.flowchart, parts: project.parts, code: project.code[codeKey(board)] ?? '' };
   const design: Design = { board: project.board, flowchart: project.flowchart, parts: project.parts, opened };
-  return { design, view: project.view, sources: project.code, name };
+  return { design, view: project.view, sources: project.code, files: project.files, name };
 }
 
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent);
@@ -97,6 +100,10 @@ export function App() {
   const [editorKey, setEditorKey] = useState(0);
   // The Code tab's program for the Arduino boards and for each PIC chip, so switching boards keeps them all.
   const [sources, setSources] = useState<Record<string, string>>(start.sources);
+  // The user's own files beside each of those programs (Project.files), and the one whose tab is open, if not the
+  // program's.
+  const [files, setFiles] = useState<Record<string, ProgramFile[]>>(start.files);
+  const [openFile, setOpenFile] = useState<string | null>(null);
   const [view, setView] = useState<'code' | 'flowchart'>(start.view);
   const [status, setStatus] = useState<Status>('idle');
   const [program, setProgram] = useState<Program | null>(null);
@@ -123,8 +130,15 @@ export function App() {
   const sourceKey = codeKey(board);
   const source = sources[sourceKey] ?? (pic ? picStarter(pic) : python ? PICO_BLINK.code!(boardId) : '');
   const setSource = (text: string) => setSources((old) => ({ ...old, [sourceKey]: text }));
-  // The Code tab's editor reopens with each board's program, and when an example, file or link replaces them.
-  const editorId = `${editorKey}:${sourceKey}`;
+  const programFiles = files[sourceKey] ?? NO_FILES;
+  const setProgramFiles = (change: (files: ProgramFile[]) => ProgramFile[]) =>
+    setFiles((old) => ({ ...old, [sourceKey]: change(old[sourceKey] ?? NO_FILES) }));
+  // The file open in the Code tab, if not the program; another board's files aren't this one's.
+  const shownFile = programFiles.find((file) => file.name === openFile) ?? null;
+  const mainFile = MAIN_FILE[board.language];
+  // The Code tab's editor reopens with each board's program and each file, and when an example, file or link replaces
+  // them.
+  const editorId = `${editorKey}:${sourceKey}${shownFile ? `:${shownFile.name}` : ''}`;
   const editorBreakpoints = lineBreakpoints[editorId] ?? NO_LINES;
   // The running program's lines are those of the code it was compiled from; once the code changes, they aren't.
   const codeRunning = program?.code !== undefined && program.code.source === source;
@@ -138,7 +152,8 @@ export function App() {
   const audible = soundOn && (!circuit.debug || circuit.debug.mode === 'running');
   const pausedLine = codeRunning && paused ? circuit.debug?.line : null;
   const examples = examplesFor(boardId);
-  const edited = !opened || flowchart !== opened.flowchart || parts !== opened.parts || source !== opened.code;
+  const edited =
+    !opened || flowchart !== opened.flowchart || parts !== opened.parts || source !== opened.code || programFiles.length > 0;
   // A flowchart runs in debug mode, so its running block shows and it can pause, step and stop at breakpoints.
   const debugCode = () =>
     python
@@ -173,14 +188,20 @@ export function App() {
   // On the Pico, MicroPython reports an error in the program over the serial port, as a traceback, and runs on at its
   // prompt. Until the next Run or Stop, the error shows at its line in the editor, as a compiler's does, or on its
   // block in a program made from the flowchart, while the flowchart is as it ran.
-  const pythonError = python && program ? programError(circuit.serial) : null;
-  const pythonErrorKey = pythonError && `${pythonError.line}:${pythonError.message}`;
+  const modules = ranChart ? [] : programFiles.map((file) => file.name);
+  const pythonError = python && program ? programError(circuit.serial, modules) : null;
+  const pythonErrorKey = pythonError && `${pythonError.file}:${pythonError.line}:${pythonError.message}`;
   // Kept by the error's key, so the editor and the flowchart get a new error when it changes, not with each line printed.
   const shownDiagnostics = useMemo(
     () => (pythonErrorKey && !ranChart ? [pythonError!] : diagnostics),
     [pythonErrorKey, ranChart, diagnostics],
   );
   const errors = shownDiagnostics.filter((d) => d.severity === 'error');
+  // The editor shows the messages about its own file.
+  const editorDiagnostics = useMemo(
+    () => shownDiagnostics.filter((d) => (d.file ?? null) === (shownFile?.name ?? null)),
+    [shownDiagnostics, shownFile?.name],
+  );
   const chartError = useMemo(
     () => (pythonErrorKey && ranChart ? { chart: ranChart.chart, problems: placeProgramError(pythonError!, ranChart.lineOwners) } : null),
     [pythonErrorKey, ranChart],
@@ -253,12 +274,12 @@ export function App() {
   // The browser keeps the project as it changes, so it's there again after a reload.
   useEffect(() => {
     keepProject({
-      project: { board: boardId, view, flowchart, parts, code: sources },
+      project: { board: boardId, view, flowchart, parts, code: sources, files },
       name: projectName,
       example: opened?.example.id ?? null,
       edited,
     });
-  }, [boardId, view, flowchart, parts, sources, projectName, opened, edited]);
+  }, [boardId, view, flowchart, parts, sources, files, projectName, opened, edited]);
 
   /** Compiles and runs what's in the open tab: the sketch, or the code made from the flowchart. */
   async function run() {
@@ -277,8 +298,9 @@ export function App() {
     setStatus('compiling');
     const debug = view === 'flowchart' ? debugCode() : null;
     try {
-      // The Code tab's program is compiled for the debugger to step through by line and watch its variables.
-      const options = debug ? { symbols: true } : { lines: true, symbols: true };
+      // The Code tab's program is compiled, with the user's own files, for the debugger to step through by line and
+      // watch its variables.
+      const options = debug ? { symbols: true } : { lines: true, symbols: true, files: programFiles };
       const result = await compileSketch(debug?.code ?? source, boardId, options);
       // The Code tab's editor marks errors at their lines; in code made from a flowchart they go on blocks instead.
       setDiagnostics(debug ? [] : result.diagnostics);
@@ -335,7 +357,7 @@ export function App() {
       const variables = flowchart.variables.map((v, index) => ({ ...v, location: fromChart?.variableLocations?.[index] }));
       setProgram({
         board: boardId,
-        hex: pythonProgramHex(littlefs, fromChart?.code ?? source),
+        hex: pythonProgramHex(littlefs, fromChart?.code ?? source, fromChart ? [] : programFiles),
         debug: fromChart ? { blockIds: fromChart.blockIds, variables } : undefined,
       });
       setRanChart(fromChart && { chart: flowchart, lineOwners: fromChart.lineOwners });
@@ -384,6 +406,9 @@ export function App() {
   function loadExample(example: Example, to: BoardModel): Omit<Design, 'board'> {
     const loaded = exampleOn(example, to);
     setSources((old) => ({ ...old, [codeKey(to)]: loaded.code }));
+    // The example's program doesn't use them, and they'd be compiled with it.
+    setFiles((old) => ({ ...old, [codeKey(to)]: [] }));
+    setOpenFile(null);
     setBreakpoints(new Set());
     setCompileErrors(null);
     setSelectedId(null);
@@ -414,6 +439,8 @@ export function App() {
     setHistory(startHistory({ board: next.board, flowchart: next.flowchart, parts: next.parts, opened: null }));
     setView(next.view);
     setSources(next.code);
+    setFiles(next.files);
+    setOpenFile(null);
     setBreakpoints(new Set());
     setSelectedId(null);
     setDiagnostics([]);
@@ -426,7 +453,24 @@ export function App() {
   /** An empty flowchart, no parts and the starting programs, on the same board. */
   function newProject() {
     if (edited && !confirm('Start a new project? It replaces your program, flowchart and parts.')) return;
-    openProject({ board: boardId, view: 'flowchart', flowchart: EMPTY_FLOWCHART, parts: [], code: {} }, 'project');
+    openProject({ board: boardId, view: 'flowchart', flowchart: EMPTY_FLOWCHART, parts: [], code: {}, files: {} }, 'project');
+  }
+
+  /** Adds a file of the user's own beside the program, with what it needs to start (newFileText), and opens it. */
+  function addFile(name: string) {
+    const others = programFiles.map((file) => file.name);
+    setProgramFiles((old) => [...old, { name, text: newFileText(name, board.language, boardId, others) }]);
+    setOpenFile(name);
+  }
+
+  function renameFile(from: string, to: string) {
+    setProgramFiles((old) => old.map((file) => (file.name === from ? { ...file, name: to } : file)));
+    if (openFile === from) setOpenFile(to);
+  }
+
+  function deleteFile(name: string) {
+    setProgramFiles((old) => old.filter((file) => file.name !== name));
+    if (openFile === name) setOpenFile(null);
   }
 
   /** The variant a new part of `kind` starts as, if not its first: on a chip without I2C, an LCD is wired to pins. */
@@ -537,7 +581,7 @@ export function App() {
           </select>
         </label>
         <ProjectMenu
-          project={() => ({ board: boardId, view, flowchart, parts, code: sources })}
+          project={() => ({ board: boardId, view, flowchart, parts, code: sources, files })}
           name={projectName}
           onNew={newProject}
           onOpen={openProject}
@@ -617,14 +661,29 @@ export function App() {
               </button>
             ))}
           </div>
+          {view === 'code' && (
+            <FileTabs
+              main={mainFile}
+              files={programFiles.map((file) => file.name)}
+              open={shownFile?.name ?? null}
+              withErrors={new Set(errors.map((d) => d.file ?? null))}
+              onOpen={setOpenFile}
+              nameProblem={(name, others) => fileNameProblem(name, board.language, others)}
+              onAdd={addFile}
+              onRename={renameFile}
+              onDelete={deleteFile}
+            />
+          )}
           <p className="tab-note">
-            {view === 'code' && program?.code && !codeRunning
-              ? 'The code has changed since it ran. Run it again to step through it.'
-              : view === 'code' && program?.tooBigToDebug
-                ? `Compiled for the debugger, this ${arduino ? 'sketch' : 'C program'} doesn’t fit the ${board.name}, so it runs without pausing or stepping.`
-                : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : python ? 'MicroPython program' : 'C program'} below.`}
+            {view === 'code' && shownFile
+              ? fileNote(shownFile.name, mainFile)
+              : view === 'code' && program?.code && !codeRunning
+                ? 'The code has changed since it ran. Run it again to step through it.'
+                : view === 'code' && program?.tooBigToDebug
+                  ? `Compiled for the debugger, this ${arduino ? 'sketch' : 'C program'} doesn’t fit the ${board.name}, so it runs without pausing or stepping.`
+                  : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : python ? 'MicroPython program' : 'C program'} below${view === 'code' && programFiles.length ? ', with the files beside it' : ''}.`}
             {/* Stepping through typed MicroPython is under Later in docs/ROADMAP.md. */}
-            {view === 'code' && !program?.tooBigToDebug && !python && ' Click left of a line’s number, or press F9, to pause there.'}
+            {view === 'code' && !shownFile && !program?.tooBigToDebug && !python && ' Click left of a line’s number, or press F9, to pause there.'}
           </p>
           {view === 'flowchart' ? (
             <FlowchartEditor
@@ -660,13 +719,18 @@ export function App() {
             // changes when an example loads.
             <CodeEditor
               key={editorId}
-              initialValue={source}
-              onChange={setSource}
-              diagnostics={shownDiagnostics}
+              initialValue={shownFile?.text ?? source}
+              onChange={
+                shownFile
+                  ? (text) => setProgramFiles((old) => old.map((file) => (file.name === shownFile.name ? { ...file, text } : file)))
+                  : setSource
+              }
+              diagnostics={editorDiagnostics}
               initialBreakpoints={editorBreakpoints}
               onBreakpoints={(lines) => setLineBreakpoints((old) => ({ ...old, [editorId]: lines }))}
-              running={codeRunning && circuit.debug ? { line: circuit.debug.line, paused } : null}
+              running={codeRunning && !shownFile && circuit.debug ? { line: circuit.debug.line, paused } : null}
               language={python ? 'python' : 'cpp'}
+              canPause={!shownFile}
             />
           )}
           {view === 'code' && codeRunning && circuit.debug?.watch && (
@@ -675,8 +739,9 @@ export function App() {
           {(status === 'failed' || (python && (errors.length > 0 || chartError))) && (
             <div className="problems" role="alert">
               {view === 'code' && errors.map((d) => (
-                <p key={`${d.line}:${d.column}:${d.message}`}>
-                  <strong>Line {d.line}:</strong> {d.message}
+                <p key={`${d.file}:${d.line}:${d.column}:${d.message}`}>
+                  <strong>{d.file || programFiles.length ? `${d.file ?? mainFile}, line ${d.line}` : `Line ${d.line}`}:</strong>{' '}
+                  {d.message}
                 </p>
               ))}
               {chartError && (
@@ -767,6 +832,15 @@ export function App() {
 }
 
 const NO_LINES: readonly number[] = [];
+const NO_FILES: ProgramFile[] = [];
+
+/** What the Code tab says over a file of the user's own beside the program `main`: how the program uses it. */
+function fileNote(name: string, main: string): string {
+  if (name.endsWith('.py')) return `Use it in ${main} with import ${name.slice(0, -'.py'.length)}.`;
+  const steps = ` Stepping and breakpoints are in ${main} only.`;
+  if (name.endsWith('.h')) return `Include it with #include "${name}" in the files that use it.${steps}`;
+  return `It’s compiled with ${main}. Declare its functions in a header ${main} includes, to call them there.${steps}`;
+}
 
 const STATUS_TEXT: Record<Exclude<Status, 'running'>, string> = {
   idle: 'Stopped',

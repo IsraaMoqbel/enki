@@ -28,6 +28,8 @@ interface Props {
   running: RunningLine | null;
   /** What the code is written in: C or C++ (Arduino sketches, PIC programs), or MicroPython on the Pico. */
   language?: 'cpp' | 'python';
+  /** Whether lines can have breakpoints: not in the user's own files beside the program, which aren't stepped through. */
+  canPause?: boolean;
 }
 
 export function CodeEditor({
@@ -38,6 +40,7 @@ export function CodeEditor({
   onBreakpoints,
   running,
   language = 'cpp',
+  canPause = true,
 }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -55,10 +58,10 @@ export function CodeEditor({
       doc: initialValue,
       extensions: [
         breakpointField.init((state) => breakpointsAt(state.doc, initialBreakpoints)),
-        breakpointGutter,
+        canPause ? breakpointGutter : [],
         runningField,
         runningLine,
-        keymap.of([{ key: 'F9', run: (target) => toggleBreakpoint(target, target.state.selection.main.head) }]),
+        canPause ? keymap.of([{ key: 'F9', run: (target) => toggleBreakpoint(target, target.state.selection.main.head) }]) : [],
         basicSetup,
         language === 'python' ? python() : cpp(),
         lintGutter(),
@@ -76,7 +79,7 @@ export function CodeEditor({
     });
     view.current = editor;
     return () => editor.destroy();
-  }, []); // Created once: after this the editor owns its text and breakpoints (see initialValue), and keeps its language.
+  }, []); // Created once: then the editor owns its text and breakpoints (see initialValue), language and canPause.
 
   useEffect(() => {
     const editor = view.current;

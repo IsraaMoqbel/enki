@@ -32,6 +32,25 @@ test('an error in another module shows at the line of main.py that called it', (
   expect(programError(traceback(frames, 'OSError: [Errno 5] EIO'))).toMatchObject({ line: 7 });
 });
 
+// Roadmap week 48.
+test('an error in a module of the user’s own shows at its line there', () => {
+  const frames = ['"main.py", line 7, in <module>', '"tunes.py", line 3, in play', '"lcd.py", line 30, in show'];
+  expect(programError(traceback(frames, 'OSError: [Errno 5] EIO'), ['tunes.py'])).toEqual({
+    file: 'tunes.py',
+    line: 3,
+    lines: [7],
+    column: 1,
+    severity: 'error',
+    message: 'OSError: [Errno 5] EIO',
+  });
+  // Only modules of the user's own count: Enki's don't.
+  expect(programError(traceback(frames, 'OSError: [Errno 5] EIO'))).toMatchObject({ line: 7 });
+  const syntax = traceback(['"main.py", line 1, in <module>', '"tunes.py", line 4'], 'SyntaxError: invalid syntax');
+  expect(programError(syntax, ['tunes.py'])).toMatchObject({ file: 'tunes.py', line: 4 });
+  const typed = traceback(['"<stdin>", line 1, in <module>', '"tunes.py", line 2, in play'], 'ZeroDivisionError: divide by zero');
+  expect(programError(`${BANNER}play()\n${typed}`, ['tunes.py'])).toMatchObject({ file: 'tunes.py', line: 2, lines: [] });
+});
+
 test('code typed at the prompt counts only where it goes into main.py', () => {
   const ran = `${BANNER}f()\n`;
   const typed = traceback(['"<stdin>", line 1, in <module>'], "NameError: name 'g' isn't defined");

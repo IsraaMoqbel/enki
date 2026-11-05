@@ -64,6 +64,34 @@ test('a program over 64 KB isn’t compiled, and says so', async () => {
   expect(await response.json()).toEqual({ error: 'The program is too long: 71 KB. The compiler takes up to 64 KB.' });
 });
 
+// Roadmap week 48.
+test('a file beside the program whose name isn’t allowed, as one with a path, isn’t compiled', async () => {
+  const post = (files: unknown) =>
+    fetch(`${url}/api/compile`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ board: 'uno', source: '', files }),
+    });
+  const outside = await post([{ name: '../../app/server/index.ts', text: '' }]);
+  expect(outside.status).toBe(400);
+  expect(await outside.json()).toEqual({ error: '../../app/server/index.ts needs to end in .h or .cpp.' });
+  const pathToHeader = await post([{ name: '../helpers.h', text: '' }]);
+  expect(await pathToHeader.json()).toEqual({ error: expect.stringMatching(/^A file’s name is letters, digits and _/) });
+  // A sketch's own files are C++.
+  expect((await post([{ name: 'helpers.c', text: '' }])).status).toBe(400);
+  expect((await post({ 'helpers.h': '' })).status).toBe(400);
+  expect((await post([{ name: 'helpers.h' }])).status).toBe(400);
+});
+
+test('the files beside a program count towards its 64 KB', async () => {
+  const response = await fetch(`${url}/api/compile`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ board: 'uno', source: 'void setup() {}', files: [{ name: 'big.h', text: 'x'.repeat(65 * 1024) }] }),
+  });
+  expect(response.status).toBe(413);
+});
+
 test('behind a trusted proxy, each forwarded address has its own limit', async () => {
   const proxied = await start({ ENKI_WRITABLE: '1', TRUST_PROXY: '1', RATE_LIMIT_BURST: '1' });
   const post = (address: string) =>

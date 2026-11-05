@@ -2,12 +2,16 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import type { CompileRequest } from '../shared/compileApi.ts';
-import { compileSketch, isBoardId } from './compile.ts';
+import { programFilesProblem, type ProgramFile } from '../shared/programFiles.ts';
+import { compileSketch, compiledLanguage, isBoardId } from './compile.ts';
 import { CompileQueue } from './compileQueue.ts';
 import { RateLimiter } from './rateLimit.ts';
 
 const PORT = Number(process.env.PORT ?? 3001);
-/** The longest program compiled, in bytes of UTF-8. Programs made from flowcharts are a few kilobytes. */
+/**
+ * The longest program compiled, with the files beside it, in bytes of UTF-8. Programs made from flowcharts are a few
+ * kilobytes.
+ */
 const MAX_SOURCE_BYTES = 64 * 1024;
 // JSON escapes some characters, such as a newline as \n.
 const MAX_BODY_BYTES = 4 * MAX_SOURCE_BYTES;
@@ -44,7 +48,10 @@ async function handleCompile(req: IncomingMessage, res: ServerResponse) {
   if (body === null) return send(res, 413, { error: tooLong() });
   const request = parseRequest(body);
   if (!request) return send(res, 400, { error: 'Expected JSON: {"board": "uno", "source": "..."}' });
-  const bytes = Buffer.byteLength(request.source);
+  const { source, board, symbols, lines, files } = request;
+  const problem = programFilesProblem(files, compiledLanguage(board));
+  if (problem) return send(res, 400, { error: problem });
+  const bytes = [source, ...files.map((file) => file.text)].reduce((sum, text) => sum + Buffer.byteLength(text), 0);
   if (bytes > MAX_SOURCE_BYTES) return send(res, 413, { error: tooLong(bytes) });
   const wait = limiter.take(clientAddress(req));
   if (wait) {
@@ -55,8 +62,7 @@ async function handleCompile(req: IncomingMessage, res: ServerResponse) {
   // A client that goes away while its program waits, as when its page closes, gives its place back.
   const gone = new AbortController();
   res.on('close', () => gone.abort());
-  const { source, board, symbols, lines } = request;
-  const result = await queue.run(() => compileSketch(source, board, { symbols, lines }), gone.signal);
+  const result = await queue.run(() => compileSketch(source, board, { symbols, lines, files }), gone.signal);
   if (res.destroyed) return;
   if (!result) return send(res, 503, { error: 'The compiler is busy, try again' });
   send(res, 200, result);
@@ -74,14 +80,21 @@ function clientAddress(req: IncomingMessage): string {
   return last || req.socket.remoteAddress || 'unknown';
 }
 
-function parseRequest(body: string): CompileRequest | null {
+function parseRequest(body: string): Required<CompileRequest> | null {
   try {
-    const { board, source, symbols, lines } = JSON.parse(body);
-    if (!isBoardId(board) || typeof source !== 'string') return null;
-    return { board, source, symbols: symbols === true, lines: lines === true };
+    const { board, source, symbols, lines, files = [] } = JSON.parse(body);
+    if (!isBoardId(board) || typeof source !== 'string' || !Array.isArray(files) || !files.every(isFile)) return null;
+    // Only the fields a file has.
+    const named = files.map(({ name, text }: ProgramFile) => ({ name, text }));
+    return { board, source, symbols: symbols === true, lines: lines === true, files: named };
   } catch {
     return null;
   }
+}
+
+function isFile(value: unknown): value is ProgramFile {
+  const file = value as Partial<ProgramFile> | null;
+  return typeof file === 'object' && file !== null && typeof file.name === 'string' && typeof file.text === 'string';
 }
 
 /** Reads the request body, or returns null once it passes MAX_BODY_BYTES. */

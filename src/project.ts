@@ -1,4 +1,5 @@
 import { BOARD_IDS, PIC_CLOCK_HZ, type BoardId } from '../shared/compileApi';
+import { MAX_FILES, programFilesProblem, type ProgramFile, type ProgramLanguage } from '../shared/programFiles';
 import type { Block, Flowchart, Variable } from './flowchart/model';
 import { PART_TYPES, partPins } from './parts/partTypes';
 import type { PartConfig, PartKind, Point } from './parts/types';
@@ -16,13 +17,15 @@ export interface Project {
   parts: PartConfig[];
   /** The Code tab's program for the Arduino boards ("arduino"), and for each PIC chip and the Pico, by board id. */
   code: Record<string, string>;
+  /** The files of the user's own beside each of those programs, by the same keys, in the order their tabs show. */
+  files: Record<string, ProgramFile[]>;
 }
 
 /**
  * The project format's version, saved in the "enki" field. A change that older Enki can't read increases it: in 2, a
- * part's pins can be unwired.
+ * part's pins can be unwired; in 3, a program can have files of its own beside it, which older Enki would lose.
  */
-const VERSION = 2;
+const VERSION = 3;
 export const PROJECT_EXTENSION = '.enki';
 /** Files and links bigger than this aren't read: a project is a few kilobytes. */
 export const MAX_PROJECT_BYTES = 2_000_000;
@@ -30,6 +33,11 @@ const LINK_PREFIX = '#project=';
 // Deeper nesting than this isn't something people build, and reading it could overflow the stack.
 const MAX_DEPTH = 50;
 const CODE_KEYS = ['arduino', ...Object.keys(PIC_CLOCK_HZ), 'pico'];
+
+/** What the Code tab's program under `key` (Project.code) is written in. */
+export function codeLanguage(key: string): ProgramLanguage {
+  return key === 'arduino' ? 'arduino' : key === 'pico' ? 'python' : 'c';
+}
 /** How far from the board a part can be on the canvas, in each direction. */
 const FARTHEST = 100_000;
 
@@ -53,6 +61,8 @@ export function projectFromJson(text: string): Project {
   const parts = list(value.parts, 'the parts').map(readPart);
   if (new Set(parts.map((part) => part.id)).size < parts.length) damaged('two parts have the same id');
   const code = record(value.code, 'the code');
+  // Projects saved before version 3 have none.
+  const files = value.files === undefined ? {} : record(value.files, 'the files');
   return {
     board: oneOf(value.board, BOARD_IDS, 'the board'),
     view: oneOf(value.view, ['code', 'flowchart'] as const, 'the open tab'),
@@ -63,7 +73,21 @@ export function projectFromJson(text: string): Project {
     },
     parts,
     code: Object.fromEntries(CODE_KEYS.filter((key) => key in code).map((key) => [key, string(code[key], 'a program')])),
+    files: Object.fromEntries(CODE_KEYS.filter((key) => key in files).map((key) => [key, readFiles(files[key], key)])),
   };
+}
+
+/** The files beside the program under `key`, each with only its name and text. */
+function readFiles(value: unknown, key: string): ProgramFile[] {
+  const items = list(value, 'a program’s files');
+  if (items.length > MAX_FILES) damaged(`a program has more than ${MAX_FILES} files`);
+  const files = items.map((item) => {
+    const file = record(item, 'a file');
+    return { name: string(file.name, 'a file’s name'), text: string(file.text, 'a file') };
+  });
+  const problem = programFilesProblem(files, codeLanguage(key));
+  if (problem) damaged(`a file’s name won’t do (${problem.replace(/\.$/, '')})`);
+  return files;
 }
 
 /** The project this browser keeps between visits, with what the app needs to show it as it was left. */

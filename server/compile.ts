@@ -14,6 +14,7 @@ import {
   type PicBoardId,
   type VariableLocation,
 } from '../shared/compileApi.ts';
+import { programFilesProblem, type ProgramFile, type ProgramLanguage } from '../shared/programFiles.ts';
 import { AVR_DATA_OFFSET, parseFunctions } from './dwarf.ts';
 import { parsePicFunctions } from './picLocals.ts';
 
@@ -73,15 +74,19 @@ export function isBoardId(value: unknown): value is CompiledBoardId {
 }
 
 /**
- * Compiles a program for `board`: an Arduino sketch with arduino-cli, or a C program for a PIC with SDCC. Compile
- * errors are a normal result; it throws only if the compiler can't run. With `symbols`, also returns where the
- * program's global variables are in memory; with `lines`, compiles it for the debugger and returns where its lines
- * and local variables are. A program that only fits the chip compiled as usual is compiled so, without them.
+ * Compiles a program for `board`: an Arduino sketch with arduino-cli, or a C program for a PIC with SDCC, with `files`
+ * of the user's own beside it. Compile errors are a normal result; it throws only if the compiler can't run, or a
+ * file's name isn't one programFilesProblem allows. With `symbols`, also returns where the program's global variables
+ * are in memory; with `lines`, compiles it for the debugger and returns where its lines and local variables are, in
+ * the program itself. A program that only fits the chip compiled as usual is compiled so, without them.
  */
 export async function compileSketch(source: string, board: CompiledBoardId, options: CompileOptions = {}): Promise<CompileResponse> {
-  const { symbols = false, lines = false } = options;
+  const { symbols = false, lines = false, files = [] } = options;
+  // The names become paths in the work folder.
+  const problem = programFilesProblem(files, compiledLanguage(board));
+  if (problem) throw new Error(problem);
   const compile = (debug: boolean) =>
-    isPic(board) ? compilePic(source, board, symbols, debug) : compileArduino(source, board, symbols, debug);
+    isPic(board) ? compilePic(source, files, board, symbols, debug) : compileArduino(source, files, board, symbols, debug);
   const result = await compile(lines);
   if (result.ok || !lines || !TOO_BIG.test(result.output)) return result;
   const usual = await compile(false);
@@ -96,6 +101,11 @@ function isPic(board: CompiledBoardId): board is PicBoardId {
   return Object.hasOwn(PIC_CLOCK_HZ, board);
 }
 
+/** What programs for `board` are written in: C on a PIC, else an Arduino sketch. */
+export function compiledLanguage(board: CompiledBoardId): Exclude<ProgramLanguage, 'python'> {
+  return isPic(board) ? 'c' : 'arduino';
+}
+
 /** Whether SDCC compiles for the chip with its PIC16 port, which is for the PIC18 family. */
 function isPic18(board: PicBoardId): boolean {
   return PIC_PROCESSOR[board].startsWith('18');
@@ -103,6 +113,7 @@ function isPic18(board: PicBoardId): boolean {
 
 async function compileArduino(
   source: string,
+  files: readonly ProgramFile[],
   board: keyof typeof FQBN,
   symbols: boolean,
   lines: boolean,
@@ -114,6 +125,8 @@ async function compileArduino(
   try {
     await mkdir(sketchDir);
     await writeFile(join(sketchDir, 'sketch.ino'), source);
+    // arduino-cli compiles the .cpp files in the sketch's folder with it.
+    await writeFiles(sketchDir, files);
     // Without colors, the output shows as plain text in the app.
     const debug = lines ? DEBUG_BUILD : [];
     const compile = ['compile', '--no-color', '--fqbn', FQBN[board], ...debug, '--output-dir', outDir, sketchDir];
@@ -164,27 +177,46 @@ export function parseLines(output: string): LineAddress[] {
   return [...lines].sort(([a], [b]) => a - b).map(([address, line]) => ({ address, line }));
 }
 
+/** Writes `files` in `folder`, under their own names. */
+async function writeFiles(folder: string, files: readonly ProgramFile[]): Promise<void> {
+  await Promise.all(files.map((file) => writeFile(join(folder, file.name), file.text)));
+}
+
 /**
- * Compiles a C program for a PIC with SDCC, together with Enki's runtime (server/pic), then assembles and links it
- * with gputils. For the debugger, its lines come from gplink's listing (see parsePicLines), and its local variables
- * from SDCC's notes (see picDebugOptions).
+ * Compiles a C program for a PIC with SDCC, each of its own .c files with it, together with Enki's runtime
+ * (server/pic), then assembles and links them with gputils. For the debugger, the program's lines come from gplink's
+ * listing (see parsePicLines), and its local variables from SDCC's notes (see picDebugOptions).
  */
-async function compilePic(source: string, board: PicBoardId, symbols: boolean, lines: boolean): Promise<CompileResponse> {
+async function compilePic(
+  source: string,
+  files: readonly ProgramFile[],
+  board: PicBoardId,
+  symbols: boolean,
+  lines: boolean,
+): Promise<CompileResponse> {
   const processor = PIC_PROCESSOR[board];
   const library = await picLibrary(board);
   const workDir = await mkdtemp(join(tmpdir(), 'enki-'));
   try {
     await writeFile(join(workDir, 'sketch.c'), source);
+    await writeFiles(workDir, files);
+    const units = ['sketch', ...files.filter((file) => file.name.endsWith('.c')).map((file) => basename(file.name, '.c'))];
     const debug = lines ? picDebugOptions(board) : [];
-    const compiled = await run(SDCC, [...sdccOptions(board), ...debug, '-S', 'sketch.c'], workDir);
-    const diagnostics = parseSdccDiagnostics(compiled.output);
-    if (compiled.failed) return { ok: false, diagnostics, output: compiled.output };
+    // Only the program itself is stepped through, so only it is compiled for the debugger.
+    const compiled = await Promise.all(
+      units.map((unit) => run(SDCC, [...sdccOptions(board), ...(unit === 'sketch' ? debug : []), '-S', `${unit}.c`], workDir)),
+    );
+    const output = compiled.map((result) => result.output).join('');
+    const diagnostics = parseSdccDiagnostics(output);
+    if (compiled.some((result) => result.failed)) return { ok: false, diagnostics, output };
     // Assembly errors can come from the program's own inline assembly, and link errors from running out of memory.
-    const assembled = await run(GPASM, ['-c', '-I', PIC_DIR, '-o', 'sketch.o', 'sketch.asm'], workDir);
-    if (assembled.failed) return { ok: false, diagnostics, output: assembled.output };
+    for (const unit of units) {
+      const assembled = await run(GPASM, ['-c', '-I', PIC_DIR, '-o', `${unit}.o`, `${unit}.asm`], workDir);
+      if (assembled.failed) return { ok: false, diagnostics, output: assembled.output };
+    }
     const lkr = join(PIC_DIR, `${processor}.lkr`);
     // Every program links the chip's registers (and on a PIC18, Enki's start-up code); the libraries give what's used.
-    const objects = ['sketch.o', ...picObjects(board).map((object) => join(library, object))];
+    const objects = [...units.map((unit) => `${unit}.o`), ...picObjects(board).map((object) => join(library, object))];
     objects.push(join(library, 'enki.lib'), 'libsdcc.lib');
     const sdccLibrary = isPic18(board) ? SDCC_PIC16_LIB : SDCC_PIC14_LIB;
     // -m writes a map of where everything went, which has the variables' addresses. The listing, sketch.lst, has
@@ -342,14 +374,19 @@ export function parsePicSymbols(map: string, assembly: string): Record<string, V
 }
 
 /**
- * Extracts SDCC's messages about the program, such as "sketch.c:7: error 20: Undefined identifier 'x'" or
- * "sketch.c:3: syntax error: token -> 'int' ; column 7". The preprocessor's messages have a column of their own.
+ * Extracts SDCC's messages about the program and the user's own files, such as
+ * "sketch.c:7: error 20: Undefined identifier 'x'" or "helpers.h:3: syntax error: token -> 'int' ; column 7". The
+ * preprocessor's messages have a column of their own. A header two .c files include has its errors once.
  */
 export function parseSdccDiagnostics(output: string): Diagnostic[] {
+  const seen = new Set<string>();
   const diagnostics: Diagnostic[] = [];
-  for (const [, line, column, kind, message] of output.matchAll(SDCC_DIAGNOSTIC)) {
+  for (const [text, file, line, column, kind, message] of output.matchAll(SDCC_DIAGNOSTIC)) {
+    if (seen.has(text)) continue;
+    seen.add(text);
     const syntax = /^(.*?) ; column (\d+)$/.exec(message);
     diagnostics.push({
+      ...(file !== 'sketch.c' && { file }),
       line: Number(line),
       column: Number(column ?? syntax?.[2] ?? 1),
       severity: kind === 'warning' ? 'warning' : 'error',
@@ -359,19 +396,30 @@ export function parseSdccDiagnostics(output: string): Diagnostic[] {
   return diagnostics;
 }
 
-const SDCC_DIAGNOSTIC = /^sketch\.c:(\d+):(?:(\d+):)? (?:fatal )?(error|warning|syntax error)(?: \d+)?: (.+)$/gm;
+// Files in the work folder are named as programFilesProblem allows; Enki's own headers are named by their full paths.
+const SDCC_DIAGNOSTIC = /^(\w+\.[ch]):(\d+):(?:(\d+):)? (?:fatal )?(error|warning|syntax error)(?: \d+)?: (.+)$/gm;
 
-const DIAGNOSTIC = /^sketch\/sketch\.ino:(\d+):(\d+): (?:fatal )?(error|warning): (.+)$/gm;
+const DIAGNOSTIC = /^sketch\/(\w+\.(?:ino|h|cpp)):(\d+):(\d+): (?:fatal )?(error|warning): (.+)$/gm;
 
-/** Extracts gcc messages about the sketch. Paths in `output` must already be relative to the work folder. */
+/**
+ * Extracts gcc messages about the sketch and the user's own files in its folder. Paths in `output` must already be
+ * relative to the work folder.
+ */
 export function parseDiagnostics(output: string): Diagnostic[] {
   const seen = new Set<string>();
   const diagnostics: Diagnostic[] = [];
-  for (const [text, line, column, severity, message] of output.matchAll(DIAGNOSTIC)) {
-    // arduino-cli preprocesses the sketch before compiling it, so some errors are reported twice.
+  for (const [text, file, line, column, severity, message] of output.matchAll(DIAGNOSTIC)) {
+    // arduino-cli preprocesses the sketch before compiling it, and a header is compiled with each file that includes
+    // it, so some errors are reported more than once.
     if (seen.has(text)) continue;
     seen.add(text);
-    diagnostics.push({ line: Number(line), column: Number(column), severity: severity as Diagnostic['severity'], message });
+    diagnostics.push({
+      ...(file !== 'sketch.ino' && { file }),
+      line: Number(line),
+      column: Number(column),
+      severity: severity as Diagnostic['severity'],
+      message,
+    });
   }
   return diagnostics;
 }

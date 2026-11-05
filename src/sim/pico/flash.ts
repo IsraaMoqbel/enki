@@ -1,3 +1,4 @@
+import type { ProgramFile } from '../../../shared/programFiles';
 import { loadIntelHex, writeIntelHex } from '../intelHex';
 import BOOT_PY from './python/boot.py?raw';
 import LCD_PY from './python/lcd.py?raw';
@@ -54,13 +55,15 @@ export interface LittleFsModule {
 }
 
 /**
- * A MicroPython program for the Pico, as the HEX file of its file system: `main` as main.py, beside Enki's own files.
- * boot.py, which MicroPython runs first: MicroPython drops what it prints before the computer has opened the USB serial
- * port, and starts USB only after boot.py, so main.py's first lines would be lost; Enki's starts USB itself, then waits
- * while the simulated computer opens the port (about 10 ms of chip time). lcd.py, the LCD's driver.
+ * A MicroPython program for the Pico, as the HEX file of its file system: `main` as main.py, with the user's own
+ * `files` (modules it imports) and Enki's beside it. boot.py, which MicroPython runs first: MicroPython drops what it
+ * prints before the computer has opened the USB serial port, and starts USB only after boot.py, so main.py's first
+ * lines would be lost; Enki's starts USB itself, then waits while the simulated computer opens the port (about 10 ms of
+ * chip time). lcd.py, the LCD's driver. The user's files can't have their names (fileNameProblem).
  */
-export function pythonProgramHex(littlefs: LittleFsModule, main: string): string {
-  return fileSystemHex(littlefs, { 'boot.py': BOOT_PY, 'lcd.py': LCD_PY, 'main.py': main });
+export function pythonProgramHex(littlefs: LittleFsModule, main: string, files: readonly ProgramFile[] = []): string {
+  const own = Object.fromEntries(files.map((file) => [file.name, file.text]));
+  return fileSystemHex(littlefs, { ...own, 'boot.py': BOOT_PY, 'lcd.py': LCD_PY, 'main.py': main });
 }
 
 /** The image littlefs works on, and the callbacks it uses to: once per module, as the module can't remove them. */

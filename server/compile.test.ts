@@ -83,6 +83,22 @@ test('parseDiagnostics reads sketch errors and drops duplicates and other files'
   ]);
 });
 
+// Roadmap week 48: as arduino-cli prints them, with the sketch's folder's path taken off.
+test('parseDiagnostics names the file of the user’s own an error is in, once for a header two files include', () => {
+  const output = [
+    'In file included from sketch/sketch.ino:1:0:',
+    "sketch/helpers.h:3:14: error: expected primary-expression before ';' token",
+    'In file included from sketch/helpers.cpp:2:0:',
+    "sketch/helpers.h:3:14: error: expected primary-expression before ';' token",
+    "sketch/helpers.cpp:3:47: error: expected ';' before '}' token",
+  ].join('\n');
+
+  expect(parseDiagnostics(output)).toEqual([
+    { file: 'helpers.h', line: 3, column: 14, severity: 'error', message: "expected primary-expression before ';' token" },
+    { file: 'helpers.cpp', line: 3, column: 47, severity: 'error', message: "expected ';' before '}' token" },
+  ]);
+});
+
 test('parseSdccDiagnostics reads SDCC and preprocessor messages, with a column where there is one', () => {
   const output = [
     "sketch.c:2: error 20: Undefined identifier 'PORTX'",
@@ -97,6 +113,20 @@ test('parseSdccDiagnostics reads SDCC and preprocessor messages, with a column w
     { line: 5, column: 1, severity: 'warning', message: 'overflow in implicit constant conversion' },
     { line: 7, column: 11, severity: 'error', message: "syntax error: token -> ';'" },
     { line: 1, column: 10, severity: 'error', message: 'missing.h: No such file or directory' },
+  ]);
+});
+
+test('parseSdccDiagnostics names the file of the user’s own an error is in, once for a header two files include', () => {
+  // SDCC compiles each .c file on its own, and its messages are put together in order.
+  const output = [
+    "helpers.h:4: syntax error: token -> ';' ; column 12",
+    "helpers.h:4: syntax error: token -> ';' ; column 12",
+    "helpers.c:3: error 20: Undefined identifier 'RB9'",
+  ].join('\n');
+
+  expect(parseSdccDiagnostics(output)).toEqual([
+    { file: 'helpers.h', line: 4, column: 12, severity: 'error', message: "syntax error: token -> ';'" },
+    { file: 'helpers.c', line: 3, column: 1, severity: 'error', message: "Undefined identifier 'RB9'" },
   ]);
 });
 
