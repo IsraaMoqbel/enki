@@ -9,8 +9,7 @@ import { boardPinsUsed, isWired, partPins } from '../parts/partTypes';
 import { BOARDS } from '../sim/boards';
 import { EXAMPLES, exampleOn, examplesFor } from './examples';
 
-// The Pico gets its examples in roadmap week 47.
-test.each(BOARD_IDS.filter((id) => id !== 'pico'))('the %s has at least three examples, flowcharts first, each id once', (id) => {
+test.each(BOARD_IDS)('the %s has at least three examples, flowcharts first, each id once', (id) => {
   const examples = examplesFor(id);
   expect(examples.length).toBeGreaterThanOrEqual(3);
   expect(new Set(examples.map((example) => example.id)).size).toBe(examples.length);

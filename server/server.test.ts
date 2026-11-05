@@ -1526,9 +1526,6 @@ describe.each(['pico'] as const)('flowcharts on the %s', flowchartTests);
 
 function flowchartTests(boardId: BoardId) {
   const { pin, onBoard, chartOnBoard, wiredToPins, tiny, bare } = onBoardOf(boardId);
-  const pico = boardId === 'pico';
-  // The Pico gets its examples in roadmap week 47; until then they move to it as the app moves them.
-  const forBoard = (example: Example) => example.boards.includes(boardId) || pico;
   const print = (id: string, text: string, newLine: boolean): Block => ({ id, type: 'print', text, newLine });
 
   test.runIf(BOARDS[boardId].serial)('Print blocks show in the serial monitor', async () => {
@@ -1621,7 +1618,7 @@ function flowchartTests(boardId: BoardId) {
     }
   });
 
-  test.runIf(forBoard(DOORBELL))('the doorbell rings two notes and lights the lamp when the button is pressed', async () => {
+  test.runIf(DOORBELL.boards.includes(boardId))('the doorbell rings two notes and lights the lamp when the button is pressed', async () => {
     const circuit = await runExample(boardId, DOORBELL);
     const near = (hz: number) => (measured: unknown) => Math.abs((measured as number) - hz) <= hz * 0.02;
     expect(settle(circuit).get('bell')).toBe(0);
@@ -1640,7 +1637,7 @@ function flowchartTests(boardId: BoardId) {
     expect([outputs.get('bell'), outputs.get('lamp')]).toEqual([0, 0]);
   }, 30_000);
 
-  test.runIf(forBoard(DIMMER))('the dimmer: the knob sets the lamp’s brightness', async () => {
+  test.runIf(DIMMER.boards.includes(boardId))('the dimmer: the knob sets the lamp’s brightness', async () => {
     const circuit = await runExample(boardId, DIMMER);
     for (const [knob, brightness] of [[0, 0], [512, 0.5], [1023, 1]]) {
       circuit.setInput('knob', knob);
@@ -1648,7 +1645,7 @@ function flowchartTests(boardId: BoardId) {
     }
   });
 
-  test.runIf(forBoard(DICE))('the dice rolls while the button is held and stops on 1 to 6', async () => {
+  test.runIf(DICE.boards.includes(boardId))('the dice rolls while the button is held and stops on 1 to 6', async () => {
     const circuit = await runExample(boardId, DICE);
     const face = () => digitShown(settle(circuit, 0.04).get('die') as number[]);
     expect(face()).toBe(1);
@@ -1663,7 +1660,7 @@ function flowchartTests(boardId: BoardId) {
     expect(face()).toBe(stopped);
   });
 
-  test.runIf(forBoard(BUTTON_COUNTER))('the button counter prints each press', async () => {
+  test.runIf(BUTTON_COUNTER.boards.includes(boardId))('the button counter prints each press', async () => {
     const circuit = await runExample(boardId, BUTTON_COUNTER);
     const text = serialText(circuit.board);
     circuit.board.run(0.1);
@@ -1676,7 +1673,7 @@ function flowchartTests(boardId: BoardId) {
     expect(text()).toBe('Press the button.\r\nPresses: 1\r\nPresses: 2\r\nPresses: 3\r\n');
   });
 
-  test.runIf(forBoard(DISTANCE_FLOWCHART))('the distance meter flowchart shows the distance and turns the servo', async () => {
+  test.runIf(DISTANCE_FLOWCHART.boards.includes(boardId))('the distance meter flowchart shows the distance and turns the servo', async () => {
     const circuit = await runExample(boardId, DISTANCE_FLOWCHART);
     const { board } = circuit;
     board.run(1.2);
@@ -1694,7 +1691,7 @@ function flowchartTests(boardId: BoardId) {
   });
 
   // Roadmap week 25. The LCD wired to the first free pins.
-  test.runIf(forBoard(DISTANCE_FLOWCHART))('the distance meter flowchart shows on an LCD wired to pins', async () => {
+  test.runIf(DISTANCE_FLOWCHART.boards.includes(boardId))('the distance meter flowchart shows on an LCD wired to pins', async () => {
     const { flowchart, parts: onI2c } = exampleOn(DISTANCE_FLOWCHART, BOARDS[boardId]);
     const parts = wiredToPins(onI2c, 'lcd');
     const circuit = circuitOn(boardId, await compileFlowchart(boardId, flowchart, parts), parts);

@@ -7,9 +7,9 @@ import { fitPartToBoard } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { BOARDS, samePin, serialPins, type BoardModel } from '../sim/boards';
 
-// The examples in the app's Example menu. A flowchart example runs on boards of both families, its Code tab made
-// from the flowchart for the board; a code example is an Arduino sketch or a C program for the PICs. An example and
-// its version for the other family share an id, so the example stays open when the board changes.
+// The examples in the app's Example menu. A flowchart example runs on every board it fits, its Code tab made from the
+// flowchart for the board; a code example is an Arduino sketch, a C program for the PICs, or MicroPython for the Pico.
+// An example and its versions for the other boards share an id, so the example stays open when the board changes.
 
 export interface Example {
   id: string;
@@ -19,15 +19,9 @@ export interface Example {
   parts: PartConfig[];
   /** A flowchart example's flowchart. */
   flowchart?: Flowchart;
-  /** A code example's program for a board it runs on: an Arduino sketch, or C on a PIC. */
+  /** A code example's program for a board it runs on: an Arduino sketch, C on a PIC, or MicroPython on the Pico. */
   code?(board: BoardId): string;
 }
-
-/**
- * The boards the flowchart examples are for: all but the Pico, which gets its examples in roadmap week 47. Until then
- * they move to it by Arduino number, as other flowcharts do.
- */
-const FLOWCHART_BOARDS = BOARD_IDS.filter((id) => id !== 'pico');
 
 /** The ATmega boards, which have the pins and peripherals of an Arduino Uno or more. */
 const ATMEGA_BOARDS: BoardId[] = ['uno', 'nano', 'mega', 'leonardo', 'atmega328p'];
@@ -252,7 +246,7 @@ const print = (text: string, newLine = true) => block({ type: 'print', text, new
 export const TRAFFIC_LIGHT: Example = {
   id: 'traffic-light',
   name: 'Traffic light (flowchart)',
-  boards: FLOWCHART_BOARDS,
+  boards: BOARD_IDS,
   parts: [
     { id: 'red', kind: 'led', name: 'red', pins: { pin: '4' }, variant: 'red' },
     { id: 'yellow', kind: 'led', name: 'yellow', pins: { pin: '3' }, variant: 'yellow' },
@@ -282,7 +276,7 @@ export const TRAFFIC_LIGHT: Example = {
 export const DOORBELL: Example = {
   id: 'doorbell',
   name: 'Doorbell (flowchart)',
-  boards: FLOWCHART_BOARDS.filter((id) => id !== 'pic16f84a'),
+  boards: BOARD_IDS.filter((id) => id !== 'pic16f84a'),
   parts: [
     { id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } },
     { id: 'bell', kind: 'buzzer', name: 'bell', pins: { pin: '3' } },
@@ -311,7 +305,7 @@ export const DOORBELL: Example = {
 export const LIGHT_SWITCH: Example = {
   id: 'light-switch',
   name: 'Light switch (flowchart)',
-  boards: FLOWCHART_BOARDS,
+  boards: BOARD_IDS,
   parts: [
     { id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } },
     { id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: '4' }, variant: 'yellow' },
@@ -337,7 +331,7 @@ export const LIGHT_SWITCH: Example = {
 export const DIMMER: Example = {
   id: 'dimmer',
   name: 'Dimmer (flowchart)',
-  boards: FLOWCHART_BOARDS.filter((id) => id !== 'pic16f84a'),
+  boards: BOARD_IDS.filter((id) => id !== 'pic16f84a'),
   // The LED comes first, so on the ATtiny85, where neither pin has a place by number, it gets the first PWM pin.
   parts: [
     { id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: '5' }, variant: 'white' },
@@ -358,7 +352,7 @@ export const DIMMER: Example = {
 export const DICE: Example = {
   id: 'dice',
   name: 'Dice (flowchart)',
-  boards: FLOWCHART_BOARDS.filter((id) => id !== 'attiny85' && id !== 'pic16f84a'),
+  boards: BOARD_IDS.filter((id) => id !== 'attiny85' && id !== 'pic16f84a'),
   parts: [
     { id: 'roll', kind: 'button', name: 'roll', pins: { pin: '2' } },
     {
@@ -389,7 +383,7 @@ export const DICE: Example = {
 export const BUTTON_COUNTER: Example = {
   id: 'presses',
   name: 'Button counter (flowchart)',
-  boards: FLOWCHART_BOARDS.filter((id) => BOARDS[id].serial),
+  boards: BOARD_IDS.filter((id) => BOARDS[id].serial),
   parts: [{ id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } }],
   flowchart: {
     variables: [
@@ -416,7 +410,7 @@ export const BUTTON_COUNTER: Example = {
 export const DISTANCE_FLOWCHART: Example = {
   id: 'distance-flowchart',
   name: 'Distance meter (flowchart)',
-  boards: [...ATMEGA_BOARDS, 'pic16f877a', 'pic18f4550'],
+  boards: [...ATMEGA_BOARDS, 'pic16f877a', 'pic18f4550', 'pico'],
   parts: DISTANCE_METER.parts,
   flowchart: {
     variables: [{ name: 'cm', type: 'whole', initial: '0' }],
@@ -722,6 +716,136 @@ while True:
   parts: [{ id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: 'GP15' } }],
 };
 
+/**
+ * The starter project in MicroPython: the knob on GP26 dims the LED on GP6, and holding the button on GP2 plays 440 Hz
+ * on the buzzer on GP8. The LED and the buzzer are in different PWM slices, so each keeps its own frequency.
+ */
+export const PICO_STARTER: Example = {
+  id: 'starter',
+  name: 'Knob, LED and button',
+  boards: ['pico'],
+  code: () => `# Turn the knob to dim the LED. Hold the button to play a note.
+from machine import ADC, PWM, Pin
+import time
+
+led = PWM(Pin(6), freq=1000, duty_u16=0)     # PWM dims the LED
+button = Pin(2, Pin.IN, Pin.PULL_UP)         # reads 0 while pressed
+knob = ADC(26)                               # GP26 is ADC0
+buzzer = PWM(Pin(8), freq=440, duty_u16=0)   # silent until the button is pressed
+
+was_pressed = False
+while True:
+    led.duty_u16(knob.read_u16())   # both 0 to 65535
+
+    pressed = button.value() == 0
+    if pressed and not was_pressed:
+        buzzer.duty_u16(32768)      # on half the time: a 440 Hz note
+    if not pressed and was_pressed:
+        buzzer.duty_u16(0)
+    was_pressed = pressed
+    time.sleep_ms(10)               # check 100 times a second
+`,
+  parts: [
+    { id: 'led', kind: 'led', name: 'led', pins: { pin: 'GP6' } },
+    { id: 'button', kind: 'button', name: 'button', pins: { pin: 'GP2' } },
+    { id: 'knob', kind: 'potentiometer', name: 'knob', pins: { pin: 'GP26' }, value: 512 },
+    { id: 'buzzer', kind: 'buzzer', name: 'buzzer', pins: { pin: 'GP8' } },
+  ],
+};
+
+/**
+ * The distance meter in MicroPython, with Enki's LCD module (src/sim/pico/python/lcd.py): the ultrasonic sensor on GP9
+ * and GP10, the servo on GP6, and the LCD on I2C(0).
+ */
+export const PICO_DISTANCE_METER: Example = {
+  id: 'distance',
+  name: 'Distance meter',
+  boards: ['pico'],
+  code: () => `# Measures distance with an ultrasonic sensor and shows it on the LCD.
+# The servo turns further the closer something is.
+from machine import I2C, PWM, Pin, time_pulse_us
+import time
+from lcd import LCD   # Enki's LCD module, beside main.py
+
+trig = Pin(9, Pin.OUT, value=0)
+echo = Pin(10, Pin.IN)
+pointer = PWM(Pin(6), freq=50)   # a servo wants a pulse 50 times a second
+lcd = LCD(I2C(0), 0x27)          # I2C(0): SDA on GP4, SCL on GP5
+
+
+def read_distance_cm():
+    # A 10 microsecond pulse on TRIG starts a measurement.
+    trig.value(1)
+    time.sleep_us(10)
+    trig.value(0)
+    # ECHO stays high for 58 microseconds per centimetre. Below 0 means no echo.
+    echo_us = time_pulse_us(echo, 1, 30000)
+    return max(echo_us, 0) // 58
+
+
+def point_at(degrees):
+    # 544 microseconds is 0 degrees and 2400 is 180, as in Arduino's Servo library.
+    pointer.duty_ns((544 + degrees * 1856 // 180) * 1000)
+
+
+lcd.print("Distance:")
+while True:
+    cm = read_distance_cm()
+    lcd.set_cursor(0, 1)
+    lcd.print(str(cm) + " cm    ")   # spaces wipe out leftover digits
+    point_at(180 - min(cm, 200) * 180 // 200)
+    time.sleep_ms(100)
+`,
+  parts: [
+    { id: 'sensor', kind: 'ultrasonic', name: 'sensor', pins: { trig: 'GP9', echo: 'GP10' }, value: 120 },
+    { id: 'servo', kind: 'servo', name: 'pointer', pins: { signal: 'GP6' } },
+    { id: 'lcd', kind: 'lcd', name: 'lcd', pins: {}, variant: '0x27' },
+  ],
+};
+
+/** The counter in MicroPython: 0 to 9 on a seven-segment display on GP2 to GP8, one digit a second. */
+export const PICO_COUNTER: Example = {
+  id: 'counter',
+  name: 'Seven-segment counter',
+  boards: ['pico'],
+  code: () => `# Counts from 0 to 9 on a seven-segment display, one step per second.
+from machine import Pin
+import time
+
+# Pins for segments A, B, C, D, E, F, G.
+segments = [Pin(n, Pin.OUT) for n in (2, 3, 4, 5, 6, 7, 8)]
+
+# Which segments light for each digit: bit 0 is A, bit 1 is B, and so on.
+DIGITS = [
+    0b0111111,  # 0
+    0b0000110,  # 1
+    0b1011011,  # 2
+    0b1001111,  # 3
+    0b1100110,  # 4
+    0b1101101,  # 5
+    0b1111101,  # 6
+    0b0000111,  # 7
+    0b1111111,  # 8
+    0b1101111,  # 9
+]
+
+while True:
+    for digit in range(10):
+        for segment, pin in enumerate(segments):
+            pin.value(DIGITS[digit] >> segment & 1)
+        time.sleep(1)
+`,
+  parts: [
+    {
+      id: 'display',
+      kind: 'sevenSegment',
+      name: 'display',
+      pins: { a: 'GP2', b: 'GP3', c: 'GP4', d: 'GP5', e: 'GP6', f: 'GP7', g: 'GP8', dp: 'GP9' },
+      variant: 'cathode',
+    },
+  ],
+};
+
 export const EXAMPLES: Example[] = [
   TRAFFIC_LIGHT,
   LIGHT_SWITCH,
@@ -738,4 +862,7 @@ export const EXAMPLES: Example[] = [
   PIC_DISTANCE_METER,
   PIC_COUNTER,
   PICO_BLINK,
+  PICO_STARTER,
+  PICO_DISTANCE_METER,
+  PICO_COUNTER,
 ];

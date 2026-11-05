@@ -623,7 +623,7 @@ export function App() {
               : view === 'code' && program?.tooBigToDebug
                 ? `Compiled for the debugger, this ${arduino ? 'sketch' : 'C program'} doesn’t fit the ${board.name}, so it runs without pausing or stepping.`
                 : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : python ? 'MicroPython program' : 'C program'} below.`}
-            {/* Stepping through MicroPython comes in roadmap week 46. */}
+            {/* Stepping through typed MicroPython is under Later in docs/ROADMAP.md. */}
             {view === 'code' && !program?.tooBigToDebug && !python && ' Click left of a line’s number, or press F9, to pause there.'}
           </p>
           {view === 'flowchart' ? (

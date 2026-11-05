@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { STARTER } from './examples/examples';
+import { PICO_STARTER, STARTER, exampleOn } from './examples/examples';
+import { BOARDS } from './sim/boards';
 import { keptFromJson, keptToJson, projectFromHash, projectFromJson, projectLink, projectToJson, type Project } from './project';
 
 const project: Project = {
@@ -49,6 +50,18 @@ test('a link opens the project, and is short enough to send', async () => {
   expect(link).toMatch(/^https:\/\/enki\.example\/#project=[\w-]+$/);
   expect(link.length).toBeLessThan(projectToJson(project).length);
   expect(await projectFromHash(link.slice(link.indexOf('#')))).toEqual(project);
+});
+
+// Roadmap week 47.
+test('a Pico project keeps its MicroPython program, beside the other boards’, in a file, a link and the browser', async () => {
+  const { flowchart, parts, code } = exampleOn(PICO_STARTER, BOARDS.pico);
+  const pico: Project = { board: 'pico', view: 'code', flowchart, parts, code: { ...project.code, pico: code } };
+  expect(code).toContain('from machine import ADC, PWM, Pin');
+  expect(projectFromJson(projectToJson(pico))).toEqual(pico);
+  const link = await projectLink(pico, '');
+  expect(await projectFromHash(link)).toEqual(pico);
+  const kept = { project: pico, name: 'starter', example: 'starter', edited: false };
+  expect(keptFromJson(keptToJson(kept))).toEqual(kept);
 });
 
 test('a page address without a project in it opens nothing', async () => {
