@@ -3,11 +3,13 @@ import { isWired, unwiredPins } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { serialPins, type BoardModel } from '../sim/boards';
 import { REGISTER_NAMES } from '../sim/pic/registers';
+import type { ProgramError } from '../sim/pico/traceback';
 import { TYPED, blockReadsTyped, usedParts, type LineOwner } from './codegen';
 import { namesIn, parseExpression, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart, type Variable } from './model';
 import { PART_CODE, isQuotedText, type PartAction } from './partCode';
 import { picProblems } from './picCodegen';
+import { PYTHON_RESERVED, picoProblems } from './pythonCodegen';
 
 /** Arduino functions that flowchart expressions can call, with how many values each takes. */
 export const FUNCTIONS: Record<string, { min: number; max: number }> = {
@@ -70,8 +72,8 @@ export function problemCount(problems: ChartProblems): number {
 
 /**
  * Finds what would stop the flowchart from becoming working code on `board` with these parts. On a PIC it also checks
- * what only that chip can't do (picProblems), and on an Arduino board brightness on a pin whose timer a tone or a
- * servo needs (timerProblems).
+ * what only that chip can't do (picProblems), on the Pico what only it can't (picoProblems), and on an Arduino board
+ * brightness on a pin whose timer a tone or a servo needs (timerProblems).
  */
 export function validateChart(chart: Flowchart, board: BoardModel, parts: readonly PartConfig[] = []): ChartProblems {
   const { pins } = board;
@@ -182,6 +184,9 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
   if (pic) {
     for (const [id, problem] of picProblems(chart, wired, pins, pic)) if (!blocks.has(id)) blocks.set(id, problem);
   }
+  if (board.language === 'python') {
+    for (const [id, problem] of picoProblems(chart, wired, pins)) if (!blocks.has(id)) blocks.set(id, problem);
+  }
   for (const [id, problem] of timerProblems(chart, board, wired)) if (!blocks.has(id)) blocks.set(id, problem);
   const serialUser = serialPinUser(chart, board, wired);
   for (const { block } of allBlocks(chart)) {
@@ -190,7 +195,8 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
       blocks.set(block.id, `${serial} uses the serial port, on pins ${serialUser}. Move it to another pin.`);
     }
   }
-  return { blocks, variables: checkVariables(chart.variables), parts: checkPartNames(parts, variableNames) };
+  const python = board.language === 'python';
+  return { blocks, variables: checkVariables(chart.variables, python), parts: checkPartNames(parts, variableNames, python) };
 }
 
 /** What a block that uses `part` says while any of its pins isn't wired. */
@@ -310,6 +316,24 @@ export function placeCompileErrors(
   return { problems, unplaced };
 }
 
+/**
+ * Puts an error MicroPython reports as it runs code made from a flowchart on the block or variable whose code it's in,
+ * using the code's `lineOwners`: the innermost line of the traceback that one wrote, so an error in a function of
+ * Enki's shows on the block that called it. Null if none wrote any of them.
+ */
+export function placeProgramError(error: ProgramError, lineOwners: readonly (LineOwner | undefined)[]): ChartProblems | null {
+  const says = `MicroPython says: ${error.message}`;
+  for (const line of [...error.lines].reverse()) {
+    const owner = lineOwners[line - 1];
+    if (!owner) continue;
+    const problems: ChartProblems = { blocks: new Map(), variables: new Map(), parts: new Map() };
+    if ('block' in owner) problems.blocks.set(owner.block, says);
+    else problems.variables.set(owner.variable, says);
+    return problems;
+  }
+  return null;
+}
+
 /** Both sets of problems; where both have one for the same thing, the first's. */
 export function mergeProblems(first: ChartProblems, second: ChartProblems): ChartProblems {
   const merge = <K,>(a: Map<K, string>, b: Map<K, string>) => new Map([...b, ...a]);
@@ -320,11 +344,15 @@ export function mergeProblems(first: ChartProblems, second: ChartProblems): Char
   };
 }
 
-/** Why `name` can't be used for a variable or part, if it can't. */
-function nameProblem(name: string): string | undefined {
+/**
+ * Why `name` can't be used for a variable or part, if it can't. On the Pico (`python`), names MicroPython's code uses
+ * can't be either, nor a pin's (GP13).
+ */
+function nameProblem(name: string, python: boolean): string | undefined {
   if (!name) return 'Give it a name';
   if (!/^[A-Za-z_]\w*$/.test(name)) return 'Names use letters, digits and _, and can’t start with a digit';
   if (RESERVED.has(name) || /^A\d+$/.test(name)) return `“${name}” already means something in Arduino or PIC code; pick another name`;
+  if (python && (PYTHON_RESERVED.has(name) || /^GP\d+$/.test(name))) return `“${name}” already means something in MicroPython; pick another name`;
   return undefined;
 }
 
@@ -334,11 +362,11 @@ const INITIAL_VALUE: Record<Variable['type'], { pattern: RegExp; problem: string
   boolean: { pattern: /^(true|false)$/, problem: 'Start value must be true or false' },
 };
 
-function checkVariables(variables: Variable[]): Map<number, string> {
+function checkVariables(variables: Variable[], python: boolean): Map<number, string> {
   const problems = new Map<number, string>();
   variables.forEach((variable, index) => {
     const { name } = variable;
-    let problem = nameProblem(name);
+    let problem = nameProblem(name, python);
     if (!problem && variables.findIndex((other) => other.name === name) < index) problem = `Another variable is already called “${name}”`;
     if (!problem && !INITIAL_VALUE[variable.type].pattern.test(variable.initial.trim())) problem = INITIAL_VALUE[variable.type].problem;
     if (problem) problems.set(index, problem);
@@ -346,10 +374,10 @@ function checkVariables(variables: Variable[]): Map<number, string> {
   return problems;
 }
 
-function checkPartNames(parts: readonly PartConfig[], variableNames: ReadonlySet<string>): Map<string, string> {
+function checkPartNames(parts: readonly PartConfig[], variableNames: ReadonlySet<string>, python: boolean): Map<string, string> {
   const problems = new Map<string, string>();
   parts.forEach((part, index) => {
-    let problem = nameProblem(part.name);
+    let problem = nameProblem(part.name, python);
     if (!problem && parts.findIndex((other) => other.name === part.name) < index) problem = `Another part is already called “${part.name}”`;
     if (!problem && variableNames.has(part.name)) problem = `A variable is already called “${part.name}”`;
     if (problem) problems.set(part.id, problem);

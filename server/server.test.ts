@@ -29,6 +29,7 @@ import {
 } from '../src/examples/examples.ts';
 import { generateArduino } from '../src/flowchart/codegen.ts';
 import { generatePic } from '../src/flowchart/picCodegen.ts';
+import { generatePython } from '../src/flowchart/pythonCodegen.ts';
 import { changePins, type Block, type Flowchart } from '../src/flowchart/model.ts';
 import { placeCompileErrors, validateChart } from '../src/flowchart/validate.ts';
 import { readingsNow } from '../src/flowchart/watch.ts';
@@ -44,6 +45,8 @@ import { globalVariables } from '../src/sim/declarations.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
 import { PIC18F4550 } from '../src/sim/pic18/chips.ts';
+import { pythonProgramHex } from '../src/sim/pico/flash.ts';
+import { loadPicoForTests } from '../src/sim/pico/testAssets.ts';
 import { Pic18Cpu } from '../src/sim/pic18/pic18Cpu.ts';
 import { loadPic18Hex } from '../src/sim/pic18/pic18Hex.ts';
 
@@ -52,6 +55,8 @@ const serverUp = await fetch(`${SERVER}/api/health`).then(
   (response) => response.ok,
   () => false,
 );
+// The Pico's firmware, and littlefs for writing its programs' file systems.
+const littlefs = await loadPicoForTests();
 
 async function post(body: unknown): Promise<{ status: number; result: CompileResponse }> {
   const response = await fetch(`${SERVER}/api/compile`, {
@@ -69,26 +74,42 @@ async function compile(board: BoardId, source: string): Promise<string> {
   return result.hex;
 }
 
-/** The code made from a flowchart for the board: Arduino C++, or C on a PIC. */
+/** The code made from a flowchart for the board: Arduino C++, C on a PIC, or MicroPython on the Pico. */
 function generateFor(board: BoardId, chart: Flowchart, parts: PartConfig[], debug = false) {
   const { pins, language, serial } = BOARDS[board];
+  if (language === 'python') return generatePython(chart, parts, { pins });
   return language === 'c'
     ? generatePic(chart, parts, { pins, chip: board as PicBoardId, debug })
     : generateArduino(chart, parts, { pins, debug, usbSerial: serial === 'usb' });
 }
 
-/** Checks a flowchart has no problems on the board, then compiles the code made from it. */
+/**
+ * Checks a flowchart has no problems on the board, then compiles the code made from it. On the Pico, the code is
+ * MicroPython, which runs as it is: its program is the file system with it as main.py.
+ */
 async function compileFlowchart(board: BoardId, chart: Flowchart, parts: PartConfig[]): Promise<string> {
   const problems = validateChart(chart, BOARDS[board], parts);
   expect([...problems.blocks.values(), ...problems.variables.values(), ...problems.parts.values()]).toEqual([]);
-  return compile(board, generateFor(board, chart, parts).code);
+  const { code } = generateFor(board, chart, parts);
+  return board === 'pico' ? pythonProgramHex(littlefs, code) : compile(board, code);
 }
 
 /** `example` compiled for the board and running with its parts, as the app opens it there. */
 async function runExample(boardId: BoardId, example: Example): Promise<Circuit> {
   const { flowchart, parts, code } = exampleOn(example, BOARDS[boardId]);
   const hex = example.flowchart ? await compileFlowchart(boardId, flowchart, parts) : await compile(boardId, code);
-  return new Circuit(BOARDS[boardId].create(hex), parts);
+  return circuitOn(boardId, hex, parts);
+}
+
+/** Chip time from power on until the Pico runs main.py: MicroPython's start, then Enki's boot.py (about 66 ms). */
+const PICO_BOOT_SECONDS = 0.1;
+
+/** `hex` running on the board with `parts`, once its program has started: on the Pico, once MicroPython has. */
+function circuitOn(boardId: BoardId, hex: string, parts: PartConfig[]): Circuit {
+  const circuit = new Circuit(BOARDS[boardId].create(hex), parts);
+  sentSincePowerOn.set(circuit.board, serialText(circuit.board));
+  if (boardId === 'pico') circuit.board.run(PICO_BOOT_SECONDS);
+  return circuit;
 }
 
 /** What the parts show after `seconds` more, measured over the second half so a change in the first doesn't blur it. */
@@ -252,12 +273,18 @@ const COUNTING: Flowchart = {
   ],
 };
 
-/** Collects what `board` sends from its serial port, as text. */
+/**
+ * Collects what `board` sends from its serial port, as text: from now, or from power on for a board circuitOn
+ * started.
+ */
 function serialText(board: Board): () => string {
+  const sent = sentSincePowerOn.get(board);
+  if (sent) return sent;
   let text = '';
   board.onSerialOutput((byte) => (text += String.fromCharCode(byte)));
   return () => text;
 }
+const sentSincePowerOn = new WeakMap<Board, () => string>();
 
 // Answers what it's sent in capitals, after saying it's ready. On the Leonardo, Serial is USB, and what's sent
 // before the computer opens it is lost.
@@ -1144,56 +1171,6 @@ void main(void) {
       board.run(0.1);
       expect(text()).toBe('Ready\r\nHELLO, PIC!\n');
     });
-
-    const print = (id: string, text: string, newLine: boolean): Block => ({ id, type: 'print', text, newLine });
-
-    // Roadmap week 26. Lines come while the flowchart waits, as they would on a real board.
-    test('a flowchart turns an LED on when you type “on”, whatever the line ending', async () => {
-      const parts = onBoardOf(boardId).onBoard([{ id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } }]);
-      const chart: Flowchart = {
-        variables: [],
-        setup: [],
-        loop: [
-          { id: 'on', type: 'if', condition: 'typed == "on"', then: [{ id: 'lit', type: 'partAction', partId: 'led', action: 'on', settings: {} }], else: [] },
-          { id: 'off', type: 'if', condition: 'typed == "off"', then: [{ id: 'dark', type: 'partAction', partId: 'led', action: 'off', settings: {} }], else: [] },
-          { id: 'any', type: 'if', condition: 'typed != ""', then: [print('label', '"You typed: "', false), print('line', 'typed', true)], else: [] },
-          { id: 'wait', type: 'delay', milliseconds: '300' },
-        ],
-      };
-      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, chart, parts)), parts);
-      const text = serialText(circuit.board);
-      const lit = () => circuit.board.isHigh(parts[0].pins.pin);
-      circuit.board.run(0.1);
-      for (const ending of ['\n', '\r', '\r\n', '']) {
-        circuit.board.sendSerial(`on${ending}`);
-        circuit.board.run(0.6);
-        expect(lit(), `after on${JSON.stringify(ending)}`).toBe(true);
-        circuit.board.sendSerial(`off${ending}`);
-        circuit.board.run(0.6);
-        expect(lit(), `after off${JSON.stringify(ending)}`).toBe(false);
-      }
-      // A line keeps its first 16 characters.
-      circuit.board.sendSerial('this line is far too long\n');
-      circuit.board.run(0.6);
-      expect(text()).toBe(`${'You typed: on\r\nYou typed: off\r\n'.repeat(4)}You typed: this line is far\r\n`);
-    });
-
-    test('a While loop reads typed each time round, so it can wait for a line', async () => {
-      const chart: Flowchart = {
-        variables: [],
-        setup: [{ id: 'wait', type: 'while', condition: 'typed != "go"', body: [] }, print('go', '"Going"', true)],
-        loop: [],
-      };
-      const board = BOARDS[boardId].create(await compileFlowchart(boardId, chart, []));
-      const text = serialText(board);
-      board.run(0.3);
-      board.sendSerial('stop\n');
-      board.run(0.3);
-      expect(text()).toBe('');
-      board.sendSerial('go\n');
-      board.run(0.3);
-      expect(text()).toBe('Going\r\n');
-    });
   });
 
   // Code made from a flowchart without problems compiles, so these flowcharts skip the checks.
@@ -1225,7 +1202,6 @@ void main(void) {
     });
   });
 
-  // The same flowcharts on every board, the PICs too.
   // Roadmap week 36.
   describe.each(COMPILED_BOARD_IDS)('debugging typed code on the %s', (boardId) => {
     test('every example’s code steps through: over, into and out', async () => {
@@ -1259,389 +1235,6 @@ void main(void) {
         }
       }
     }, 600_000);
-  });
-
-  describe.each(COMPILED_BOARD_IDS)('flowcharts on the %s', (boardId) => {
-    const { pin, onBoard, chartOnBoard, wiredToPins, tiny, bare } = onBoardOf(boardId);
-
-    test.runIf(BOARDS[boardId].serial)('Print blocks show in the serial monitor', async () => {
-      const chart: Flowchart = {
-        variables: [{ name: 'count', type: 'whole', initial: '0' }],
-        setup: [{ id: 'hello', type: 'print', text: '"Counting"', newLine: true }],
-        loop: [
-          { id: 'label', type: 'print', text: '"count "', newLine: false },
-          { id: 'count', type: 'print', text: 'count', newLine: false },
-          { id: 'between', type: 'print', text: '", half "', newLine: false },
-          { id: 'half', type: 'print', text: 'count / 2.0', newLine: true },
-          { id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' },
-          { id: 'wait', type: 'delay', milliseconds: '100' },
-        ],
-      };
-      const board = BOARDS[boardId].create(await compileFlowchart(boardId, chart, []));
-      const text = serialText(board);
-      board.run(0.5);
-      expect(text().split('\r\n').slice(0, 4)).toEqual(['Counting', 'count 0, half 0.00', 'count 1, half 0.50', 'count 2, half 1.00']);
-    });
-
-    test('the traffic light flowchart: green for 3 s, yellow for 1 s, red for 3 s, then again', async () => {
-      const { board } = await runExample(boardId, TRAFFIC_LIGHT);
-      const lights = ['2', '3', '4'].map(pin);
-      const litAt = (seconds: number) => {
-        board.run(seconds - board.timeSeconds);
-        return lights.filter((light) => board.isHigh(light));
-      };
-      expect(litAt(1.5)).toEqual([lights[0]]);
-      expect(litAt(3.5)).toEqual([lights[1]]);
-      expect(litAt(5.5)).toEqual([lights[2]]);
-      expect(litAt(8.5)).toEqual([lights[0]]);
-    }, 30_000);
-
-    test('the light switch: each press turns the lamp on or off', async () => {
-      const circuit = await runExample(boardId, LIGHT_SWITCH);
-      const lamp = () => settle(circuit).get('lamp');
-      expect(lamp()).toBe(0);
-      for (const [state, expected] of [[1, 1], [0, 1], [1, 0], [0, 0], [1, 1]] as const) {
-        circuit.setInput('button', state);
-        expect(lamp(), `button ${state ? 'down' : 'up'}`).toBeCloseTo(expected, 1);
-      }
-    });
-
-    test.runIf(DOORBELL.boards.includes(boardId))('the doorbell rings two notes and lights the lamp when the button is pressed', async () => {
-      const circuit = await runExample(boardId, DOORBELL);
-      const near = (hz: number) => (measured: unknown) => Math.abs((measured as number) - hz) <= hz * 0.02;
-      expect(settle(circuit).get('bell')).toBe(0);
-      // Pressed for a moment: the whole ring plays, 880 Hz for 300 ms, then 660 Hz for 500 ms.
-      circuit.setInput('button', 1);
-      let outputs = settle(circuit, 0.2);
-      expect(outputs.get('bell'), `${outputs.get('bell')} Hz`).toSatisfy(near(880));
-      expect(outputs.get('lamp')).toBeCloseTo(1, 1);
-      circuit.setInput('button', 0);
-      circuit.board.run(0.2);
-      outputs = settle(circuit, 0.2);
-      expect(outputs.get('bell'), `${outputs.get('bell')} Hz`).toSatisfy(near(660));
-      expect(outputs.get('lamp')).toBeCloseTo(1, 1);
-      circuit.board.run(0.3);
-      outputs = settle(circuit);
-      expect([outputs.get('bell'), outputs.get('lamp')]).toEqual([0, 0]);
-    }, 30_000);
-
-    test.runIf(DIMMER.boards.includes(boardId))('the dimmer: the knob sets the lamp’s brightness', async () => {
-      const circuit = await runExample(boardId, DIMMER);
-      for (const [knob, brightness] of [[0, 0], [512, 0.5], [1023, 1]]) {
-        circuit.setInput('knob', knob);
-        expect(settle(circuit).get('lamp'), `brightness with the knob at ${knob}`).toBeCloseTo(brightness, 1);
-      }
-    });
-
-    test.runIf(DICE.boards.includes(boardId))('the dice rolls while the button is held and stops on 1 to 6', async () => {
-      const circuit = await runExample(boardId, DICE);
-      const face = () => digitShown(settle(circuit, 0.04).get('die') as number[]);
-      expect(face()).toBe(1);
-      circuit.setInput('roll', 1);
-      const rolled = new Set(Array.from({ length: 12 }, () => face()));
-      expect(rolled.size, `faces while rolling: ${[...rolled]}`).toBeGreaterThan(1);
-      circuit.setInput('roll', 0);
-      circuit.board.run(0.05);
-      const stopped = face();
-      expect([1, 2, 3, 4, 5, 6]).toContain(stopped);
-      circuit.board.run(0.5);
-      expect(face()).toBe(stopped);
-    });
-
-    test.runIf(BUTTON_COUNTER.boards.includes(boardId))('the button counter prints each press', async () => {
-      const circuit = await runExample(boardId, BUTTON_COUNTER);
-      const text = serialText(circuit.board);
-      circuit.board.run(0.1);
-      for (let press = 0; press < 3; press++) {
-        circuit.setInput('button', 1);
-        circuit.board.run(0.1);
-        circuit.setInput('button', 0);
-        circuit.board.run(0.1);
-      }
-      expect(text()).toBe('Press the button.\r\nPresses: 1\r\nPresses: 2\r\nPresses: 3\r\n');
-    });
-
-    test.runIf(DISTANCE_FLOWCHART.boards.includes(boardId))('the distance meter flowchart shows the distance and turns the servo', async () => {
-      const circuit = await runExample(boardId, DISTANCE_FLOWCHART);
-      const { board } = circuit;
-      board.run(1.2);
-
-      for (const [cm, angle] of [[120, 72], [30, 153]]) {
-        circuit.setInput('sensor', cm);
-        board.run(0.5);
-        const [top, bottom] = lcdText(circuit, 'lcd');
-        expect(top.trim()).toBe('Distance:');
-        const shown = Number(/^(\d+) cm/.exec(bottom)?.[1]);
-        expect(Math.abs(shown - cm), `LCD shows "${bottom}" for ${cm} cm`).toBeLessThanOrEqual(2);
-        const servoAngle = circuit.readOutputs().get('servo') as number;
-        expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
-      }
-    });
-
-    // Roadmap week 25. The LCD wired to the first free pins.
-    test.runIf(DISTANCE_FLOWCHART.boards.includes(boardId))('the distance meter flowchart shows on an LCD wired to pins', async () => {
-      const { flowchart, parts: onI2c } = exampleOn(DISTANCE_FLOWCHART, BOARDS[boardId]);
-      const parts = wiredToPins(onI2c, 'lcd');
-      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, flowchart, parts)), parts);
-      circuit.board.run(1.2);
-
-      // On a PIC, a reading can be a few cm off when the servo's interrupt comes as the echo starts or ends, so this
-      // takes the middle one of 5 readings, 150 ms apart (each pass of the loop waits 100 ms).
-      for (const cm of [120, 30]) {
-        circuit.setInput('sensor', cm);
-        circuit.board.run(0.5);
-        const readings = Array.from({ length: 5 }, () => {
-          circuit.board.run(0.15);
-          const [top, bottom] = lcdText(circuit, 'lcd');
-          expect(top.trim()).toBe('Distance:');
-          return Number(/^(\d+) cm/.exec(bottom)?.[1]);
-        });
-        const middle = [...readings].sort((a, b) => a - b)[2];
-        expect(Math.abs(middle - cm), `LCD shows ${readings.join(', ')} cm for ${cm} cm`).toBeLessThanOrEqual(2);
-        // The servo turns to the last reading: map(cm, 0, 200, 180, 0).
-        const servoAngle = circuit.readOutputs().get('servo') as number;
-        const last = 180 - 0.9 * readings[4];
-        expect(Math.abs(servoAngle - last), `servo at ${servoAngle}° for ${readings[4]} cm`).toBeLessThanOrEqual(2);
-      }
-    });
-
-    test.skipIf(tiny || bare)('an LCD wired to pins counts', async () => {
-      const parts = wiredToPins([{ id: 'lcd', kind: 'lcd', name: 'screen', pins: {} }], 'lcd');
-      const chart: Flowchart = {
-        variables: [{ name: 'count', type: 'whole', initial: '0' }],
-        setup: [{ id: 'title', type: 'partAction', partId: 'lcd', action: 'print', settings: { text: '"Count"', column: '0', row: '0' } }],
-        loop: [
-          { id: 'show', type: 'partAction', partId: 'lcd', action: 'print', settings: { text: 'count', column: '0', row: '1' } },
-          { id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' },
-          { id: 'wait', type: 'delay', milliseconds: '100' },
-        ],
-      };
-      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, chart, parts)), parts);
-      circuit.board.run(0.45);
-      const [top, bottom] = lcdText(circuit, 'lcd');
-      expect(top.trim()).toBe('Count');
-      // LiquidCrystal's begin() takes 50 ms or so, and each pass prints, then waits 100 ms.
-      expect(['3', '4']).toContain(bottom.trim());
-    });
-
-    // Roadmap week 24: a button to 5 V brings its own pull-down resistor, so it works on pins without a pull-up.
-    test('a button wired to 5 V lights an LED while it’s pressed', async () => {
-      const parts = onBoard([
-        { id: 'button', kind: 'button', name: 'button1', pins: { pin: '12' }, variant: '5v' },
-        { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } },
-      ]);
-      const chart: Flowchart = {
-        variables: [],
-        setup: [],
-        loop: [
-          {
-            id: 'check',
-            type: 'if',
-            condition: 'button1.pressed',
-            then: [{ id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }],
-            else: [{ id: 'off', type: 'partAction', partId: 'led', action: 'off', settings: {} }],
-          },
-        ],
-      };
-      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, chart, parts)), parts);
-      /** Whether the LED is lit every 50 ms for half a second, past several changes of a floating pin. */
-      const lit = () =>
-        Array.from({ length: 10 }, () => {
-          circuit.board.run(0.05);
-          return circuit.board.isHigh(parts[1].pins.pin);
-        });
-
-      for (const pressed of [false, true, false, true]) {
-        circuit.setInput('button', Number(pressed));
-        expect(lit(), `pressed: ${pressed}, on ${parts[0].pins.pin}`).toEqual(Array(10).fill(pressed));
-      }
-    });
-
-    test.skipIf(bare)('digitalRead on a knob’s pin reads HIGH from half way', async () => {
-      const parts = onBoard([
-        { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A0' }, value: 0 },
-        { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } },
-      ]);
-      const knobPin = parts[0].pins.pin;
-      const chart: Flowchart = {
-        variables: [],
-        setup: [],
-        loop: [
-          {
-            id: 'check',
-            type: 'if',
-            condition: `digitalRead(${knobPin}) == HIGH`,
-            then: [{ id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }],
-            else: [{ id: 'off', type: 'partAction', partId: 'led', action: 'off', settings: {} }],
-          },
-        ],
-      };
-      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, chart, parts)), parts);
-
-      for (const [position, high] of [[0, false], [600, true], [400, false], [1023, true]] as const) {
-        circuit.setInput('knob', position);
-        circuit.board.run(0.1);
-        expect(circuit.board.isHigh(parts[1].pins.pin), `knob at ${position} on ${knobPin}`).toBe(high);
-      }
-    });
-
-    test.skipIf(tiny || bare)('every kind of part block and reading works', async () => {
-      // On the Leonardo, tone() takes timer 3, which dims pin 5, so the lamp goes on pin 13 (timer 4).
-      const parts = onBoard(ALL_PART_BLOCKS.parts).map((part) =>
-        boardId === 'leonardo' && part.id === 'led' ? { ...part, pins: { pin: '13' } } : part,
-      );
-      const circuit = new Circuit(BOARDS[boardId].create(await compileFlowchart(boardId, ALL_PART_BLOCKS.chart, parts)), parts);
-      const settle = () => {
-        circuit.board.run(0.05);
-        circuit.readOutputs();
-        circuit.board.run(0.05);
-        return circuit.readOutputs();
-      };
-
-      circuit.setInput('knob', 512);
-      let outputs = settle();
-      expect(outputs.get('led')).toBeCloseTo(0.5, 1);
-      // 512 / 103 is 4: segments B, C, F and G.
-      const lit = (outputs.get('display') as number[]).map((share) => share > 0.5);
-      expect(lit).toEqual([false, true, true, false, false, true, true, false]);
-      expect(outputs.get('buzzer')).toBe(0);
-
-      circuit.setInput('button', 1);
-      outputs = settle();
-      expect(outputs.get('buzzer')).toBeCloseTo(440, 0);
-      circuit.setInput('button', 0);
-      expect(settle().get('buzzer')).toBe(0);
-    });
-
-    test('debugging: a breakpoint pauses before its block, and Step runs one block at a time', async () => {
-      const flowchart = chartOnBoard(TRAFFIC_LIGHT.flowchart!);
-      const { circuit, debug } = await debugFlowchart(boardId, flowchart, onBoard(TRAFFIC_LIGHT.parts));
-      const lights = ['2', '3', '4'].map(pin);
-      // Green on, wait, green off, yellow on, wait, yellow off, …
-      const [, , , yellowOn, waitYellow, yellowOff] = flowchart.loop.map((block) => block.id);
-      debug.breakpoints = new Set([yellowOn]);
-
-      // Runs green for 3 s, then pauses before turning yellow on: green is already off.
-      for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
-      expect(debug.mode).toBe('paused');
-      expect(debug.current).toBe(yellowOn);
-      expect(circuit.board.timeSeconds).toBeCloseTo(3, 1);
-      expect(lights.filter((light) => circuit.board.isHigh(light))).toEqual([]);
-
-      // While paused, no chip time passes.
-      const pausedAt = circuit.board.timeSeconds;
-      debug.run(0.5);
-      expect(circuit.board.timeSeconds).toBe(pausedAt);
-
-      // Each step runs one block: yellow on, then the 1 s wait, which a step doesn't wait out, then yellow off.
-      const stepToNextBlock = () => {
-        debug.step();
-        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
-        return debug.current;
-      };
-      expect(stepToNextBlock()).toBe(waitYellow);
-      expect(circuit.board.isHigh(lights[1])).toBe(true);
-      expect(stepToNextBlock()).toBe(yellowOff);
-      expect(circuit.board.timeSeconds - pausedAt).toBeLessThan(0.02);
-
-      // Continue runs to the breakpoint again, waiting out red's 3 s and green's 3 s.
-      debug.resume();
-      for (let i = 0; i < 200 && debug.mode !== 'paused'; i++) debug.run(0.05);
-      expect(debug.current).toBe(yellowOn);
-      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(6, 1);
-    }, 30_000);
-
-    // Roadmap week 27. The PIC16F84A has no A/D for a knob.
-    test.skipIf(bare)('debugging: Step over a 3 s Wait takes no time, and the knob’s position shows in the watch', async () => {
-      const parts = onBoard([
-        { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A0' }, value: 100 },
-        { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } },
-      ]);
-      const chart: Flowchart = {
-        variables: [],
-        setup: [],
-        loop: [
-          {
-            id: 'check',
-            type: 'if',
-            condition: 'knob1.position > 500',
-            then: [{ id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }],
-            else: [{ id: 'off', type: 'partAction', partId: 'led', action: 'off', settings: {} }],
-          },
-          { id: 'wait', type: 'delay', milliseconds: '3000' },
-        ],
-      };
-      const { circuit, debug } = await debugFlowchart(boardId, chart, parts);
-      const runUntilPaused = () => {
-        for (let i = 0; i < 200 && debug.mode !== 'paused'; i++) debug.run(0.05);
-        return debug.current;
-      };
-      const watch = () => readingsNow(chart, parts, Object.fromEntries(circuit.inputs));
-      debug.breakpoints = new Set(['wait']);
-      expect(runUntilPaused()).toBe('wait');
-      expect(watch()).toEqual([{ name: 'knob1.position', value: 100 }]);
-
-      // Turned while paused, the knob shows what the If will read.
-      circuit.setInput('knob', 700);
-      expect(watch()).toEqual([{ name: 'knob1.position', value: 700 }]);
-      const pausedAt = circuit.board.timeSeconds;
-      debug.step();
-      expect(runUntilPaused()).toBe('check');
-      expect(circuit.board.timeSeconds - pausedAt).toBeLessThan(0.02);
-      debug.step();
-      expect(runUntilPaused()).toBe('on');
-      debug.step();
-      expect(runUntilPaused()).toBe('wait');
-      expect(circuit.board.isHigh(parts[1].pins.pin)).toBe(true);
-
-      // Continue waits the 3 s out.
-      debug.resume();
-      expect(runUntilPaused()).toBe('wait');
-      expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(3, 1);
-    }, 30_000);
-
-    test.skipIf(bare)('debugging: the variable watch reads whole, decimal and true/false variables', async () => {
-      const { circuit, debug } = await debugFlowchart(boardId, COUNTING, []);
-      debug.breakpoints = new Set(['wait']);
-      const pauseAtWait = () => {
-        debug.resume();
-        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
-      };
-
-      pauseAtWait();
-      expect(debug.readVariables()).toEqual({ count: -2, half: -1, even: true });
-      pauseAtWait();
-      expect(debug.readVariables()).toEqual({ count: -1, half: -0.5, even: false });
-      for (let i = 0; i < 5; i++) pauseAtWait();
-      expect(debug.readVariables()).toEqual({ count: 4, half: 2, even: true });
-      expect(circuit.board.timeSeconds).toBeGreaterThan(0.6);
-    });
-
-    // The PIC16F84A has 68 bytes of RAM and 1K words of program memory: no room for decimals, or for SDCC's % on whole
-    // numbers.
-    test.runIf(bare)('debugging: the variable watch reads a whole number and a true/false', async () => {
-      const chart: Flowchart = {
-        variables: COUNTING.variables.filter((v) => v.type !== 'decimal'),
-        setup: [],
-        loop: [COUNTING.loop[0], { id: 'flip', type: 'setVariable', variable: 'even', value: 'not even' }, COUNTING.loop[3]],
-      };
-      const { debug } = await debugFlowchart(boardId, chart, []);
-      debug.breakpoints = new Set(['wait']);
-      const pauseAtWait = () => {
-        debug.resume();
-        for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
-      };
-      pauseAtWait();
-      expect(debug.readVariables()).toEqual({ count: -2, even: false });
-      for (let i = 0; i < 6; i++) pauseAtWait();
-      expect(debug.readVariables()).toEqual({ count: 4, even: false });
-    });
-
-    test.runIf(bare)('a flowchart too big for it says what it ran out of', async () => {
-      const { result } = await post({ board: boardId, source: generateFor(boardId, COUNTING, []).code });
-      if (result.ok) throw new Error('It compiled');
-      expect(result.output).toMatch(/^The program doesn't fit in the PIC16F84A's program memory \(1024 words\)/);
-    });
   });
 
   describe.each(COMPILED_BOARD_IDS.filter((id) => BOARDS[id].language === 'arduino'))('on the %s', (boardId) => {
@@ -1913,3 +1506,444 @@ void loop() {}
     });
   });
 });
+
+// The same flowcharts on every board: the PICs, and the Pico, whose MicroPython runs the code made from them as it is,
+// so it needs no compile server. Roadmap week 45: the Pico.
+describe.skipIf(!serverUp).each(COMPILED_BOARD_IDS)('flowcharts on the %s', flowchartTests);
+describe.each(['pico'] as const)('flowcharts on the %s', flowchartTests);
+
+function flowchartTests(boardId: BoardId) {
+  const { pin, onBoard, chartOnBoard, wiredToPins, tiny, bare } = onBoardOf(boardId);
+  const pico = boardId === 'pico';
+  // The Pico gets its examples in roadmap week 47; until then they move to it as the app moves them.
+  const forBoard = (example: Example) => example.boards.includes(boardId) || pico;
+  const print = (id: string, text: string, newLine: boolean): Block => ({ id, type: 'print', text, newLine });
+
+  test.runIf(BOARDS[boardId].serial)('Print blocks show in the serial monitor', async () => {
+    const chart: Flowchart = {
+      variables: [{ name: 'count', type: 'whole', initial: '0' }],
+      setup: [{ id: 'hello', type: 'print', text: '"Counting"', newLine: true }],
+      loop: [
+        { id: 'label', type: 'print', text: '"count "', newLine: false },
+        { id: 'count', type: 'print', text: 'count', newLine: false },
+        { id: 'between', type: 'print', text: '", half "', newLine: false },
+        { id: 'half', type: 'print', text: 'count / 2.0', newLine: true },
+        { id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' },
+        { id: 'wait', type: 'delay', milliseconds: '100' },
+      ],
+    };
+    const board = BOARDS[boardId].create(await compileFlowchart(boardId, chart, []));
+    const text = serialText(board);
+    board.run(0.5);
+    expect(text().split('\r\n').slice(0, 4)).toEqual(['Counting', 'count 0, half 0.00', 'count 1, half 0.50', 'count 2, half 1.00']);
+  });
+
+  // Roadmap week 26. Lines come while the flowchart waits, as they would on a real board.
+  test.runIf(BOARDS[boardId].serial)('a flowchart turns an LED on when you type “on”, whatever the line ending', async () => {
+    const parts = onBoard([{ id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } }]);
+    const chart: Flowchart = {
+      variables: [],
+      setup: [],
+      loop: [
+        { id: 'on', type: 'if', condition: 'typed == "on"', then: [{ id: 'lit', type: 'partAction', partId: 'led', action: 'on', settings: {} }], else: [] },
+        { id: 'off', type: 'if', condition: 'typed == "off"', then: [{ id: 'dark', type: 'partAction', partId: 'led', action: 'off', settings: {} }], else: [] },
+        { id: 'any', type: 'if', condition: 'typed != ""', then: [print('label', '"You typed: "', false), print('line', 'typed', true)], else: [] },
+        { id: 'wait', type: 'delay', milliseconds: '300' },
+      ],
+    };
+    const circuit = circuitOn(boardId, await compileFlowchart(boardId, chart, parts), parts);
+    const text = serialText(circuit.board);
+    const lit = () => circuit.board.isHigh(parts[0].pins.pin);
+    circuit.board.run(0.1);
+    for (const ending of ['\n', '\r', '\r\n', '']) {
+      circuit.board.sendSerial(`on${ending}`);
+      circuit.board.run(0.6);
+      expect(lit(), `after on${JSON.stringify(ending)}`).toBe(true);
+      circuit.board.sendSerial(`off${ending}`);
+      circuit.board.run(0.6);
+      expect(lit(), `after off${JSON.stringify(ending)}`).toBe(false);
+    }
+    // A line keeps its first 16 characters.
+    circuit.board.sendSerial('this line is far too long\n');
+    circuit.board.run(0.6);
+    expect(text()).toBe(`${'You typed: on\r\nYou typed: off\r\n'.repeat(4)}You typed: this line is far\r\n`);
+  });
+
+  test.runIf(BOARDS[boardId].serial)('a While loop reads typed each time round, so it can wait for a line', async () => {
+    const chart: Flowchart = {
+      variables: [],
+      setup: [{ id: 'wait', type: 'while', condition: 'typed != "go"', body: [] }, print('go', '"Going"', true)],
+      loop: [],
+    };
+    const board = BOARDS[boardId].create(await compileFlowchart(boardId, chart, []));
+    const text = serialText(board);
+    board.run(0.3);
+    board.sendSerial('stop\n');
+    board.run(0.3);
+    expect(text()).toBe('');
+    board.sendSerial('go\n');
+    board.run(0.3);
+    expect(text()).toBe('Going\r\n');
+  });
+
+  test('the traffic light flowchart: green for 3 s, yellow for 1 s, red for 3 s, then again', async () => {
+    const { board } = await runExample(boardId, TRAFFIC_LIGHT);
+    const lights = ['2', '3', '4'].map(pin);
+    const litAt = (seconds: number) => {
+      board.run(seconds - board.timeSeconds);
+      return lights.filter((light) => board.isHigh(light));
+    };
+    expect(litAt(1.5)).toEqual([lights[0]]);
+    expect(litAt(3.5)).toEqual([lights[1]]);
+    expect(litAt(5.5)).toEqual([lights[2]]);
+    expect(litAt(8.5)).toEqual([lights[0]]);
+  }, 30_000);
+
+  test('the light switch: each press turns the lamp on or off', async () => {
+    const circuit = await runExample(boardId, LIGHT_SWITCH);
+    const lamp = () => settle(circuit).get('lamp');
+    expect(lamp()).toBe(0);
+    for (const [state, expected] of [[1, 1], [0, 1], [1, 0], [0, 0], [1, 1]] as const) {
+      circuit.setInput('button', state);
+      expect(lamp(), `button ${state ? 'down' : 'up'}`).toBeCloseTo(expected, 1);
+    }
+  });
+
+  test.runIf(forBoard(DOORBELL))('the doorbell rings two notes and lights the lamp when the button is pressed', async () => {
+    const circuit = await runExample(boardId, DOORBELL);
+    const near = (hz: number) => (measured: unknown) => Math.abs((measured as number) - hz) <= hz * 0.02;
+    expect(settle(circuit).get('bell')).toBe(0);
+    // Pressed for a moment: the whole ring plays, 880 Hz for 300 ms, then 660 Hz for 500 ms.
+    circuit.setInput('button', 1);
+    let outputs = settle(circuit, 0.2);
+    expect(outputs.get('bell'), `${outputs.get('bell')} Hz`).toSatisfy(near(880));
+    expect(outputs.get('lamp')).toBeCloseTo(1, 1);
+    circuit.setInput('button', 0);
+    circuit.board.run(0.2);
+    outputs = settle(circuit, 0.2);
+    expect(outputs.get('bell'), `${outputs.get('bell')} Hz`).toSatisfy(near(660));
+    expect(outputs.get('lamp')).toBeCloseTo(1, 1);
+    circuit.board.run(0.3);
+    outputs = settle(circuit);
+    expect([outputs.get('bell'), outputs.get('lamp')]).toEqual([0, 0]);
+  }, 30_000);
+
+  test.runIf(forBoard(DIMMER))('the dimmer: the knob sets the lamp’s brightness', async () => {
+    const circuit = await runExample(boardId, DIMMER);
+    for (const [knob, brightness] of [[0, 0], [512, 0.5], [1023, 1]]) {
+      circuit.setInput('knob', knob);
+      expect(settle(circuit).get('lamp'), `brightness with the knob at ${knob}`).toBeCloseTo(brightness, 1);
+    }
+  });
+
+  test.runIf(forBoard(DICE))('the dice rolls while the button is held and stops on 1 to 6', async () => {
+    const circuit = await runExample(boardId, DICE);
+    const face = () => digitShown(settle(circuit, 0.04).get('die') as number[]);
+    expect(face()).toBe(1);
+    circuit.setInput('roll', 1);
+    const rolled = new Set(Array.from({ length: 12 }, () => face()));
+    expect(rolled.size, `faces while rolling: ${[...rolled]}`).toBeGreaterThan(1);
+    circuit.setInput('roll', 0);
+    circuit.board.run(0.05);
+    const stopped = face();
+    expect([1, 2, 3, 4, 5, 6]).toContain(stopped);
+    circuit.board.run(0.5);
+    expect(face()).toBe(stopped);
+  });
+
+  test.runIf(forBoard(BUTTON_COUNTER))('the button counter prints each press', async () => {
+    const circuit = await runExample(boardId, BUTTON_COUNTER);
+    const text = serialText(circuit.board);
+    circuit.board.run(0.1);
+    for (let press = 0; press < 3; press++) {
+      circuit.setInput('button', 1);
+      circuit.board.run(0.1);
+      circuit.setInput('button', 0);
+      circuit.board.run(0.1);
+    }
+    expect(text()).toBe('Press the button.\r\nPresses: 1\r\nPresses: 2\r\nPresses: 3\r\n');
+  });
+
+  test.runIf(forBoard(DISTANCE_FLOWCHART))('the distance meter flowchart shows the distance and turns the servo', async () => {
+    const circuit = await runExample(boardId, DISTANCE_FLOWCHART);
+    const { board } = circuit;
+    board.run(1.2);
+
+    for (const [cm, angle] of [[120, 72], [30, 153]]) {
+      circuit.setInput('sensor', cm);
+      board.run(0.5);
+      const [top, bottom] = lcdText(circuit, 'lcd');
+      expect(top.trim()).toBe('Distance:');
+      const shown = Number(/^(\d+) cm/.exec(bottom)?.[1]);
+      expect(Math.abs(shown - cm), `LCD shows "${bottom}" for ${cm} cm`).toBeLessThanOrEqual(2);
+      const servoAngle = circuit.readOutputs().get('servo') as number;
+      expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  // Roadmap week 25. The LCD wired to the first free pins.
+  test.runIf(forBoard(DISTANCE_FLOWCHART))('the distance meter flowchart shows on an LCD wired to pins', async () => {
+    const { flowchart, parts: onI2c } = exampleOn(DISTANCE_FLOWCHART, BOARDS[boardId]);
+    const parts = wiredToPins(onI2c, 'lcd');
+    const circuit = circuitOn(boardId, await compileFlowchart(boardId, flowchart, parts), parts);
+    circuit.board.run(1.2);
+
+    // On a PIC, a reading can be a few cm off when the servo's interrupt comes as the echo starts or ends, so this
+    // takes the middle one of 5 readings, 150 ms apart (each pass of the loop waits 100 ms).
+    for (const cm of [120, 30]) {
+      circuit.setInput('sensor', cm);
+      circuit.board.run(0.5);
+      const readings = Array.from({ length: 5 }, () => {
+        circuit.board.run(0.15);
+        const [top, bottom] = lcdText(circuit, 'lcd');
+        expect(top.trim()).toBe('Distance:');
+        return Number(/^(\d+) cm/.exec(bottom)?.[1]);
+      });
+      const middle = [...readings].sort((a, b) => a - b)[2];
+      expect(Math.abs(middle - cm), `LCD shows ${readings.join(', ')} cm for ${cm} cm`).toBeLessThanOrEqual(2);
+      // The servo turns to the last reading: map(cm, 0, 200, 180, 0).
+      const servoAngle = circuit.readOutputs().get('servo') as number;
+      const last = 180 - 0.9 * readings[4];
+      expect(Math.abs(servoAngle - last), `servo at ${servoAngle}° for ${readings[4]} cm`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test.skipIf(tiny || bare)('an LCD wired to pins counts', async () => {
+    const parts = wiredToPins([{ id: 'lcd', kind: 'lcd', name: 'screen', pins: {} }], 'lcd');
+    const chart: Flowchart = {
+      variables: [{ name: 'count', type: 'whole', initial: '0' }],
+      setup: [{ id: 'title', type: 'partAction', partId: 'lcd', action: 'print', settings: { text: '"Count"', column: '0', row: '0' } }],
+      loop: [
+        { id: 'show', type: 'partAction', partId: 'lcd', action: 'print', settings: { text: 'count', column: '0', row: '1' } },
+        { id: 'add', type: 'setVariable', variable: 'count', value: 'count + 1' },
+        { id: 'wait', type: 'delay', milliseconds: '100' },
+      ],
+    };
+    const circuit = circuitOn(boardId, await compileFlowchart(boardId, chart, parts), parts);
+    circuit.board.run(0.45);
+    const [top, bottom] = lcdText(circuit, 'lcd');
+    expect(top.trim()).toBe('Count');
+    // LiquidCrystal's begin() takes 50 ms or so, and each pass prints, then waits 100 ms.
+    expect(['3', '4']).toContain(bottom.trim());
+  });
+
+  // Roadmap week 24: a button to 5 V brings its own pull-down resistor, so it works on pins without a pull-up.
+  test('a button wired to 5 V lights an LED while it’s pressed', async () => {
+    const parts = onBoard([
+      { id: 'button', kind: 'button', name: 'button1', pins: { pin: '12' }, variant: '5v' },
+      { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } },
+    ]);
+    const chart: Flowchart = {
+      variables: [],
+      setup: [],
+      loop: [
+        {
+          id: 'check',
+          type: 'if',
+          condition: 'button1.pressed',
+          then: [{ id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }],
+          else: [{ id: 'off', type: 'partAction', partId: 'led', action: 'off', settings: {} }],
+        },
+      ],
+    };
+    const circuit = circuitOn(boardId, await compileFlowchart(boardId, chart, parts), parts);
+    /** Whether the LED is lit every 50 ms for half a second, past several changes of a floating pin. */
+    const lit = () =>
+      Array.from({ length: 10 }, () => {
+        circuit.board.run(0.05);
+        return circuit.board.isHigh(parts[1].pins.pin);
+      });
+
+    for (const pressed of [false, true, false, true]) {
+      circuit.setInput('button', Number(pressed));
+      expect(lit(), `pressed: ${pressed}, on ${parts[0].pins.pin}`).toEqual(Array(10).fill(pressed));
+    }
+  }, 30_000);
+
+  test.skipIf(bare)('digitalRead on a knob’s pin reads HIGH from half way', async () => {
+    const parts = onBoard([
+      { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A0' }, value: 0 },
+      { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } },
+    ]);
+    const knobPin = parts[0].pins.pin;
+    const chart: Flowchart = {
+      variables: [],
+      setup: [],
+      loop: [
+        {
+          id: 'check',
+          type: 'if',
+          condition: `digitalRead(${knobPin}) == HIGH`,
+          then: [{ id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }],
+          else: [{ id: 'off', type: 'partAction', partId: 'led', action: 'off', settings: {} }],
+        },
+      ],
+    };
+    const circuit = circuitOn(boardId, await compileFlowchart(boardId, chart, parts), parts);
+
+    for (const [position, high] of [[0, false], [600, true], [400, false], [1023, true]] as const) {
+      circuit.setInput('knob', position);
+      circuit.board.run(0.1);
+      expect(circuit.board.isHigh(parts[1].pins.pin), `knob at ${position} on ${knobPin}`).toBe(high);
+    }
+  });
+
+  test.skipIf(tiny || bare)('every kind of part block and reading works', async () => {
+    // On the Leonardo, tone() takes timer 3, which dims pin 5, so the lamp goes on pin 13 (timer 4).
+    const parts = onBoard(ALL_PART_BLOCKS.parts).map((part) =>
+      boardId === 'leonardo' && part.id === 'led' ? { ...part, pins: { pin: '13' } } : part,
+    );
+    const circuit = circuitOn(boardId, await compileFlowchart(boardId, ALL_PART_BLOCKS.chart, parts), parts);
+    const settle = () => {
+      circuit.board.run(0.05);
+      circuit.readOutputs();
+      circuit.board.run(0.05);
+      return circuit.readOutputs();
+    };
+
+    circuit.setInput('knob', 512);
+    let outputs = settle();
+    expect(outputs.get('led')).toBeCloseTo(0.5, 1);
+    // 512 / 103 is 4: segments B, C, F and G.
+    const lit = (outputs.get('display') as number[]).map((share) => share > 0.5);
+    expect(lit).toEqual([false, true, true, false, false, true, true, false]);
+    expect(outputs.get('buzzer')).toBe(0);
+
+    circuit.setInput('button', 1);
+    outputs = settle();
+    expect(outputs.get('buzzer')).toBeCloseTo(440, 0);
+    circuit.setInput('button', 0);
+    expect(settle().get('buzzer')).toBe(0);
+  });
+
+  // Roadmap week 46: debugging on the Pico.
+  test.skipIf(pico)('debugging: a breakpoint pauses before its block, and Step runs one block at a time', async () => {
+    const flowchart = chartOnBoard(TRAFFIC_LIGHT.flowchart!);
+    const { circuit, debug } = await debugFlowchart(boardId, flowchart, onBoard(TRAFFIC_LIGHT.parts));
+    const lights = ['2', '3', '4'].map(pin);
+    // Green on, wait, green off, yellow on, wait, yellow off, …
+    const [, , , yellowOn, waitYellow, yellowOff] = flowchart.loop.map((block) => block.id);
+    debug.breakpoints = new Set([yellowOn]);
+
+    // Runs green for 3 s, then pauses before turning yellow on: green is already off.
+    for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+    expect(debug.mode).toBe('paused');
+    expect(debug.current).toBe(yellowOn);
+    expect(circuit.board.timeSeconds).toBeCloseTo(3, 1);
+    expect(lights.filter((light) => circuit.board.isHigh(light))).toEqual([]);
+
+    // While paused, no chip time passes.
+    const pausedAt = circuit.board.timeSeconds;
+    debug.run(0.5);
+    expect(circuit.board.timeSeconds).toBe(pausedAt);
+
+    // Each step runs one block: yellow on, then the 1 s wait, which a step doesn't wait out, then yellow off.
+    const stepToNextBlock = () => {
+      debug.step();
+      for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+      return debug.current;
+    };
+    expect(stepToNextBlock()).toBe(waitYellow);
+    expect(circuit.board.isHigh(lights[1])).toBe(true);
+    expect(stepToNextBlock()).toBe(yellowOff);
+    expect(circuit.board.timeSeconds - pausedAt).toBeLessThan(0.02);
+
+    // Continue runs to the breakpoint again, waiting out red's 3 s and green's 3 s.
+    debug.resume();
+    for (let i = 0; i < 200 && debug.mode !== 'paused'; i++) debug.run(0.05);
+    expect(debug.current).toBe(yellowOn);
+    expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(6, 1);
+  }, 30_000);
+
+  // Roadmap week 27. The PIC16F84A has no A/D for a knob.
+  test.skipIf(bare || pico)('debugging: Step over a 3 s Wait takes no time, and the knob’s position shows in the watch', async () => {
+    const parts = onBoard([
+      { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A0' }, value: 100 },
+      { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } },
+    ]);
+    const chart: Flowchart = {
+      variables: [],
+      setup: [],
+      loop: [
+        {
+          id: 'check',
+          type: 'if',
+          condition: 'knob1.position > 500',
+          then: [{ id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} }],
+          else: [{ id: 'off', type: 'partAction', partId: 'led', action: 'off', settings: {} }],
+        },
+        { id: 'wait', type: 'delay', milliseconds: '3000' },
+      ],
+    };
+    const { circuit, debug } = await debugFlowchart(boardId, chart, parts);
+    const runUntilPaused = () => {
+      for (let i = 0; i < 200 && debug.mode !== 'paused'; i++) debug.run(0.05);
+      return debug.current;
+    };
+    const watch = () => readingsNow(chart, parts, Object.fromEntries(circuit.inputs));
+    debug.breakpoints = new Set(['wait']);
+    expect(runUntilPaused()).toBe('wait');
+    expect(watch()).toEqual([{ name: 'knob1.position', value: 100 }]);
+
+    // Turned while paused, the knob shows what the If will read.
+    circuit.setInput('knob', 700);
+    expect(watch()).toEqual([{ name: 'knob1.position', value: 700 }]);
+    const pausedAt = circuit.board.timeSeconds;
+    debug.step();
+    expect(runUntilPaused()).toBe('check');
+    expect(circuit.board.timeSeconds - pausedAt).toBeLessThan(0.02);
+    debug.step();
+    expect(runUntilPaused()).toBe('on');
+    debug.step();
+    expect(runUntilPaused()).toBe('wait');
+    expect(circuit.board.isHigh(parts[1].pins.pin)).toBe(true);
+
+    // Continue waits the 3 s out.
+    debug.resume();
+    expect(runUntilPaused()).toBe('wait');
+    expect(circuit.board.timeSeconds - pausedAt).toBeCloseTo(3, 1);
+  }, 30_000);
+
+  test.skipIf(bare || pico)('debugging: the variable watch reads whole, decimal and true/false variables', async () => {
+    const { circuit, debug } = await debugFlowchart(boardId, COUNTING, []);
+    debug.breakpoints = new Set(['wait']);
+    const pauseAtWait = () => {
+      debug.resume();
+      for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+    };
+
+    pauseAtWait();
+    expect(debug.readVariables()).toEqual({ count: -2, half: -1, even: true });
+    pauseAtWait();
+    expect(debug.readVariables()).toEqual({ count: -1, half: -0.5, even: false });
+    for (let i = 0; i < 5; i++) pauseAtWait();
+    expect(debug.readVariables()).toEqual({ count: 4, half: 2, even: true });
+    expect(circuit.board.timeSeconds).toBeGreaterThan(0.6);
+  });
+
+  // The PIC16F84A has 68 bytes of RAM and 1K words of program memory: no room for decimals, or for SDCC's % on whole
+  // numbers.
+  test.runIf(bare)('debugging: the variable watch reads a whole number and a true/false', async () => {
+    const chart: Flowchart = {
+      variables: COUNTING.variables.filter((v) => v.type !== 'decimal'),
+      setup: [],
+      loop: [COUNTING.loop[0], { id: 'flip', type: 'setVariable', variable: 'even', value: 'not even' }, COUNTING.loop[3]],
+    };
+    const { debug } = await debugFlowchart(boardId, chart, []);
+    debug.breakpoints = new Set(['wait']);
+    const pauseAtWait = () => {
+      debug.resume();
+      for (let i = 0; i < 100 && debug.mode !== 'paused'; i++) debug.run(0.05);
+    };
+    pauseAtWait();
+    expect(debug.readVariables()).toEqual({ count: -2, even: false });
+    for (let i = 0; i < 6; i++) pauseAtWait();
+    expect(debug.readVariables()).toEqual({ count: 4, even: false });
+  });
+
+  test.runIf(bare)('a flowchart too big for it says what it ran out of', async () => {
+    const { result } = await post({ board: boardId, source: generateFor(boardId, COUNTING, []).code });
+    if (result.ok) throw new Error('It compiled');
+    expect(result.output).toMatch(/^The program doesn't fit in the PIC16F84A's program memory \(1024 words\)/);
+  });
+}

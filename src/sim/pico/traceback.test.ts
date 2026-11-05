@@ -10,6 +10,7 @@ test('an error in main.py shows at its line', () => {
   const output = `hello\n${traceback(['"main.py", line 3, in <module>'], "NameError: name 'y' isn't defined")}${BANNER}`;
   expect(programError(output)).toEqual({
     line: 3,
+    lines: [3],
     column: 1,
     severity: 'error',
     message: "NameError: name 'y' isn't defined",
@@ -23,7 +24,7 @@ test('a syntax error has only its line', () => {
 
 test('an error inside a function shows where it happened, not where it was called', () => {
   const frames = ['"main.py", line 4, in <module>', '"main.py", line 2, in f'];
-  expect(programError(traceback(frames, 'ZeroDivisionError: divide by zero') + BANNER)).toMatchObject({ line: 2 });
+  expect(programError(traceback(frames, 'ZeroDivisionError: divide by zero') + BANNER)).toMatchObject({ line: 2, lines: [4, 2] });
 });
 
 test('an error in another module shows at the line of main.py that called it', () => {

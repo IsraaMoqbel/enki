@@ -1,0 +1,175 @@
+import { toFiveVolts } from '../parts/basic';
+import { wiredToPins } from '../parts/lcd';
+import type { PartKind } from '../parts/types';
+import type { CodePart } from './partCode';
+
+// What each part's actions and readings (partCode.ts) are in MicroPython on the Pico, with Enki's LCD module
+// (src/sim/pico/python/lcd.py). A part's pins are its GPIO numbers, and the part is an object named after it, made
+// once at the start: a Pin, a PWM output, an ADC or an LCD.
+
+export interface PythonContext {
+  /** Whether the flowchart sets this part's brightness, so its pin is a PWM output rather than a plain one. */
+  dimmed: boolean;
+  /** Marks a name the code uses as imported: one of machine's (Pin), a module (time), or Enki's LCD. */
+  use(name: string): void;
+}
+
+/** A function the generated code needs, written once, with the names it uses (see PythonContext.use). */
+export interface PythonHelper {
+  code: string;
+  uses?: string[];
+}
+
+export interface PythonPartCode {
+  /** The part's object: `led1 = Pin(13, Pin.OUT)`. */
+  globals(part: CodePart, context: PythonContext): string[];
+  /** Lines at the start of Setup, before the flowchart's own blocks. */
+  setup?(part: CodePart): string[];
+  /**
+   * Statements for each action, given its settings as Python by setting id: a value as a whole number, or text to
+   * show as the other boards show it. `outer` is how tightly the code around the setting binds (see pythonCodegen.ts).
+   */
+  actions: Record<string, (part: CodePart, value: (id: string, outer?: number) => string, context: PythonContext) => string[]>;
+  readings: Record<string, (part: CodePart) => { code: string; precedence?: number }>;
+  /** Functions the part's code calls, by name. */
+  helpers?: Record<string, PythonHelper>;
+}
+
+/** Python's operators' precedence, as pythonCodegen.ts numbers it: `x == 0` and `x // 64`. */
+const COMPARISON = 4;
+const PRODUCT = 6;
+
+const pin = (part: CodePart) => part.pins.pin;
+const commonAnode = (part: CodePart) => (part.variant === 'anode' ? 'True' : 'False');
+const trig = (part: CodePart) => `${part.name}_trig`;
+const echo = (part: CodePart) => `${part.name}_echo`;
+
+const TURN_SERVO = `def turn_servo(servo, degrees):
+    # Turns a servo to 0 to 180 degrees, with the pulses Arduino's Servo library sends: 544 to 2400 microseconds.
+    degrees = min(max(degrees, 0), 180)
+    servo.duty_ns((544 + degrees * (2400 - 544) // 180) * 1000)`;
+
+const READ_DISTANCE = `def read_distance_cm(trig, echo):
+    # Measures distance in cm with an HC-SR04 ultrasonic sensor. 0 means no echo came back.
+    trig.value(0)
+    time.sleep_us(2)
+    trig.value(1)
+    time.sleep_us(10)
+    trig.value(0)
+    return max(time_pulse_us(echo, 1, 30000), 0) // 58`;
+
+const SHOW_DIGIT = `def show_digit(pins, digit, common_anode):
+    # Shows digit 0 to 9 on a seven-segment display; any other number blanks it. pins are segments A to G and the
+    # decimal point.
+    digits = (0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F)
+    segments = digits[digit] if 0 <= digit <= 9 else 0
+    for i, pin in enumerate(pins):
+        pin.value((segments >> i & 1) != common_anode)`;
+
+/** Starts a tone on a buzzer, a PWM output: its frequency, on half the time. */
+const startTone = (part: CodePart, frequency: string) => [`${part.name}.freq(${frequency})`, `${part.name}.duty_u16(32768)`];
+
+export const PYTHON_PART_CODE: Record<PartKind, PythonPartCode> = {
+  // Once its brightness is set, the LED's pin is a PWM output, so on and off are full and no brightness.
+  led: {
+    globals: (part, { dimmed, use }) => {
+      use('Pin');
+      if (!dimmed) return [`${part.name} = Pin(${pin(part)}, Pin.OUT)`];
+      use('PWM');
+      return [`${part.name} = PWM(Pin(${pin(part)}), freq=1000, duty_u16=0)  # brightness 0 to 65535`];
+    },
+    actions: {
+      on: (part, _, { dimmed }) => [dimmed ? `${part.name}.duty_u16(65535)` : `${part.name}.value(1)`],
+      off: (part, _, { dimmed }) => [dimmed ? `${part.name}.duty_u16(0)` : `${part.name}.value(0)`],
+      // 0 to 255, as Arduino's analogWrite takes it.
+      brightness: (part, value) => [`${part.name}.duty_u16(${value('level', PRODUCT)} * 257)`],
+    },
+    readings: {},
+  },
+  // Wired to GND, a button needs the pin's pull-up and reads 0 while pressed; wired to the supply, it has a pull-down
+  // resistor and reads 1.
+  button: {
+    globals: (part, { use }) => {
+      use('Pin');
+      return [`${part.name} = Pin(${pin(part)}, Pin.IN${toFiveVolts(part) ? '' : ', Pin.PULL_UP'})`];
+    },
+    actions: {},
+    readings: { pressed: (part) => ({ code: `${part.name}.value() == ${toFiveVolts(part) ? 1 : 0}`, precedence: COMPARISON }) },
+  },
+  potentiometer: {
+    globals: (part, { use }) => {
+      use('ADC');
+      return [`${part.name} = ADC(${pin(part)})  # read_u16() // 64 is 0 to 1023, as Arduino's analogRead gives`];
+    },
+    actions: {},
+    readings: { position: (part) => ({ code: `${part.name}.read_u16() // 64`, precedence: PRODUCT }) },
+  },
+  buzzer: {
+    globals: (part, { use }) => {
+      use('PWM');
+      use('Pin');
+      return [`${part.name} = PWM(Pin(${pin(part)}), freq=440, duty_u16=0)  # silent until a tone starts`];
+    },
+    actions: {
+      tone: (part, value) => startTone(part, value('frequency')),
+      note: (part, value, { use }) => {
+        use('time');
+        return [...startTone(part, value('frequency')), `time.sleep_ms(${value('milliseconds')})`, `${part.name}.duty_u16(0)`];
+      },
+      stop: (part) => [`${part.name}.duty_u16(0)`],
+    },
+    readings: {},
+  },
+  servo: {
+    globals: (part, { use }) => {
+      use('PWM');
+      use('Pin');
+      return [`${part.name} = PWM(Pin(${part.pins.signal}), freq=50, duty_ns=1_500_000)  # 90 degrees, as Arduino's Servo starts`];
+    },
+    actions: { turn: (part, value) => [`turn_servo(${part.name}, ${value('angle')})`] },
+    readings: {},
+    helpers: { turn_servo: { code: TURN_SERVO } },
+  },
+  ultrasonic: {
+    globals: (part, { use }) => {
+      use('Pin');
+      return [`${trig(part)} = Pin(${part.pins.trig}, Pin.OUT, value=0)`, `${echo(part)} = Pin(${part.pins.echo}, Pin.IN)`];
+    },
+    actions: {},
+    readings: { distance: (part) => ({ code: `read_distance_cm(${trig(part)}, ${echo(part)})` }) },
+    helpers: { read_distance_cm: { code: READ_DISTANCE, uses: ['time', 'time_pulse_us'] } },
+  },
+  sevenSegment: {
+    globals: (part, { use }) => {
+      use('Pin');
+      const pins = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'dp'].map((id) => part.pins[id]);
+      return [`${part.name} = [Pin(n, Pin.OUT) for n in (${pins.join(', ')})]  # A to G, decimal point`];
+    },
+    setup: (part) => [`show_digit(${part.name}, -1, ${commonAnode(part)})`],
+    actions: {
+      show: (part, value) => [`show_digit(${part.name}, ${value('digit')}, ${commonAnode(part)})`],
+      clear: (part) => [`show_digit(${part.name}, -1, ${commonAnode(part)})`],
+    },
+    readings: {},
+    helpers: { show_digit: { code: SHOW_DIGIT } },
+  },
+  lcd: {
+    globals: (part, { use }) => {
+      use('LCD');
+      if (wiredToPins(part)) {
+        const { rs, e, d4, d5, d6, d7 } = part.pins;
+        return [`${part.name} = LCD(rs=${rs}, e=${e}, d4=${d4}, d5=${d5}, d6=${d6}, d7=${d7})`];
+      }
+      use('I2C');
+      return [`${part.name} = LCD(I2C(0), ${part.variant ?? '0x27'})  # I2C(0) is on GP4 (SDA) and GP5 (SCL)`];
+    },
+    actions: {
+      print: (part, value) => [
+        ...(value('column') && value('row') ? [`${part.name}.set_cursor(${value('column')}, ${value('row')})`] : []),
+        `${part.name}.print(${value('text')})`,
+      ],
+      clear: (part) => [`${part.name}.clear()`],
+    },
+    readings: {},
+  },
+};

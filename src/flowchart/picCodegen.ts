@@ -3,10 +3,10 @@ import { usesI2c, wiredToPins } from '../parts/lcd';
 import { isWired } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { SKIP_WAIT, type PinInfo, type PinName } from '../sim/board';
-import { TYPED, expressionsOf, generate, mapValues, usedParts, usesSerial, type Dialect, type GeneratedCode } from './codegen';
+import { TYPED, expressionsOf, generate, mapValues, textTypeReader, usedParts, usesSerial, type Dialect, type GeneratedCode } from './codegen';
 import { namesIn, parseExpression, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart, type VariableType } from './model';
-import { PART_CODE, isQuotedText } from './partCode';
+import { isQuotedText } from './partCode';
 import { PIC_PART_CODE, trisBit } from './picPartCode';
 
 // Flowcharts as C for SDCC on the PIC boards, with Enki's library (server/pic/include/enki.h). The code reads like the
@@ -139,7 +139,7 @@ export function generatePic(
 function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[], chip: PicBoardId): Dialect {
   const pinsByName = new Map(pins.map((pin) => [pin.name, pin]));
   const channel = (name: string) => pinsByName.get(name)?.analogCode?.replace('AN', '') ?? name;
-  const valueType = typeReader(chart, parts, pins);
+  const valueType = textTypeReader(chart, parts, pins);
   const dimmed = new Set(
     allBlocks(chart).flatMap(({ block }) =>
       block.type === 'partAction' && block.action === 'brightness' ? [block.partId] : [],
@@ -206,48 +206,6 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
 /** "AN0", "AN0 and AN1", "AN0, AN1 and AN3". */
 function listed(names: string[]): string {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-}
-
-/**
- * Works out the kind of value an expression typed in a block gives, as C would: a decimal makes arithmetic decimal.
- * `typed` is text.
- */
-function typeReader(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[]) {
-  const variables = new Map(chart.variables.map((v) => [v.name, v.type]));
-  const partsByName = new Map(parts.map((part) => [part.name, part]));
-  const pinNames = new Set(pins.map((pin) => pin.name));
-  const typeOf = (e: Expression): VariableType | 'text' => {
-    switch (e.kind) {
-      case 'number':
-        return e.text.includes('.') ? 'decimal' : 'whole';
-      case 'boolean':
-        return 'boolean';
-      case 'text':
-        return 'text';
-      case 'name': {
-        if (variables.has(e.name)) return variables.get(e.name)!;
-        if (e.name === TYPED) return 'text';
-        if (pinNames.has(e.name) || !e.name.includes('.')) return 'whole';
-        const [partName, readingId] = e.name.split('.');
-        const part = partsByName.get(partName);
-        return (part && PART_CODE[part.kind].readings.find((r) => r.id === readingId)?.type) ?? 'whole';
-      }
-      case 'call':
-        // min, max, abs and constrain are macros, so a decimal argument gives a decimal.
-        return ['min', 'max', 'abs', 'constrain'].includes(e.name) && e.args.some((arg) => typeOf(arg) === 'decimal')
-          ? 'decimal'
-          : 'whole';
-      case 'unary':
-        return e.operator === '!' ? 'boolean' : typeOf(e.operand) === 'decimal' ? 'decimal' : 'whole';
-      case 'binary':
-        if (!['+', '-', '*', '/', '%'].includes(e.operator)) return 'boolean';
-        return typeOf(e.left) === 'decimal' || typeOf(e.right) === 'decimal' ? 'decimal' : 'whole';
-    }
-  };
-  return (text: string): VariableType | 'text' => {
-    const parsed = parseExpression(text);
-    return parsed.ok ? typeOf(parsed.expression) : 'whole';
-  };
 }
 
 /**

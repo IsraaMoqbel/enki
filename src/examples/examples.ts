@@ -2,6 +2,7 @@ import { BOARD_IDS, type BoardId, type PicBoardId } from '../../shared/compileAp
 import { generateArduino } from '../flowchart/codegen';
 import { EMPTY_FLOWCHART, changePins, type Block, type Flowchart } from '../flowchart/model';
 import { generatePic } from '../flowchart/picCodegen';
+import { generatePython } from '../flowchart/pythonCodegen';
 import { fitPartToBoard } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { BOARDS, samePin, serialPins, type BoardModel } from '../sim/boards';
@@ -22,7 +23,10 @@ export interface Example {
   code?(board: BoardId): string;
 }
 
-/** The boards flowcharts run on: all but the Pico, until roadmap week 45. */
+/**
+ * The boards the flowchart examples are for: all but the Pico, which gets its examples in roadmap week 47. Until then
+ * they move to it by Arduino number, as other flowcharts do.
+ */
 const FLOWCHART_BOARDS = BOARD_IDS.filter((id) => id !== 'pico');
 
 /** The ATmega boards, which have the pins and peripherals of an Arduino Uno or more. */
@@ -39,7 +43,9 @@ export function exampleOn(example: Example, board: BoardModel): { flowchart: Flo
     example.code?.(board.id) ??
     (board.language === 'c'
       ? generatePic(flowchart, parts, { pins: board.pins, chip: board.id as PicBoardId }).code
-      : generateArduino(flowchart, parts, { pins: board.pins, usbSerial: board.serial === 'usb' }).code);
+      : board.language === 'python'
+        ? generatePython(flowchart, parts, { pins: board.pins }).code
+        : generateArduino(flowchart, parts, { pins: board.pins, usbSerial: board.serial === 'usb' }).code);
   return { flowchart, parts, code };
 }
 

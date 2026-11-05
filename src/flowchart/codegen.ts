@@ -2,7 +2,7 @@ import { isWired } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { SKIP_WAIT, type PinInfo, type PinName } from '../sim/board';
 import { namesIn, parseExpression, type BinaryOperator, type Expression } from './expression';
-import { allBlocks, type Block, type Flowchart, type Variable } from './model';
+import { allBlocks, type Block, type Flowchart, type Variable, type VariableType } from './model';
 import { PART_CODE, isQuotedText, type CodePart } from './partCode';
 
 /** What wrote a line of generated code: a block, by id, or a variable's declaration, by the variable's index. */
@@ -377,6 +377,54 @@ export function expressionsOf(block: Block): string[] {
     case 'writePin':
       return [];
   }
+}
+
+/**
+ * Works out the kind of value an expression gives, as C would: a decimal makes arithmetic decimal. `typed` is text.
+ * A pin's name is its number.
+ */
+export function typeReader(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[]) {
+  const variables = new Map(chart.variables.map((v) => [v.name, v.type]));
+  const partsByName = new Map(parts.map((part) => [part.name, part]));
+  const pinNames = new Set(pins.map((pin) => pin.name));
+  const typeOf = (e: Expression): VariableType | 'text' => {
+    switch (e.kind) {
+      case 'number':
+        return e.text.includes('.') ? 'decimal' : 'whole';
+      case 'boolean':
+        return 'boolean';
+      case 'text':
+        return 'text';
+      case 'name': {
+        if (variables.has(e.name)) return variables.get(e.name)!;
+        if (e.name === TYPED) return 'text';
+        if (pinNames.has(e.name) || !e.name.includes('.')) return 'whole';
+        const [partName, readingId] = e.name.split('.');
+        const part = partsByName.get(partName);
+        return (part && PART_CODE[part.kind].readings.find((r) => r.id === readingId)?.type) ?? 'whole';
+      }
+      case 'call':
+        // min, max, abs and constrain are macros, so a decimal argument gives a decimal.
+        return ['min', 'max', 'abs', 'constrain'].includes(e.name) && e.args.some((arg) => typeOf(arg) === 'decimal')
+          ? 'decimal'
+          : 'whole';
+      case 'unary':
+        return e.operator === '!' ? 'boolean' : typeOf(e.operand) === 'decimal' ? 'decimal' : 'whole';
+      case 'binary':
+        if (!['+', '-', '*', '/', '%'].includes(e.operator)) return 'boolean';
+        return typeOf(e.left) === 'decimal' || typeOf(e.right) === 'decimal' ? 'decimal' : 'whole';
+    }
+  };
+  return typeOf;
+}
+
+/** The kind of value an expression typed in a block gives (see typeReader); 'whole' if it can't be read. */
+export function textTypeReader(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[]) {
+  const typeOf = typeReader(chart, parts, pins);
+  return (text: string): VariableType | 'text' => {
+    const parsed = parseExpression(text);
+    return parsed.ok ? typeOf(parsed.expression) : 'whole';
+  };
 }
 
 export function mapValues(record: Record<string, string>, change: (value: string) => string): Record<string, string> {

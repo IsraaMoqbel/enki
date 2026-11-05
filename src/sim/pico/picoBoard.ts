@@ -32,6 +32,8 @@ const HEADER_GPIOS = [...Array.from({ length: 23 }, (_, n) => n), 26, 27, 28];
 export const PICO_LED = 'GP25';
 const ADC_FIRST_GPIO = 26;
 const ADC_MAX = 4095;
+/** A GPIO pad at reset (RP2040 datasheet, 2.19.6.3): input on, 4 mA drive, pull-down, Schmitt trigger. */
+const PAD_RESET = 0x56;
 
 /**
  * The Pico's header pins parts can use. Each GPn stands in for the Uno's pin n up to 13, and GP26–GP28 for A0–A2, so
@@ -107,6 +109,9 @@ export class PicoBoard implements Board {
     this.random = random;
     const mcu = this.simulator.rp2040;
     this.mcu = mcu;
+    // Each pad as the RP2040 starts it, with its input on (PADS_BANK0's GPIOn reset value). rp2040js starts them with
+    // it off, so a pin read without setting it up, as Pin(26).value() is, would read 0.
+    for (const gpio of mcu.gpio) gpio.padValue = PAD_RESET;
     mcu.logger = new ConsoleLogger(LogLevel.Error);
     mcu.loadBootrom(firmware.bootrom);
     loadUf2(firmware.micropython, mcu.flash);

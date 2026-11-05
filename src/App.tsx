@@ -11,11 +11,19 @@ import { compileSketch } from './compiler';
 import { CodeEditor } from './editor/CodeEditor';
 import { WatchPanel } from './editor/WatchPanel';
 import { EXAMPLES, PICO_BLINK, exampleOn, examplesFor, picStarter, type Example } from './examples/examples';
-import { generateArduino } from './flowchart/codegen';
+import { generateArduino, type LineOwner } from './flowchart/codegen';
 import { generatePic } from './flowchart/picCodegen';
+import { generatePython } from './flowchart/pythonCodegen';
 import { FlowchartEditor } from './flowchart/FlowchartEditor';
 import { EMPTY_FLOWCHART, changePins, renameVariable, type Flowchart } from './flowchart/model';
-import { mergeProblems, placeCompileErrors, problemCount, validateChart, type ChartProblems } from './flowchart/validate';
+import {
+  mergeProblems,
+  placeCompileErrors,
+  placeProgramError,
+  problemCount,
+  validateChart,
+  type ChartProblems,
+} from './flowchart/validate';
 import { KeyboardBox, MouseBox } from './KeyboardMouse';
 import { PartSettings } from './parts/PartSettings';
 import { PartVisual, partReading } from './parts/PartVisual';
@@ -96,6 +104,9 @@ export function App() {
   const [problem, setProblem] = useState<string | null>(null);
   // The compiler's errors in code made from the flowchart, shown on blocks until the flowchart changes.
   const [compileErrors, setCompileErrors] = useState<{ chart: Flowchart; problems: ChartProblems } | null>(null);
+  // The flowchart the Pico's program was made from, and what wrote each line of it, to put MicroPython's errors on its
+  // blocks. Null while the Code tab's program runs.
+  const [ranChart, setRanChart] = useState<{ chart: Flowchart; lineOwners: readonly (LineOwner | undefined)[] } | null>(null);
   const [soundOn, setSoundOn] = useState(true);
   // What the serial monitor ends each line it sends with; a newline, as Arduino's monitor does at first.
   const [lineEnding, setLineEnding] = useState('\n');
@@ -157,13 +168,28 @@ export function App() {
       .filter((part) => chartProblems.parts.has(part.id) || boardPinsUsed(part, board).some((pin) => sharedPins.has(pin)))
       .map((part) => part.id),
   );
-  const shownProblems =
-    compileErrors?.chart === flowchart ? mergeProblems(chartProblems, compileErrors.problems) : chartProblems;
-  // Flowcharts come to the Pico in roadmap week 45.
+  // On the Pico, MicroPython reports an error in the program over the serial port, as a traceback, and runs on at its
+  // prompt. Until the next Run or Stop, the error shows at its line in the editor, as a compiler's does, or on its
+  // block in a program made from the flowchart, while the flowchart is as it ran.
+  const pythonError = python && program ? programError(circuit.serial) : null;
+  const pythonErrorKey = pythonError && `${pythonError.line}:${pythonError.message}`;
+  // Kept by the error's key, so the editor and the flowchart get a new error when it changes, not with each line printed.
+  const shownDiagnostics = useMemo(
+    () => (pythonErrorKey && !ranChart ? [pythonError!] : diagnostics),
+    [pythonErrorKey, ranChart, diagnostics],
+  );
+  const errors = shownDiagnostics.filter((d) => d.severity === 'error');
+  const chartError = useMemo(
+    () => (pythonErrorKey && ranChart ? { chart: ranChart.chart, problems: placeProgramError(pythonError!, ranChart.lineOwners) } : null),
+    [pythonErrorKey, ranChart],
+  );
+  const placedErrors =
+    compileErrors?.chart === flowchart ? compileErrors.problems : chartError?.chart === flowchart ? chartError.problems : null;
+  const shownProblems = placedErrors ? mergeProblems(chartProblems, placedErrors) : chartProblems;
   const generated = useMemo(
     () =>
       python
-        ? null
+        ? generatePython(flowchart, parts, { pins: board.pins })
         : pic
           ? generatePic(flowchart, parts, { pins: board.pins, chip: pic })
           : generateArduino(flowchart, parts, { pins: board.pins, usbSerial: board.serial === 'usb' }),
@@ -238,13 +264,14 @@ export function App() {
     setProgram(null);
     setProblem(null);
     setCompileErrors(null);
-    if (boardId === 'pico') return runPython();
+    setRanChart(null);
     if (view === 'flowchart' && problemCount(chartProblems) > 0) {
       const count = problemCount(chartProblems);
       setStatus('failed');
       setProblem(`Fix the ${count === 1 ? 'problem' : `${count} problems`} marked in red first.`);
       return;
     }
+    if (boardId === 'pico') return runPython();
     setStatus('compiling');
     const debug = view === 'flowchart' ? debugCode() : null;
     try {
@@ -293,20 +320,17 @@ export function App() {
   }
 
   /**
-   * Runs the Code tab's program on the Pico, whose MicroPython runs it as it is: nothing to compile, only the file
-   * system to write it to, once the Pico's firmware has loaded.
+   * Runs the Code tab's program on the Pico, or the code made from the flowchart, which MicroPython runs as it is:
+   * nothing to compile, only the file system to write it to, once the Pico's firmware has loaded.
    */
   async function runPython() {
     setDiagnostics([]);
-    if (view === 'flowchart') {
-      setStatus('failed');
-      setProblem(`Flowcharts don’t run on the ${board.name} yet. Write MicroPython in the Code tab.`);
-      return;
-    }
     setStatus('compiling');
     try {
       const littlefs = await loadPico();
-      setProgram({ board: boardId, hex: pythonProgramHex(littlefs, source) });
+      const fromChart = view === 'flowchart' ? generated : null;
+      setProgram({ board: boardId, hex: pythonProgramHex(littlefs, fromChart?.code ?? source) });
+      setRanChart(fromChart && { chart: flowchart, lineOwners: fromChart.lineOwners });
       setStatus('running');
     } catch (error) {
       setStatus('failed');
@@ -316,6 +340,7 @@ export function App() {
 
   function stop() {
     setProgram(null);
+    setRanChart(null);
     setStatus('idle');
   }
 
@@ -455,14 +480,6 @@ export function App() {
 
   const removePart = (id: string) => setParts(placed.filter((part) => part.id !== id));
 
-  // On the Pico, MicroPython reports an error in the program over the serial port, as a traceback, and runs on at its
-  // prompt. The error shows at its line in the editor, as a compiler's does, until the next Run or Stop.
-  const pythonError = python && program ? programError(circuit.serial) : null;
-  const pythonErrorKey = pythonError && `${pythonError.line}:${pythonError.message}`;
-  // Kept by the error's key, so the editor gets a new list when the error changes, not with each line printed.
-  const shownDiagnostics = useMemo(() => (pythonErrorKey ? [pythonError!] : diagnostics), [pythonErrorKey, diagnostics]);
-  const errors = shownDiagnostics.filter((d) => d.severity === 'error');
-
   return (
     <main>
       <header>
@@ -471,7 +488,7 @@ export function App() {
           {arduino
             ? 'Build a flowchart or write an Arduino sketch, connect parts, then click Run.'
             : python
-              ? 'Write a MicroPython program, connect parts, then click Run.'
+              ? 'Build a flowchart or write a MicroPython program, connect parts, then click Run.'
               : 'Build a flowchart or write a C program for the chip, connect parts, then click Run.'}
         </p>
       </header>
@@ -592,20 +609,16 @@ export function App() {
               </button>
             ))}
           </div>
-          {(view === 'code' || generated) && (
-            <p className="tab-note">
-              {view === 'code' && program?.code && !codeRunning
-                ? 'The code has changed since it ran. Run it again to step through it.'
-                : view === 'code' && program?.tooBigToDebug
-                  ? `Compiled for the debugger, this ${arduino ? 'sketch' : 'C program'} doesn’t fit the ${board.name}, so it runs without pausing or stepping.`
-                  : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : python ? 'MicroPython program' : 'C program'} below.`}
-              {/* Stepping through MicroPython comes in roadmap week 46. */}
-              {view === 'code' && !program?.tooBigToDebug && !python && ' Click left of a line’s number, or press F9, to pause there.'}
-            </p>
-          )}
-          {view === 'flowchart' && !generated ? (
-            <p className="bench-hint">Flowcharts don’t run on the {board.name} yet. Write MicroPython in the Code tab.</p>
-          ) : view === 'flowchart' ? (
+          <p className="tab-note">
+            {view === 'code' && program?.code && !codeRunning
+              ? 'The code has changed since it ran. Run it again to step through it.'
+              : view === 'code' && program?.tooBigToDebug
+                ? `Compiled for the debugger, this ${arduino ? 'sketch' : 'C program'} doesn’t fit the ${board.name}, so it runs without pausing or stepping.`
+                : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : python ? 'MicroPython program' : 'C program'} below.`}
+            {/* Stepping through MicroPython comes in roadmap week 46. */}
+            {view === 'code' && !program?.tooBigToDebug && !python && ' Click left of a line’s number, or press F9, to pause there.'}
+          </p>
+          {view === 'flowchart' ? (
             <FlowchartEditor
               chart={flowchart}
               onChange={setFlowchart}
@@ -613,8 +626,8 @@ export function App() {
               parts={parts}
               serial={board.serial !== null}
               problems={shownProblems}
-              code={generated!.code}
-              codeLanguage={arduino ? 'Arduino' : 'C'}
+              code={generated.code}
+              codeLanguage={arduino ? 'Arduino' : python ? 'MicroPython' : 'C'}
               running={
                 program?.debug && circuit.debug
                   ? {
@@ -651,13 +664,20 @@ export function App() {
           {view === 'code' && codeRunning && circuit.debug?.watch && (
             <WatchPanel watch={circuit.debug.watch} paused={paused} hasLocals={program?.code?.functions !== undefined} />
           )}
-          {(status === 'failed' || (python && errors.length > 0)) && (
+          {(status === 'failed' || (python && (errors.length > 0 || chartError))) && (
             <div className="problems" role="alert">
               {view === 'code' && errors.map((d) => (
                 <p key={`${d.line}:${d.column}:${d.message}`}>
                   <strong>Line {d.line}:</strong> {d.message}
                 </p>
               ))}
+              {chartError && (
+                <p>
+                  {chartError.problems && view === 'flowchart'
+                    ? 'MicroPython stopped at a problem in the flowchart. It’s marked in red.'
+                    : `MicroPython stopped the flowchart’s program at line ${pythonError!.line}: ${pythonError!.message}`}
+                </p>
+              )}
               {problem && <pre>{problem}</pre>}
             </div>
           )}
