@@ -6,6 +6,7 @@ import {
   PIC_CLOCK_HZ,
   type PicBoardId,
 } from '../shared/compileApi.ts';
+import { LIBRARIES, librariesFor } from '../shared/libraries.ts';
 import type { ProgramFile } from '../shared/programFiles.ts';
 import {
   BUTTON_COUNTER,
@@ -74,6 +75,30 @@ async function compile(board: BoardId, source: string, files: ProgramFile[] = []
   if (!result.ok) throw new Error(result.output ?? `${status} ${JSON.stringify(result)}`);
   return result.hex;
 }
+
+/**
+ * A sketch's start that uses each library, after its #include lines: something of it that needs its code, on pins
+ * every Arduino board here has, the ATtiny85's 0 to 4 among them.
+ */
+const LIBRARY_USES: Record<string, string> = {
+  Servo: 'Servo servo;\nvoid setup() { servo.attach(1); }',
+  LiquidCrystal: 'LiquidCrystal lcd(0, 1, 2, 3, 4, 0);\nvoid setup() { lcd.begin(16, 2); lcd.print("hi"); }',
+  'LiquidCrystal I2C': 'LiquidCrystal_I2C lcd(0x27, 16, 2);\nvoid setup() { lcd.init(); lcd.print("hi"); }',
+  Ultrasonic: 'Ultrasonic sensor(3, 4);\nvoid setup() { sensor.read(); }',
+  Bounce2: 'Bounce2::Button button;\nvoid setup() { button.attach(2, INPUT_PULLUP); button.update(); }',
+  ezButton: 'ezButton button(2);\nvoid setup() { button.loop(); }',
+  SevSeg:
+    'SevSeg display;\nvoid setup() { byte digits[] = {0}; byte segments[] = {1, 2, 3, 4, 1, 2, 3, 4};\n' +
+    '  display.begin(COMMON_CATHODE, 1, digits, segments); display.setNumber(1); display.refreshDisplay(); }',
+  TimerOne: 'void tick() {}\nvoid setup() { Timer1.initialize(1000); Timer1.attachInterrupt(tick); }',
+  elapsedMillis: 'elapsedMillis since;\nvoid setup() { since = 0; }',
+  Keyboard: 'void setup() { Keyboard.begin(); Keyboard.print("hi"); }',
+  Mouse: 'void setup() { Mouse.begin(); Mouse.move(1, 1); }',
+  Wire: 'void setup() { Wire.begin(); Wire.beginTransmission(0x27); Wire.endTransmission(); }',
+  SPI: 'void setup() { SPI.begin(); SPI.transfer(1); }',
+  SoftwareSerial: 'SoftwareSerial port(3, 4);\nvoid setup() { port.begin(9600); port.print("hi"); }',
+  EEPROM: 'void setup() { EEPROM.write(0, EEPROM.read(1)); }',
+};
 
 /** The code made from a flowchart for the board: Arduino C++, C on a PIC, or MicroPython on the Pico. */
 function generateFor(board: BoardId, chart: Flowchart, parts: PartConfig[], debug = false) {
@@ -1187,6 +1212,141 @@ void main(void) {
   });
 
   // Code made from a flowchart without problems compiles, so these flowcharts skip the checks.
+  // Roadmap week 49: each library a sketch can use, on each board it's listed for.
+  describe.each(COMPILED_BOARD_IDS.filter((id) => BOARDS[id].language === 'arduino'))('libraries on the %s', (boardId) => {
+    test.each(librariesFor(boardId).map((library) => [library.name] as const))('a sketch using %s compiles', async (name) => {
+      const library = LIBRARIES.find((known) => known.name === name)!;
+      const includes = library.includes.map((header) => `#include <${header}>\n`).join('');
+      const { result } = await post({ board: boardId, source: `${includes}${LIBRARY_USES[name]}\nvoid loop() {}\n` });
+      expect(result.ok, result.ok ? '' : result.output).toBe(true);
+    }, 30_000);
+  });
+
+  describe('libraries on the Uno', () => {
+    test('Ultrasonic reads the distance from the sensor', async () => {
+      const source = `#include <Ultrasonic.h>
+
+Ultrasonic sensor(4, 5);
+
+void setup() {
+  Serial.begin(9600);
+}
+
+void loop() {
+  Serial.println(sensor.read());
+  delay(100);
+}
+`;
+      const parts: PartConfig[] = [{ id: 'sensor', kind: 'ultrasonic', name: 'sensor', pins: { trig: '4', echo: '5' }, value: 120 }];
+      const circuit = circuitOn('uno', await compile('uno', source), parts);
+      const sent = serialText(circuit.board);
+      circuit.board.run(0.25);
+      circuit.setInput('sensor', 30);
+      circuit.board.run(0.3);
+      const readings = sent().trim().split(/\s+/).map(Number);
+      // The library divides the echo's length by 56 µs a cm, where sound takes 58.3, so it reads 4% long, as it does
+      // with a real sensor.
+      expect(readings[0]).toBe(125);
+      expect(readings.at(-1)).toBe(31);
+    });
+
+    test.each([
+      ['Bounce2', '#include <Bounce2.h>\n\nBounce2::Button button;\n', 'button.attach(2, INPUT_PULLUP);\n  button.setPressedState(LOW);', 'button.update();\n  if (button.pressed())'],
+      ['ezButton', '#include <ezButton.h>\n\nezButton button(2);\n', 'button.setDebounceTime(10);', 'button.loop();\n  if (button.isPressed())'],
+    ])('%s counts the presses of a button', async (_name, declare, start, pressed) => {
+      const source = `${declare}int presses;
+
+void setup() {
+  Serial.begin(9600);
+  ${start}
+}
+
+void loop() {
+  ${pressed} Serial.println(++presses);
+}
+`;
+      const parts: PartConfig[] = [{ id: 'button', kind: 'button', name: 'button', pins: { pin: '2' } }];
+      const circuit = circuitOn('uno', await compile('uno', source), parts);
+      const sent = serialText(circuit.board);
+      circuit.board.run(0.05);
+      for (let press = 0; press < 3; press++) {
+        circuit.setInput('button', 1);
+        circuit.board.run(0.1);
+        circuit.setInput('button', 0);
+        circuit.board.run(0.1);
+      }
+      expect(sent()).toBe('1\r\n2\r\n3\r\n');
+    });
+
+    test('SevSeg shows a number on the seven-segment display', async () => {
+      // Pin 13 for the common pin, which the display here doesn't have.
+      const source = `#include <SevSeg.h>
+
+SevSeg display;
+
+void setup() {
+  byte digits[] = {13};
+  byte segments[] = {3, 4, 6, 7, 9, 10, 11, 12};
+  display.begin(COMMON_CATHODE, 1, digits, segments, true);
+  display.setNumber(7);
+}
+
+void loop() {
+  display.refreshDisplay();
+}
+`;
+      const parts: PartConfig[] = [
+        { id: 'display', kind: 'sevenSegment', name: 'digit', pins: { a: '3', b: '4', c: '6', d: '7', e: '9', f: '10', g: '11', dp: '12' } },
+      ];
+      const circuit = circuitOn('uno', await compile('uno', source), parts);
+      expect(digitShown(settle(circuit).get('display') as number[])).toBe(7);
+    });
+
+    test('TimerOne calls a function every 250 ms, and elapsedMillis counts', async () => {
+      const source = `#include <TimerOne.h>
+#include <elapsedMillis.h>
+
+elapsedMillis sinceStart;
+
+void toggle() {
+  digitalWrite(13, !digitalRead(13));
+}
+
+void setup() {
+  Serial.begin(9600);
+  pinMode(13, OUTPUT);
+  Timer1.initialize(250000);
+  Timer1.attachInterrupt(toggle);
+  sinceStart = 0;
+}
+
+void loop() {
+  if (sinceStart >= 1000) {
+    Serial.println("a second");
+    sinceStart -= 1000;
+  }
+}
+`;
+      const board = BOARDS.uno.create(await compile('uno', source));
+      const sent = serialText(board);
+      const toggles = pinToggleTimes(board, '13', 1.6);
+      expect(toggles.length).toBeGreaterThanOrEqual(5);
+      for (let i = 1; i < toggles.length; i++) expect(toggles[i] - toggles[i - 1]).toBeCloseTo(0.25, 3);
+      expect(sent()).toBe('a second\r\n');
+    });
+
+    test('a library Enki doesn’t have says which it has, and one with its capitals wrong says which it meant', async () => {
+      const source = '#include <Adafruit_GFX.h>\n#include <servo.h>\n\nvoid setup() {}\nvoid loop() {}\n';
+      const { result } = await post({ board: 'uno', source });
+      expect(result.ok).toBe(false);
+      const [missing] = result.diagnostics;
+      expect(missing).toMatchObject({ line: 1, severity: 'error' });
+      expect(missing.message).toMatch(/^There’s no Adafruit_GFX\.h, beside the sketch or in a library Enki has\. Enki has these libraries: Servo, LiquidCrystal, /);
+      const capitals = await post({ board: 'uno', source: source.replace('#include <Adafruit_GFX.h>\n', '') });
+      expect(capitals.result.diagnostics[0]).toMatchObject({ line: 1, message: 'There’s no servo.h: did you mean Servo.h? Capitals count.' });
+    });
+  });
+
   // Roadmap week 48.
   describe.each(['uno', 'pic16f877a', 'pic16f84a', 'pic18f4550'] as const)('files of the user’s own on the %s', (boardId) => {
     const arduino = boardId === 'uno';
@@ -1656,7 +1816,8 @@ function flowchartTests(boardId: BoardId) {
     circuit.board.sendSerial('this line is far too long\n');
     circuit.board.run(0.6);
     expect(text()).toBe(`${'You typed: on\r\nYou typed: off\r\n'.repeat(4)}You typed: this line is far\r\n`);
-  });
+    // About 4 s on an AVR board, for 5.5 s of chip time.
+  }, 15_000);
 
   test.runIf(BOARDS[boardId].serial)('a While loop reads typed each time round, so it can wait for a line', async () => {
     const chart: Flowchart = {

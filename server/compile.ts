@@ -14,6 +14,7 @@ import {
   type PicBoardId,
   type VariableLocation,
 } from '../shared/compileApi.ts';
+import { librariesFor } from '../shared/libraries.ts';
 import { programFilesProblem, type ProgramFile, type ProgramLanguage } from '../shared/programFiles.ts';
 import { AVR_DATA_OFFSET, parseFunctions } from './dwarf.ts';
 import { parsePicFunctions } from './picLocals.ts';
@@ -132,7 +133,7 @@ async function compileArduino(
     const compile = ['compile', '--no-color', '--fqbn', FQBN[board], ...debug, '--output-dir', outDir, sketchDir];
     const result = await run(ARDUINO_CLI, compile);
     const output = result.output.replaceAll(`${workDir}/`, '');
-    const diagnostics = parseDiagnostics(output);
+    const diagnostics = explainMissingHeaders(parseDiagnostics(output), board, files);
     if (result.failed) return { ok: false, diagnostics, output };
     const hex = await readFile(join(outDir, 'sketch.ino.hex'), 'utf8');
     const elf = join(outDir, 'sketch.ino.elf');
@@ -394,6 +395,31 @@ export function parseSdccDiagnostics(output: string): Diagnostic[] {
     });
   }
   return diagnostics;
+}
+
+/**
+ * Says what a sketch can include where it includes a header that isn't there, of which gcc says only
+ * "Foo.h: No such file or directory": the libraries Enki has for the board, or the one whose header differs only in
+ * capitals (Servo.h for servo.h), as the server's file names are told apart by them.
+ */
+export function explainMissingHeaders(
+  diagnostics: Diagnostic[],
+  board: CompiledBoardId,
+  files: readonly ProgramFile[] = [],
+): Diagnostic[] {
+  const libraries = librariesFor(board);
+  const headers = [...libraries.flatMap((library) => library.includes), ...files.map((file) => file.name)];
+  return diagnostics.map((diagnostic) => {
+    const header = /^(.+): No such file or directory$/.exec(diagnostic.message)?.[1];
+    if (header === undefined) return diagnostic;
+    const meant = headers.find((name) => name.toLowerCase() === header.toLowerCase());
+    const names = libraries.map((library) => library.name);
+    const message = meant
+      ? `There’s no ${header}: did you mean ${meant}? Capitals count.`
+      : `There’s no ${header}, beside the sketch or in a library Enki has. Enki has these libraries: ` +
+        `${names.slice(0, -1).join(', ')} and ${names.at(-1)}.`;
+    return { ...diagnostic, message };
+  });
 }
 
 // Files in the work folder are named as programFilesProblem allows; Enki's own headers are named by their full paths.

@@ -5,7 +5,7 @@ import { RangeSet, StateEffect, StateField, type EditorState, type Text } from '
 import { oneDark } from '@codemirror/theme-one-dark';
 import { Decoration, EditorView, GutterMarker, gutter, keymap } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
-import { useEffect, useRef } from 'react';
+import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
 import type { Diagnostic } from '../../shared/compileApi';
 
 /** Where the program is in this code while it runs. */
@@ -15,7 +15,14 @@ export interface RunningLine {
   paused: boolean;
 }
 
+/** What the app can do to the editor's text, which the editor owns. */
+export interface CodeEditorHandle {
+  /** Adds the lines not there yet after the #include lines at the top, as one change Undo takes back. */
+  addIncludes(lines: readonly string[]): void;
+}
+
 interface Props {
+  handle?: Ref<CodeEditorHandle>;
   /** Text when the editor first opens. Later changes to it are ignored; the editor owns its text. */
   initialValue: string;
   onChange: (value: string) => void;
@@ -33,6 +40,7 @@ interface Props {
 }
 
 export function CodeEditor({
+  handle,
   initialValue,
   onChange,
   diagnostics,
@@ -49,6 +57,29 @@ export function CodeEditor({
   useEffect(() => {
     callbacks.current = { onChange, onBreakpoints };
   });
+
+  useImperativeHandle(
+    handle,
+    () => ({
+      addIncludes(lines) {
+        const editor = view.current;
+        if (!editor) return;
+        const doc = editor.state.doc;
+        const there = new Set(doc.toString().split('\n').map((line) => line.trim()));
+        const missing = lines.filter((line) => !there.has(line));
+        if (!missing.length) return;
+        const at = includeSpot(doc);
+        // A file whose last line is an #include, with no newline after it.
+        const insert = at === doc.length && doc.length > 0 && !doc.sliceString(at - 1).endsWith('\n')
+          ? `\n${missing.join('\n')}`
+          : `${missing.join('\n')}\n`;
+        const end = at + insert.length - (insert.endsWith('\n') ? 1 : 0);
+        editor.dispatch({ changes: { from: at, insert }, selection: { anchor: end }, scrollIntoView: true, userEvent: 'input' });
+        editor.focus();
+      },
+    }),
+    [],
+  );
 
   useEffect(() => {
     const dark = matchMedia('(prefers-color-scheme: dark)').matches;
@@ -103,6 +134,32 @@ export function CodeEditor({
   }, [line, paused, shown]);
 
   return <div className="code-editor" ref={host} />;
+}
+
+/**
+ * Where #include lines go: after the last of those that open the file, or else after its opening comments, as a
+ * sketch's description is, or at its start.
+ */
+export function includeSpot(doc: Text): number {
+  let afterInclude: number | null = null;
+  let afterComment: number | null = null;
+  let inComment = false;
+  for (let number = 1; number <= doc.lines; number++) {
+    const line = doc.line(number);
+    const text = line.text.trim();
+    const after = number < doc.lines ? doc.line(number + 1).from : line.to;
+    if (inComment || text.startsWith('/*')) {
+      inComment = !text.includes('*/');
+      afterComment = after;
+    } else if (text.startsWith('//')) {
+      afterComment = after;
+    } else if (/^#\s*(include|pragma once)\b/.test(text)) {
+      afterInclude = after;
+    } else if (text !== '') {
+      break;
+    }
+  }
+  return afterInclude ?? afterComment ?? 0;
 }
 
 /** Underlines the word the compiler pointed at. */

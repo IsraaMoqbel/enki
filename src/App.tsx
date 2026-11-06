@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BOARD_IDS, type BoardId, type Diagnostic, type PicBoardId } from '../shared/compileApi';
+import { BOARD_IDS, type BoardId, type CompiledBoardId, type Diagnostic, type PicBoardId } from '../shared/compileApi';
+import { librariesFor } from '../shared/libraries';
 import { MAIN_FILE, fileNameProblem, type ProgramFile } from '../shared/programFiles';
 import { unlockSound } from './audio/sound';
 import { BoardView } from './BoardView';
@@ -9,8 +10,9 @@ import { boardPinSpots } from './canvas/pins';
 import { aroundBoard } from './canvas/routing';
 import { ProjectMenu } from './ProjectMenu';
 import { compileSketch } from './compiler';
-import { CodeEditor } from './editor/CodeEditor';
+import { CodeEditor, type CodeEditorHandle } from './editor/CodeEditor';
 import { FileTabs } from './editor/FileTabs';
+import { LibraryList } from './editor/LibraryList';
 import { newFileText } from './editor/newFile';
 import { WatchPanel } from './editor/WatchPanel';
 import { EXAMPLES, PICO_BLINK, exampleOn, examplesFor, picStarter, type Example } from './examples/examples';
@@ -104,6 +106,9 @@ export function App() {
   // program's.
   const [files, setFiles] = useState<Record<string, ProgramFile[]>>(start.files);
   const [openFile, setOpenFile] = useState<string | null>(null);
+  // Whether the Code tab lists the libraries a sketch can include, and the editor that Include adds to.
+  const [librariesOpen, setLibrariesOpen] = useState(false);
+  const editor = useRef<CodeEditorHandle>(null);
   const [view, setView] = useState<'code' | 'flowchart'>(start.view);
   const [status, setStatus] = useState<Status>('idle');
   const [program, setProgram] = useState<Program | null>(null);
@@ -672,6 +677,23 @@ export function App() {
               onAdd={addFile}
               onRename={renameFile}
               onDelete={deleteFile}
+              actions={
+                arduino && (
+                  <button aria-expanded={librariesOpen} onClick={() => setLibrariesOpen((open) => !open)}>
+                    Libraries
+                  </button>
+                )
+              }
+            />
+          )}
+          {view === 'code' && arduino && librariesOpen && (
+            <LibraryList
+              libraries={librariesFor(boardId as CompiledBoardId)}
+              board={board.name}
+              file={shownFile?.name ?? mainFile}
+              text={shownFile?.text ?? source}
+              onInclude={(library) => editor.current?.addIncludes(library.includes.map((header) => `#include <${header}>`))}
+              onClose={() => setLibrariesOpen(false)}
             />
           )}
           <p className="tab-note">
@@ -719,6 +741,7 @@ export function App() {
             // changes when an example loads.
             <CodeEditor
               key={editorId}
+              handle={editor}
               initialValue={shownFile?.text ?? source}
               onChange={
                 shownFile

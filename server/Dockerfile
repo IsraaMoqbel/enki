@@ -33,9 +33,14 @@ FROM node:24-slim
 
 ARG ARDUINO_CLI_VERSION=1.5.1
 ARG ARDUINO_AVR_VERSION=1.8.8
-# Libraries the parts need, and the Leonardo's Keyboard and Mouse. Sketches can only use libraries installed here (Wire
-# and HID come with the AVR core).
-ARG LIBRARIES="Servo@1.3.0|LiquidCrystal@1.0.7|LiquidCrystal I2C@1.1.2|Keyboard@1.0.7|Mouse@1.0.1"
+# Libraries from Arduino's Library Manager: those the parts need, others for them and for timing, and the Leonardo's
+# Keyboard and Mouse. Sketches can only use libraries installed here and those that come with the AVR core (Wire, SPI,
+# SoftwareSerial, EEPROM and HID). The same as LIBRARIES in shared/libraries.ts, which the app lists (a test checks).
+# Each is installed without its dependencies, which would come at their latest versions; none of these has any. Those
+# added in roadmap week 49 are MIT, BSD-3 or CC-BY (TimerOne) licensed, which let them be in an image others may
+# publish. NewPing, the best known library for the ultrasonic sensor, isn't here: its licence allows using it only as
+# it is.
+ARG LIBRARIES="Servo@1.3.0|LiquidCrystal@1.0.7|LiquidCrystal I2C@1.1.2|Ultrasonic@3.0.0|Bounce2@2.71.0|ezButton@1.0.6|SevSeg@3.7.0|TimerOne@1.1.1|elapsedMillis@1.0.6|Keyboard@1.0.7|Mouse@1.0.1"
 # ATTinyCore, the Arduino core for the ATtiny85. Its usual package index (drazzy.com) has an expired HTTPS
 # certificate, so the release comes from GitHub instead, checked against this SHA-256.
 ARG ATTINYCORE_VERSION=1.5.2
@@ -63,7 +68,7 @@ ENV ARDUINO_DIRECTORIES_DATA=/opt/arduino/data \
 RUN arduino-cli core update-index \
  && arduino-cli core install "arduino:avr@${ARDUINO_AVR_VERSION}" \
  && arduino-cli lib update-index \
- && IFS='|' && for library in $LIBRARIES; do arduino-cli lib install "$library" || exit 1; done \
+ && IFS='|' && for library in $LIBRARIES; do arduino-cli lib install --no-deps "$library" || exit 1; done \
  && ln -s /opt/arduino/data/packages/arduino/tools/avr-gcc/*/bin/avr-nm /usr/local/bin/avr-nm \
  && mkdir -p /opt/arduino/cache \
  && chown node:node /opt/arduino/cache

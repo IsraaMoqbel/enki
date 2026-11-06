@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from 'react';
+import { useState, type KeyboardEvent, type ReactNode } from 'react';
 
 interface Props {
   /** The program's own file, whose tab comes first: sketch.ino, sketch.c or main.py. */
@@ -15,13 +15,15 @@ interface Props {
   onAdd: (name: string) => void;
   onRename: (from: string, to: string) => void;
   onDelete: (name: string) => void;
+  /** Buttons at the end of the row, for what goes in the open file. */
+  actions?: ReactNode;
 }
 
 /**
  * Tabs for the program and the user's own files beside it (roadmap week 48): + adds one, a double click renames one,
  * and × deletes it. A name is typed in the tab row, and why it won't do shows beside it.
  */
-export function FileTabs({ main, files, open, withErrors, onOpen, nameProblem, onAdd, onRename, onDelete }: Props) {
+export function FileTabs({ main, files, open, withErrors, onOpen, nameProblem, onAdd, onRename, onDelete, actions }: Props) {
   // The file being renamed, or '' for a new one; null while no name is being typed.
   const [naming, setNaming] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -102,6 +104,7 @@ export function FileTabs({ main, files, open, withErrors, onOpen, nameProblem, o
             + File
           </button>
         )}
+        {actions && <span className="file-actions">{actions}</span>}
       </div>
       {naming !== null && (
         <p className={problem ? 'file-name-problem' : 'file-name-hint'} role={problem ? 'alert' : undefined}>

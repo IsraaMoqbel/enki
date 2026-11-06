@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import {
   explainLinkError,
+  explainMissingHeaders,
   parseDiagnostics,
   parseLines,
   parsePicLines,
@@ -181,6 +182,27 @@ test('parsePicSymbols reads a PIC18 program’s variables, whose start values be
     small: { address: 0x74, size: 2 },
     nothing: { address: 0x76, size: 4 },
   });
+});
+
+// Roadmap week 49.
+test('explainMissingHeaders names the board’s libraries, or the header that differs only in capitals', () => {
+  const missing = (header: string) => ({ line: 1, column: 10, severity: 'error' as const, message: `${header}: No such file or directory` });
+  const [onUno, onLeonardo, capitals, own, other] = [
+    ...explainMissingHeaders([missing('Adafruit_GFX.h')], 'uno'),
+    ...explainMissingHeaders([missing('Adafruit_GFX.h')], 'leonardo'),
+    ...explainMissingHeaders([missing('servo.h')], 'uno'),
+    ...explainMissingHeaders([missing('Tunes.h')], 'uno', [{ name: 'tunes.h', text: '' }]),
+    ...explainMissingHeaders([{ ...missing('x'), message: "expected ';' before '}' token" }], 'uno'),
+  ];
+  expect(onUno.message).toBe(
+    'There’s no Adafruit_GFX.h, beside the sketch or in a library Enki has. Enki has these libraries: Servo, ' +
+      'LiquidCrystal, LiquidCrystal I2C, Ultrasonic, Bounce2, ezButton, SevSeg, TimerOne, elapsedMillis, Wire, SPI, ' +
+      'SoftwareSerial and EEPROM.',
+  );
+  expect(onLeonardo.message).toContain('elapsedMillis, Keyboard, Mouse, Wire');
+  expect(capitals).toEqual({ ...missing('servo.h'), message: 'There’s no servo.h: did you mean Servo.h? Capitals count.' });
+  expect(own.message).toBe('There’s no Tunes.h: did you mean tunes.h? Capitals count.');
+  expect(other.message).toBe("expected ';' before '}' token");
 });
 
 test('explainLinkError says whether a PIC program ran out of RAM or of program memory', () => {
