@@ -3,8 +3,9 @@ import attinyCheckHex from '../../firmware/attiny85-check/attiny85-check.hex?raw
 import blinkHex from '../../firmware/blink/blink.hex?raw';
 import leonardoCheckHex from '../../firmware/leonardo-check/leonardo-check.hex?raw';
 import timer4CheckHex from '../../firmware/timer4-check/timer4-check.hex?raw';
+import type { BoardId } from '../../shared/compileApi';
 import type { Board, PinName } from './board';
-import { BOARDS, samePin } from './boards';
+import { BOARDS, samePin, serialPorts } from './boards';
 import { pinToggleTimes } from './measure';
 
 describe('ATtiny85', () => {
@@ -218,6 +219,16 @@ describe('pin tables', () => {
     expect(names('mega', 'digital')).toHaveLength(70);
     expect(names('mega', 'analog')).toHaveLength(16);
     expect(names('mega', 'pwm')).toEqual(['2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '44', '45', '46']);
+  });
+  // Roadmap week 50.
+  test('serial ports: the Mega’s Serial1–3 on 18 and 19, 16 and 17, 14 and 15, and the Leonardo’s Serial1 on 1 and 0', () => {
+    const ports = (id: BoardId) =>
+      serialPorts(BOARDS[id]).map(({ number, name, pins }) => `${number} ${name} ${pins === 'usb' ? 'USB' : `${pins.tx}/${pins.rx}`}`);
+    expect(ports('mega')).toEqual(['0 Serial 1/0', '1 Serial1 18/19', '2 Serial2 16/17', '3 Serial3 14/15']);
+    expect(ports('leonardo')).toEqual(['0 Serial USB', '1 Serial1 1/0']);
+    expect(ports('uno')).toEqual(['0 Serial 1/0']);
+    expect(ports('pico')).toEqual(['0 Serial USB']);
+    expect(ports('attiny85')).toEqual([]);
   });
 });
 

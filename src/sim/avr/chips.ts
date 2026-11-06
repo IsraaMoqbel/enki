@@ -39,6 +39,24 @@ import type { UsbConfig } from './usb';
 // avr8js doesn't export the type of its USART configurations.
 type USARTConfig = typeof usart0Config;
 
+/**
+ * A USART whose registers start at `UCSRA`, as UCSRnA, UCSRnB, UCSRnC, then UBRRnL, UBRRnH and UDRn after a gap, with
+ * its interrupts at vectors `rxVector` (receive), the next (data register empty) and the one after (transmit).
+ */
+function usart(UCSRA: number, rxVector: number): USARTConfig {
+  return {
+    UCSRA,
+    UCSRB: UCSRA + 1,
+    UCSRC: UCSRA + 2,
+    UBRRL: UCSRA + 4,
+    UBRRH: UCSRA + 5,
+    UDR: UCSRA + 6,
+    rxCompleteInterrupt: vector(rxVector),
+    dataRegisterEmptyInterrupt: vector(rxVector + 1),
+    txCompleteInterrupt: vector(rxVector + 2),
+  };
+}
+
 /** The parts of an AVR chip that the simulator needs to know about. */
 export interface AvrChip {
   flashBytes: number;
@@ -56,8 +74,11 @@ export interface AvrChip {
   adcMux5Bit?: number;
   /** The I2C controller ("two-wire interface"), on chips that have one. */
   twi?: TWIConfig;
-  /** The serial port Arduino's Serial uses (USART0), on chips that have one. */
-  usart?: USARTConfig;
+  /**
+   * The serial ports (USARTs), by the number in their names, which Arduino's core gives them too: USART0 is Serial
+   * and USART1 is Serial1. On a chip with USB, Serial is the USB port.
+   */
+  usarts?: Record<number, USARTConfig>;
   /** The PLL that clocks USB, on chips with USB (see pll.ts). */
   pll?: PllConfig;
   /** The USB controller, whose serial port (CDC) is Arduino's Serial on chips that have it (see usb.ts). */
@@ -74,7 +95,7 @@ export const ATMEGA328P: AvrChip = {
   timers: [timer0Config, timer1Config, timer2Config],
   adc: adcConfig,
   twi: twiConfig,
-  usart: usart0Config,
+  usarts: { 0: usart0Config },
   gpior: [0x3e, 0x4a, 0x4b],
 };
 
@@ -278,13 +299,8 @@ export const ATMEGA2560: AvrChip = {
   },
   // Same registers as the ATmega328P; only the interrupt vector differs.
   twi: { ...twiConfig, twiInterrupt: vector(39) },
-  // USART0 has the ATmega328P's registers, at vectors 25 (receive), 26 (data register empty) and 27 (transmit).
-  usart: {
-    ...usart0Config,
-    rxCompleteInterrupt: vector(25),
-    dataRegisterEmptyInterrupt: vector(26),
-    txCompleteInterrupt: vector(27),
-  },
+  // USART0 has the ATmega328P's registers. Serial1, Serial2 and Serial3 are on pins 18 and 19, 16 and 17, and 14 and 15.
+  usarts: { 0: usart(0xc0, 25), 1: usart(0xc8, 36), 2: usart(0xd0, 51), 3: usart(0x130, 54) },
   gpior: [0x3e, 0x4a, 0x4b],
 };
 
@@ -372,6 +388,8 @@ export const ATMEGA32U4: AvrChip = {
   adcMux5Bit: 5,
   // Same registers as the ATmega328P; only the interrupt vector differs.
   twi: { ...twiConfig, twiInterrupt: vector(36) },
+  // USART1, Serial1 on pins 0 and 1, has the Mega's USART1's registers at the vectors of its USART0. There's no USART0.
+  usarts: { 1: usart(0xc8, 25) },
   pll: { PLLCSR: 0x49 },
   usb: {
     USBCON: 0xd8,

@@ -574,6 +574,18 @@ select {
   font-size: 15px;
 }
 
+.serial-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.serial .serial-unread {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .serial button {
   padding: 4px 10px;
   border: 1px solid var(--border);

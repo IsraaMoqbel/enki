@@ -226,12 +226,13 @@ export class PicoBoard implements Board {
     };
   }
 
-  onSerialOutput(listener: (byte: number) => void): () => void {
-    return this.usb.onOutput(listener);
+  // MicroPython's REPL over USB is the one serial port the monitor shows.
+  onSerialOutput(listener: (byte: number) => void, port = 0): () => void {
+    return port === 0 ? this.usb.onOutput(listener) : () => {};
   }
 
-  sendSerial(text: string): void {
-    this.usb.send(new TextEncoder().encode(text));
+  sendSerial(text: string, port = 0): void {
+    if (port === 0) this.usb.send(new TextEncoder().encode(text));
   }
 
   /**

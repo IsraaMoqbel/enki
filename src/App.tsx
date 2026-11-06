@@ -37,7 +37,7 @@ import { PART_TYPES, boardPinsUsed, fitPartToBoard, fitsOnBoard, newPart, partPi
 import type { PartConfig, PartKind, Point } from './parts/types';
 import type { PinName } from './sim/board';
 import { SerialMonitor } from './SerialMonitor';
-import { BOARDS, samePin, serialPins, type BoardModel } from './sim/boards';
+import { BOARDS, samePin, serialPins, serialPorts, type BoardModel } from './sim/boards';
 import { globalVariables } from './sim/declarations';
 import { loadPico } from './sim/pico/appAssets';
 import { pythonProgramHex } from './sim/pico/flash';
@@ -122,6 +122,8 @@ export function App() {
   const [soundOn, setSoundOn] = useState(true);
   // What the serial monitor ends each line it sends with; a newline, as Arduino's monitor does at first.
   const [lineEnding, setLineEnding] = useState('\n');
+  // The serial port the monitor shows, by its number (serialPorts): 0 for Serial, 1 for Serial1.
+  const [serialPort, setSerialPort] = useState(0);
   // Flowchart blocks to pause before, by block id.
   const [breakpoints, setBreakpoints] = useState<ReadonlySet<string>>(new Set());
   // Lines of the Code tab's programs to pause before, by the editor showing them (editorId).
@@ -132,6 +134,9 @@ export function App() {
   const arduino = board.language === 'arduino';
   const python = board.language === 'python';
   const pic = board.language === 'c' ? (boardId as PicBoardId) : undefined;
+  // The board's serial ports, and the one the monitor shows: Serial, on a board without the one chosen before.
+  const ports = serialPorts(board);
+  const shownPort = ports.some(({ number }) => number === serialPort) ? serialPort : 0;
   const sourceKey = codeKey(board);
   const source = sources[sourceKey] ?? (pic ? picStarter(pic) : python ? PICO_BLINK.code!(boardId) : '');
   const setSource = (text: string) => setSources((old) => ({ ...old, [sourceKey]: text }));
@@ -194,7 +199,7 @@ export function App() {
   // prompt. Until the next Run or Stop, the error shows at its line in the editor, as a compiler's does, or on its
   // block in a program made from the flowchart, while the flowchart is as it ran.
   const modules = ranChart ? [] : programFiles.map((file) => file.name);
-  const pythonError = python && program ? programError(circuit.serial, modules) : null;
+  const pythonError = python && program ? programError(circuit.serial[0]?.text ?? '', modules) : null;
   const pythonErrorKey = pythonError && `${pythonError.file}:${pythonError.line}:${pythonError.message}`;
   // Kept by the error's key, so the editor and the flowchart get a new error when it changes, not with each line printed.
   const shownDiagnostics = useMemo(
@@ -504,10 +509,16 @@ export function App() {
     const others = placed.filter((other) => other.id !== part.id && boardPinsUsed(other, board).includes(to));
     const [tx, rx] = serialPins(board);
     const serial = to === tx ? 'TX' : to === rx ? 'RX' : undefined;
+    // Serial1 and on, which only typed code uses.
+    const more = serialPorts(board)
+      .slice(1)
+      .find(({ pins }) => pins !== 'usb' && (pins.tx === to || pins.rx === to));
+    const morePin = more && more.pins !== 'usb' && (to === more.pins.tx ? 'TX' : 'RX');
     const notes = [
       partPin.note?.(pin),
       others.length ? `also used by ${others.map((other) => other.name).join(', ')}` : undefined,
       serial && `the serial port’s ${serial}: Print and typed can’t share it`,
+      more && `${more.name}’s ${morePin}: a sketch that uses ${more.name} can’t share it`,
     ];
     return { problem, note: notes.filter(Boolean).join(' · ') || null };
   }
@@ -837,13 +848,17 @@ export function App() {
 
           {board.serial && (
             <SerialMonitor
-              text={circuit.serial}
+              text={circuit.serial[shownPort]?.text ?? ''}
+              ports={ports}
+              sent={circuit.serial.map((output) => output.bytes)}
+              port={shownPort}
+              onPort={setSerialPort}
               running={status === 'running'}
               lineEnding={lineEnding}
               onLineEnding={setLineEnding}
-              onSend={circuit.sendSerial}
+              onSend={(text) => circuit.sendSerial(text, shownPort)}
               sendHint={python ? 'A line for input(), or Python at the >>> prompt' : undefined}
-              onClear={circuit.clearSerial}
+              onClear={() => circuit.clearSerial(shownPort)}
             />
           )}
           {circuit.keyboard && <KeyboardBox {...circuit.keyboard} onClear={circuit.clearKeyboard} />}

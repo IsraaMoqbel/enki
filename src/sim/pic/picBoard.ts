@@ -195,11 +195,13 @@ export class PicBoardBase implements Board {
     };
   }
 
-  onSerialOutput(listener: (byte: number) => void): () => void {
-    return this.usart?.onTransmit(listener) ?? (() => {});
+  // A PIC has one serial port.
+  onSerialOutput(listener: (byte: number) => void, port = 0): () => void {
+    return (port === 0 && this.usart?.onTransmit(listener)) || (() => {});
   }
 
-  sendSerial(text: string): void {
+  sendSerial(text: string, port = 0): void {
+    if (port !== 0) return;
     for (const byte of new TextEncoder().encode(text)) this.usart?.receive(byte);
   }
 }

@@ -33,6 +33,11 @@ export interface BoardModel {
    */
   serial: { tx: PinName; rx: PinName } | 'usb' | null;
   /**
+   * The pins of Arduino's Serial1, Serial2 and Serial3 on boards that have them, in that order. The serial monitor can
+   * show any of them instead of Serial, as if wired to their pins.
+   */
+  moreSerial?: { tx: PinName; rx: PinName }[];
+  /**
    * On Arduino boards, the timers that tone() and the Servo library take, while a tone plays or once a servo is
    * attached, and the PWM pins those timers dim, which analogWrite then doesn't.
    */
@@ -114,12 +119,17 @@ export const BOARDS: Record<BoardId, BoardModel> = {
       led: '13',
       i2c: { sda: '20', scl: '21' },
       serial: { tx: '1', rx: '0' },
+      moreSerial: [
+        { tx: '18', rx: '19' },
+        { tx: '16', rx: '17' },
+        { tx: '14', rx: '15' },
+      ],
       // The Servo library takes timer 5 for its first 12 servos.
       timers: { tone: { timer: 2, pins: ['9', '10'] }, servo: { timer: 5, pins: ['44', '45', '46'] } },
     },
     { chip: ATMEGA2560, clockHz: 16_000_000, pins: avrPins(MEGA_DIGITAL, 'F0 F1 F2 F3 F4 F5 F6 F7 K0 K1 K2 K3 K4 K5 K6 K7') },
   ),
-  // Its Serial is a USB port; pins 0 and 1 are Serial1, which the simulator doesn't read.
+  // Its Serial is a USB port; pins 0 and 1 are Serial1.
   leonardo: avrBoard(
     {
       id: 'leonardo',
@@ -127,6 +137,7 @@ export const BOARDS: Record<BoardId, BoardModel> = {
       led: '13',
       i2c: { sda: '2', scl: '3' },
       serial: 'usb',
+      moreSerial: [{ tx: '1', rx: '0' }],
       timers: { tone: { timer: 3, pins: ['5'] }, servo: { timer: 1, pins: ['9', '10'] } },
     },
     { chip: ATMEGA32U4, clockHz: 16_000_000, pins: leonardoPins() },
@@ -272,4 +283,18 @@ export function samePin(name: PinName, from: readonly PinInfo[], to: readonly Pi
 /** The pins the board's serial port uses, which new parts avoid. */
 export function serialPins(board: BoardModel): PinName[] {
   return board.serial && board.serial !== 'usb' ? [board.serial.tx, board.serial.rx] : [];
+}
+
+/** A serial port the serial monitor can show, as Arduino's code names it and numbers it (Board.onSerialOutput). */
+export interface SerialPort {
+  number: number;
+  name: string;
+  pins: { tx: PinName; rx: PinName } | 'usb';
+}
+
+/** The board's serial ports, Serial first, then Serial1 and so on. None on a board without Serial. */
+export function serialPorts(board: BoardModel): SerialPort[] {
+  if (!board.serial) return [];
+  const more = (board.moreSerial ?? []).map((pins, index) => ({ number: index + 1, name: `Serial${index + 1}`, pins }));
+  return [{ number: 0, name: 'Serial', pins: board.serial }, ...more];
 }

@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { SerialPort } from './sim/boards';
 
 /** What the monitor can end each line it sends with, as in Arduino's serial monitor. */
 export const LINE_ENDINGS = [
@@ -8,9 +9,23 @@ export const LINE_ENDINGS = [
   { text: '\r\n', name: 'Both NL & CR' },
 ];
 
+/** How the monitor names a port: Serial1 (TX 18, RX 19), or Serial (USB). */
+export function portLabel({ name, pins }: SerialPort): string {
+  return pins === 'usb' ? `${name} (USB)` : `${name} (TX ${pins.tx}, RX ${pins.rx})`;
+}
+
 interface Props {
-  /** What the program has sent so far. */
+  /** What the program has sent so far from the port shown. */
   text: string;
+  /**
+   * The board's serial ports (serialPorts), which the monitor chooses between when there's more than Serial, and how
+   * many bytes each has sent, by its number, to say which have sent more since they were last shown.
+   */
+  ports: readonly SerialPort[];
+  sent: readonly number[];
+  /** The number of the port shown, which what's typed goes to. */
+  port: number;
+  onPort: (port: number) => void;
   /** Whether a program is running, so it can be sent text. */
   running: boolean;
   /** What each line sent ends with (see LINE_ENDINGS). */
@@ -23,27 +38,55 @@ interface Props {
 }
 
 /**
- * What the program sends from its serial port (Serial.print, or a flowchart's Print block), and a box to send it a
- * line of text, as Arduino's serial monitor does.
+ * What the program sends from a serial port (Serial.print, or a flowchart's Print block), and a box to send it a line
+ * of text, as Arduino's serial monitor does. On a board with more ports than Serial, it shows one at a time.
  */
-export function SerialMonitor({ text, running, lineEnding, onLineEnding, onSend, onClear, sendHint }: Props) {
+export function SerialMonitor(props: Props) {
+  const { text, ports, sent, port, onPort, running, lineEnding, onLineEnding, onSend, onClear, sendHint } = props;
   const [line, setLine] = useState('');
   const output = useRef<HTMLPreElement>(null);
   // Follows new output while scrolled to the bottom; scrolling up to read stops that until scrolled back down.
   const following = useRef(true);
+  // How many bytes each port had sent when it was last shown.
+  const seen = useRef(new Map<number, number>());
+  const shown = ports.find(({ number }) => number === port) ?? ports[0];
+  const choosing = ports.length > 1;
+  const unread = ports.filter(({ number }) => number !== port && (sent[number] ?? 0) > (seen.current.get(number) ?? 0));
 
   useLayoutEffect(() => {
     const element = output.current;
     if (element && following.current) element.scrollTop = element.scrollHeight;
   }, [text]);
 
+  useEffect(() => {
+    // A new program counts from 0 again.
+    for (const { number } of ports) if ((sent[number] ?? 0) < (seen.current.get(number) ?? 0)) seen.current.set(number, 0);
+    seen.current.set(port, sent[port] ?? 0);
+  });
+
   return (
     <section className="serial" aria-label="Serial monitor">
       <header>
         <h2>Serial monitor</h2>
-        <button onClick={onClear} disabled={!text}>
-          Clear
-        </button>
+        <div className="serial-tools">
+          {unread.map((other) => (
+            <button key={other.number} className="serial-unread" onClick={() => onPort(other.number)}>
+              New on {other.name}
+            </button>
+          ))}
+          {choosing && (
+            <select aria-label="Port" value={port} onChange={(event) => onPort(Number(event.target.value))}>
+              {ports.map((option) => (
+                <option key={option.number} value={option.number}>
+                  {portLabel(option)}
+                </option>
+              ))}
+            </select>
+          )}
+          <button onClick={onClear} disabled={!text}>
+            Clear
+          </button>
+        </div>
       </header>
       <pre
         ref={output}
@@ -54,7 +97,11 @@ export function SerialMonitor({ text, running, lineEnding, onLineEnding, onSend,
           following.current = element.scrollTop + element.clientHeight >= element.scrollHeight - 4;
         }}
       >
-        {text || <span className="serial-empty">What the program prints shows here.</span>}
+        {text || (
+          <span className="serial-empty">
+            {choosing ? `What the program sends from ${shown?.name} shows here.` : 'What the program prints shows here.'}
+          </span>
+        )}
       </pre>
       <form
         className="serial-send"
@@ -66,7 +113,11 @@ export function SerialMonitor({ text, running, lineEnding, onLineEnding, onSend,
       >
         <input
           aria-label="Text to send"
-          placeholder={running ? (sendHint ?? 'Text to send to the program') : 'Run a program to send it text'}
+          placeholder={
+            running
+              ? (sendHint ?? (choosing ? `Text to send to ${shown?.name}` : 'Text to send to the program'))
+              : 'Run a program to send it text'
+          }
           value={line}
           disabled={!running}
           spellCheck={false}

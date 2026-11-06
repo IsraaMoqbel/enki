@@ -87,13 +87,13 @@ export class AvrBoard implements Board {
   private readonly adc: AVRADC;
   /** Absent on chips without an I2C controller, such as the ATtiny85. */
   private readonly i2c: AvrI2cBus | null;
-  /** Absent on chips without a serial port, such as the ATtiny85. */
-  private readonly usart: AVRUSART | null;
+  /**
+   * The serial ports, by Arduino's number for each (0 for Serial, 1 for Serial1): the USARTs, and on chips with USB,
+   * Serial over USB. None on the ATtiny85.
+   */
+  private readonly serialPorts = new Map<number, SerialConnection>();
   /** On chips with USB, the computer at the other end of the cable, whose serial port is Arduino's Serial. */
   private readonly usbHost: UsbHost | null = null;
-  private readonly serialListeners = new Set<(byte: number) => void>();
-  /** Bytes from the serial monitor still to arrive, after the one on its way. */
-  private readonly serialInput: number[] = [];
   private readonly ports = new Map<string, AVRIOPort>();
   private readonly pinTable = new Map<PinName, AvrPin>();
   private readonly pinsByPort = new Map<string, AvrPin[]>();
@@ -141,18 +141,17 @@ export class AvrBoard implements Board {
     } else {
       this.i2c = null;
     }
-    if (chip.usart) {
-      this.usart = new AVRUSART(this.cpu, chip.usart, spec.clockHz);
-      this.usart.onByteTransmit = (byte) => this.serialListeners.forEach((listener) => listener(byte));
-      this.usart.onRxComplete = () => this.receiveNextByte();
-    } else {
-      this.usart = null;
+    for (const [number, config] of Object.entries(chip.usarts ?? {})) {
+      this.serialPorts.set(Number(number), new UsartPort(new AVRUSART(this.cpu, config, spec.clockHz)));
     }
     if (chip.usb) {
-      this.usbHost = new UsbHost(this.cpu, new AvrUsb(this.cpu, chip.usb), spec.clockHz);
-      this.usbHost.onSerialData = (bytes) => {
-        for (const byte of bytes) this.serialListeners.forEach((listener) => listener(byte));
+      const usbHost = new UsbHost(this.cpu, new AvrUsb(this.cpu, chip.usb), spec.clockHz);
+      const port: SerialConnection = { listeners: new Set(), send: (bytes) => usbHost.sendSerial(bytes) };
+      usbHost.onSerialData = (bytes) => {
+        for (const byte of bytes) port.listeners.forEach((listener) => listener(byte));
       };
+      this.usbHost = usbHost;
+      this.serialPorts.set(0, port);
     }
     for (const [letter, config] of Object.entries(chip.ports)) {
       const port = new AVRIOPort(this.cpu, config);
@@ -288,26 +287,15 @@ export class AvrBoard implements Board {
     };
   }
 
-  onSerialOutput(listener: (byte: number) => void): () => void {
-    if (!this.usart && !this.usbHost) return () => {};
-    this.serialListeners.add(listener);
-    return () => this.serialListeners.delete(listener);
+  onSerialOutput(listener: (byte: number) => void, port = 0): () => void {
+    const listeners = this.serialPorts.get(port)?.listeners;
+    if (!listeners) return () => {};
+    listeners.add(listener);
+    return () => listeners.delete(listener);
   }
 
-  sendSerial(text: string): void {
-    if (this.usbHost) return this.usbHost.sendSerial([...new TextEncoder().encode(text)]);
-    if (!this.usart) return;
-    this.serialInput.push(...new TextEncoder().encode(text));
-    if (!this.usart.rxBusy) this.receiveNextByte();
-  }
-
-  /**
-   * Starts the next byte from the serial monitor on its way in; avr8js delivers it a frame's time later and then asks
-   * for the next. While the program has the receiver off, the bytes are lost, as on a real chip.
-   */
-  private receiveNextByte() {
-    const byte = this.serialInput.shift();
-    if (byte !== undefined && !this.usart!.writeByte(byte)) this.serialInput.length = 0;
+  sendSerial(text: string, port = 0): void {
+    this.serialPorts.get(port)?.send([...new TextEncoder().encode(text)]);
   }
 
   /**
@@ -352,6 +340,40 @@ function moveMux5(cpu: CPU, { ADCSRA, ADCSRB }: ADCConfig, bit: number) {
     cpu.data[ADCSRB] = written;
     return handled;
   };
+}
+
+/** A serial port as the serial monitor sees it: what it sends, and what's sent to it. */
+interface SerialConnection {
+  readonly listeners: Set<(byte: number) => void>;
+  send(bytes: readonly number[]): void;
+}
+
+/** A USART with the serial monitor at its pins, sending it bytes one a frame's time after another. */
+class UsartPort implements SerialConnection {
+  readonly listeners = new Set<(byte: number) => void>();
+  private readonly usart: AVRUSART;
+  /** Bytes from the serial monitor still to arrive, after the one on its way. */
+  private readonly input: number[] = [];
+
+  constructor(usart: AVRUSART) {
+    this.usart = usart;
+    usart.onByteTransmit = (byte) => this.listeners.forEach((listener) => listener(byte));
+    usart.onRxComplete = () => this.receiveNextByte();
+  }
+
+  send(bytes: readonly number[]) {
+    this.input.push(...bytes);
+    if (!this.usart.rxBusy) this.receiveNextByte();
+  }
+
+  /**
+   * Starts the next byte on its way in; avr8js delivers it a frame's time later and then asks for the next. While the
+   * program has the receiver off, the bytes are lost, as on a real chip.
+   */
+  private receiveNextByte() {
+    const byte = this.input.shift();
+    if (byte !== undefined && !this.usart.writeByte(byte)) this.input.length = 0;
+  }
 }
 
 /** Passes the chip's I2C traffic to the device at the addressed address. An address with no device doesn't acknowledge. */

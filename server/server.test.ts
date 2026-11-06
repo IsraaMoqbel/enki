@@ -40,7 +40,7 @@ import { fitPartToBoard, newPart } from '../src/parts/partTypes.ts';
 import type { PartConfig } from '../src/parts/types.ts';
 import type { AvrBoard } from '../src/sim/avr/avrBoard.ts';
 import type { Board } from '../src/sim/board.ts';
-import { BOARDS, samePin, serialPins } from '../src/sim/boards.ts';
+import { BOARDS, samePin, serialPins, serialPorts } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { CodeDebugger } from '../src/sim/codeDebugger.ts';
 import { globalVariables } from '../src/sim/declarations.ts';
@@ -1208,6 +1208,45 @@ void main(void) {
       board.sendSerial('Hello, PIC!\n');
       board.run(0.1);
       expect(text()).toBe('Ready\r\nHELLO, PIC!\n');
+    });
+
+    // Roadmap week 50: the Mega's Serial1–3 and the Leonardo's Serial1, each at a speed of its own.
+    test.runIf(BOARDS[boardId].moreSerial)('Serial1 and on get what’s typed to them, and send on their own', async () => {
+      const ports = serialPorts(BOARDS[boardId]).slice(1);
+      const speeds = [9600, 115200, 38400];
+      const source = `void setup() {
+  Serial.begin(9600);
+  while (!Serial);
+${ports.map(({ name }, index) => `  ${name}.begin(${speeds[index]});`).join('\n')}
+}
+
+void loop() {
+${ports
+  .map(
+    ({ name }) => `  if (${name}.available()) {
+    char c = ${name}.read();
+    Serial.write(c);            // copied to Serial
+    ${name}.write(toupper(c));  // and answered on its own port
+  }`,
+  )
+  .join('\n')}
+}
+`;
+      const board = BOARDS[boardId].create(await compile(boardId, source));
+      const copied = serialText(board);
+      const answers = ports.map(({ number }) => {
+        let text = '';
+        board.onSerialOutput((byte) => (text += String.fromCharCode(byte)), number);
+        return () => text;
+      });
+      // The Leonardo's Serial is USB, which the computer opens a moment after it starts.
+      board.run(0.3);
+      for (const { name, number } of ports) {
+        board.sendSerial(`hi ${name} `, number);
+        board.run(0.05);
+      }
+      expect(copied()).toBe(ports.map(({ name }) => `hi ${name} `).join(''));
+      expect(answers.map((answer) => answer())).toEqual(ports.map(({ name }) => `HI ${name.toUpperCase()} `));
     });
   });
 

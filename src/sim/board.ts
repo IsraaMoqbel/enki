@@ -112,12 +112,16 @@ export interface Board {
   /** Puts `device` on the I2C bus at a 7-bit address. Returns a function that removes it. Does nothing on a chip without I2C. */
   addI2cDevice(address: number, device: I2cDevice): () => void;
   /**
-   * Calls `listener` with each byte the program sends from its serial port (Arduino's Serial), as a serial monitor
-   * would get it. Returns a function that stops it. Does nothing on a chip without a serial port.
+   * Calls `listener` with each byte the program sends from serial port `port`, as a serial monitor would get it: by
+   * Arduino's number for it, 0 for Serial (the default), 1 for Serial1 and so on (BoardModel.moreSerial). Returns a
+   * function that stops it. Does nothing for a port the board hasn't.
    */
-  onSerialOutput(listener: (byte: number) => void): () => void;
-  /** Sends `text` to the program's serial port as UTF-8, one byte a frame's time after another, as a serial monitor does. */
-  sendSerial(text: string): void;
+  onSerialOutput(listener: (byte: number) => void, port?: number): () => void;
+  /**
+   * Sends `text` to the program's serial port `port` (as onSerialOutput numbers them) as UTF-8, one byte a frame's
+   * time after another, as a serial monitor does.
+   */
+  sendSerial(text: string, port?: number): void;
   /**
    * On a board that can be a USB keyboard (the Leonardo, with Arduino's Keyboard library), what the computer at the
    * other end of its cable has seen it type. Null until the computer finds the keyboard.

@@ -3,7 +3,7 @@ import type { BoardId } from '../../shared/compileApi';
 import { wiringKey } from '../parts/partTypes';
 import type { PartConfig, PartOutput } from '../parts/types';
 import type { PinLevel } from './board';
-import { BOARDS } from './boards';
+import { BOARDS, serialPorts } from './boards';
 import { Circuit } from './circuit';
 import { CodeDebugger, type CodeDebugInfo, type CodeWatch } from './codeDebugger';
 import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue } from './flowchartDebugger';
@@ -58,6 +58,12 @@ interface Frame {
 
 const STOPPED: Frame = { simSeconds: 0, led: false, outputs: new Map(), levels: {}, debug: null };
 
+/** What the program has sent from a serial port: the newest of it, and how many bytes in all. */
+export interface SerialOutput {
+  text: string;
+  bytes: number;
+}
+
 /** What the board has typed as a USB keyboard (see HidKeyboard). */
 export interface KeyboardView {
   text: string;
@@ -78,8 +84,8 @@ export interface MouseView {
  * Adding, removing or moving parts rewires them without restarting the program. Programs with debug info can be
  * paused, stepped block by block or line by line (a step runs at the browser's full speed), and stopped at
  * `breakpoints` (block ids) or `lineBreakpoints`. What
- * the program sends from its serial port collects in `serial`, which stays after it stops and empties when the next
- * program starts. Likewise `keyboard` and `mouse`: what a board that's a USB keyboard or mouse has typed, and where it
+ * the program sends from each serial port collects in `serial`, by the port's number (serialPorts), which stays after
+ * it stops and empties when the next program starts. Likewise `keyboard` and `mouse`: what a board that's a USB keyboard or mouse has typed, and where it
  * put the pointer, or null if it isn't one.
  */
 export function useCircuit(
@@ -89,10 +95,12 @@ export function useCircuit(
   lineBreakpoints: ReadonlySet<number>,
 ) {
   const [frame, setFrame] = useState<Frame>(STOPPED);
-  const [serial, setSerial] = useState('');
+  const [serial, setSerial] = useState<readonly SerialOutput[]>([]);
   const [keyboard, setKeyboard] = useState<KeyboardView | null>(null);
   const [mouse, setMouse] = useState<MouseView | null>(null);
-  const serialText = useRef('');
+  const serialOutput = useRef<SerialOutput[]>([]);
+  // Whether serialOutput has changed since the last frame.
+  const serialChanged = useRef(false);
   const circuit = useRef<Circuit | null>(null);
   const debuggerRef = useRef<FlowchartDebugger | CodeDebugger | null>(null);
   const latest = useRef({ parts, breakpoints, lineBreakpoints });
@@ -115,15 +123,20 @@ export function useCircuit(
     circuit.current = running;
     debuggerRef.current = debug;
 
-    // Arduino's println ends lines with \r\n; the monitor needs only the \n.
-    const decoder = new TextDecoder();
-    serialText.current = '';
-    setSerial('');
+    const ports = serialPorts(BOARDS[program.board]);
+    serialOutput.current = ports.map(() => ({ text: '', bytes: 0 }));
+    setSerial(serialOutput.current);
     setKeyboard(null);
     setMouse(null);
-    const stopSerial = running.board.onSerialOutput((byte) => {
-      const text = decoder.decode(Uint8Array.of(byte), { stream: true }).replace('\r', '');
-      serialText.current = (serialText.current + text).slice(-SERIAL_KEEP);
+    const stopSerial = ports.map(({ number }) => {
+      // Arduino's println ends lines with \r\n; the monitor needs only the \n.
+      const decoder = new TextDecoder();
+      return running.board.onSerialOutput((byte) => {
+        const { text, bytes } = serialOutput.current[number];
+        const more = decoder.decode(Uint8Array.of(byte), { stream: true }).replace('\r', '');
+        serialOutput.current[number] = { text: (text + more).slice(-SERIAL_KEEP), bytes: bytes + 1 };
+        serialChanged.current = true;
+      }, number);
     });
 
     const digitalPins = running.board.pins.filter((pin) => pin.digital).map((pin) => pin.name);
@@ -143,7 +156,8 @@ export function useCircuit(
       // While paused no chip time passes, so a dimmed LED would show only its level at that instant. Keep the last
       // measurement instead.
       if (running.board.timeSeconds > before) outputs = running.readOutputs();
-      setSerial(serialText.current);
+      if (serialChanged.current) setSerial([...serialOutput.current]);
+      serialChanged.current = false;
       // The computer finds a keyboard or mouse as it enumerates the board, a moment after it starts.
       const { keyboard, mouse } = running.board;
       if (keyboard) setKeyboard({ text: keyboard.text, lastKey: keyboard.lastKey });
@@ -167,7 +181,7 @@ export function useCircuit(
     });
     return () => {
       cancelAnimationFrame(request);
-      stopSerial();
+      stopSerial.forEach((stop) => stop());
       running.disconnect();
       circuit.current = null;
       debuggerRef.current = null;
@@ -184,10 +198,12 @@ export function useCircuit(
   return {
     ...frame,
     serial,
-    sendSerial: (text: string) => circuit.current?.board.sendSerial(text),
-    clearSerial: () => {
-      serialText.current = '';
-      setSerial('');
+    sendSerial: (text: string, port = 0) => circuit.current?.board.sendSerial(text, port),
+    clearSerial: (port = 0) => {
+      const output = serialOutput.current[port];
+      if (!output) return;
+      serialOutput.current[port] = { ...output, text: '' };
+      setSerial([...serialOutput.current]);
     },
     keyboard,
     mouse,
