@@ -74,6 +74,9 @@ export class CodeDebugger {
       // Calls that have returned since, and at a function's start, the call before it from the same depth, as
       // setup()'s before loop()'s.
       const ended = (frame: Frame) => frame.depth > depth || (started !== undefined && frame.depth === depth);
+      // setup() runs once, from main(), after the global objects' constructors: on the ATtiny85 those run before
+      // main(), where the stack is shallower than setup()'s, so by depth they'd look like setup()'s callers.
+      if (started?.name === 'setup') this.frames.length = 0;
       while (this.frames.length && ended(this.frames.at(-1)!)) this.frames.pop();
       let frame = this.frames.at(-1);
       if (frame?.opening && depth > frame.depth && address >= frame.opening.from && address < frame.opening.to) {

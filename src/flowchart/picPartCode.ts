@@ -36,6 +36,7 @@ const segmentPins = (part: PartConfig) => `${part.name}Pins`;
 /** The LCD's print for each kind of value; whole numbers and true/false print as numbers, as in Arduino. */
 const PRINT: Partial<Record<VariableType | 'text', string>> = { text: 'lcd_print_text', decimal: 'lcd_print_decimal' };
 const commonAnode = (part: PartConfig) => String(part.variant === 'anode');
+const matrix = (part: PartConfig) => `${part.name}Pins, ${part.name}Rows`;
 
 export const PIC_PART_CODE: Record<PartKind, PicPartCode> = {
   led: {
@@ -118,6 +119,23 @@ export const PIC_PART_CODE: Record<PartKind, PicPartCode> = {
         `${PRINT[types.text] ?? 'lcd_print_number'}(${part.name}, ${v.text});`,
       ],
       clear: (part) => [`lcd_clear(${part.name});`],
+    },
+    readings: {},
+  },
+  ledMatrix: {
+    globals: (part) => {
+      const pins = ['din', 'clk', 'cs'].map((id) => pinNumber(part.pins[id]));
+      return [
+        `__code const unsigned char ${part.name}Pins[3] = {${pins.join(', ')}};  // DIN, CLK, CS`,
+        `unsigned char ${part.name}Rows[8];  // the dots each row of ${part.name} shows`,
+      ];
+    },
+    setup: (part) => [`matrix_start(${matrix(part)});`],
+    actions: {
+      dot: (part, v) => [`matrix_dot(${matrix(part)}, ${v.row}, ${v.column}, true);`],
+      undot: (part, v) => [`matrix_dot(${matrix(part)}, ${v.row}, ${v.column}, false);`],
+      row: (part, v) => [`matrix_row(${matrix(part)}, ${v.row}, ${v.dots});`],
+      clear: (part) => [`matrix_clear(${matrix(part)});`],
     },
     readings: {},
   },

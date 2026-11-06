@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { BOARDS } from '../sim/boards';
-import { PART_TYPES, fitPartToBoard, fitsOnBoard, isWired, newPart, pinMisfit, unwiredPins } from './partTypes';
+import { PART_TYPES, aPart, fitPartToBoard, fitsOnBoard, isWired, newPart, pinMisfit, unwiredPins } from './partTypes';
 
 describe('newPart', () => {
   test('puts each of a part’s pins on a different free pin that fits', () => {
@@ -104,4 +104,19 @@ test('a pin that doesn’t fit says why', () => {
   // An LED fits any digital pin, and says whether it can dim there.
   expect(PART_TYPES.led.pins[0].note!(pin('uno', '9'))).toBe('PWM: it can dim');
   expect(PART_TYPES.led.pins[0].note!(pin('uno', '13'))).toBe('No PWM: it’s on or off');
+});
+
+// Roadmap week 51.
+test('a part’s name reads in a sentence, its capitals kept', () => {
+  expect(Object.values(PART_TYPES).map((type) => aPart(type.name))).toEqual([
+    'an LED',
+    'a push button',
+    'a potentiometer',
+    'a buzzer',
+    'a servo motor',
+    'an ultrasonic sensor (HC-SR04)',
+    'a seven-segment display',
+    'an LCD 16×2',
+    'an LED matrix (8×8, MAX7219)',
+  ]);
 });

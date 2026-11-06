@@ -3,6 +3,7 @@ import { generateArduino } from '../flowchart/codegen';
 import { EMPTY_FLOWCHART, changePins, type Block, type Flowchart } from '../flowchart/model';
 import { generatePic } from '../flowchart/picCodegen';
 import { generatePython } from '../flowchart/pythonCodegen';
+import { usesI2c } from '../parts/lcd';
 import { fitPartToBoard } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { BOARDS, samePin, serialPins, type BoardModel } from '../sim/boards';
@@ -24,13 +25,14 @@ export interface Example {
 }
 
 /** The ATmega boards, which have the pins and peripherals of an Arduino Uno or more. */
-const ATMEGA_BOARDS: BoardId[] = ['uno', 'nano', 'mega', 'leonardo', 'atmega328p'];
+const ATMEGA_BOARDS: BoardId[] = ['uno', 'nano', 'mega', 'leonardo', 'atmega328p', 'atmega328p8'];
 
 /** `example` on `board`: its flowchart and parts on the board's pins, and the program its Code tab starts with. */
 export function exampleOn(example: Example, board: BoardModel): { flowchart: Flowchart; parts: PartConfig[]; code: string } {
   const home = BOARDS[example.boards[0]].pins;
-  // Parts that move to free pins keep off the serial port's and each other's.
-  const taken = new Set(serialPins(board));
+  // Parts that move to free pins keep off the serial port's, the I2C bus's if a part is on it, and each other's.
+  const i2c = example.parts.some(usesI2c) && board.i2c ? [board.i2c.sda, board.i2c.scl] : [];
+  const taken = new Set([...serialPins(board), ...i2c]);
   const parts = example.parts.map((part) => fitPartToBoard(part, board.pins, home, taken));
   const flowchart = changePins(example.flowchart ?? EMPTY_FLOWCHART, (pin) => samePin(pin, home, board.pins) ?? pin);
   const code =
@@ -410,7 +412,8 @@ export const BUTTON_COUNTER: Example = {
 export const DISTANCE_FLOWCHART: Example = {
   id: 'distance-flowchart',
   name: 'Distance meter (flowchart)',
-  boards: [...ATMEGA_BOARDS, 'pic16f877a', 'pic18f4550', 'pico'],
+  // The ATtiny85's five pins just fit it, with the LCD on I2C.
+  boards: [...ATMEGA_BOARDS, 'attiny85', 'pic16f877a', 'pic18f4550', 'pico'],
   parts: DISTANCE_METER.parts,
   flowchart: {
     variables: [{ name: 'cm', type: 'whole', initial: '0' }],

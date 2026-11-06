@@ -3,7 +3,7 @@
 import type { ProgramFile } from './programFiles';
 
 export const BOARD_IDS = [
-  'uno', 'nano', 'mega', 'leonardo', 'atmega328p', 'attiny85',
+  'uno', 'nano', 'mega', 'leonardo', 'atmega328p', 'atmega328p8', 'attiny85',
   'pic16f877a', 'pic16f84a', 'pic18f4550', 'pico',
 ] as const;
 export type BoardId = (typeof BOARD_IDS)[number];

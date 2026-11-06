@@ -23,7 +23,7 @@ const COLUMN_HEIGHT = 480;
 /** The frame around a part's picture: its border, padding, the line with its name, and the line with its reading. */
 export const FRAME = { border: 1, padding: 6, name: 18, reading: 16, minWidth: 100 };
 
-/** The size of each part's picture, as the Wokwi element draws it. */
+/** The size of each part's picture, as the Wokwi element draws it, or Enki (the LED matrix, MatrixVisual). */
 const PICTURES: Record<PartKind, Size> = {
   led: { width: 40, height: 50 },
   button: { width: 68, height: 49 },
@@ -33,6 +33,7 @@ const PICTURES: Record<PartKind, Size> = {
   ultrasonic: { width: 171, height: 98 },
   sevenSegment: { width: 48, height: 87 },
   lcd: { width: 303, height: 140 },
+  ledMatrix: { width: 160, height: 128 },
 };
 
 /** The Arduino boards' pictures; bare chips are drawn by ChipView. The Leonardo is drawn at the Uno's size. */

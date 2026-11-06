@@ -3,7 +3,7 @@ import { SKIP_WAIT, type Board, type I2cDevice, type PinInfo, type PinLevel, typ
 import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS } from '../inputs';
 import { REPORT_BLOCK, SKIP_WAIT_AT, VARIABLES_AT } from './debugPort';
 import { FLASH_START, loadFlashHex, loadUf2 } from './flash';
-import { I2cPinBus } from './i2cPins';
+import { I2cPinBus } from '../i2cPins';
 import { UsbSerial } from './usbSerial';
 
 /** What every Pico runs: the RP2040's boot ROM, and MicroPython in flash. */
@@ -263,7 +263,7 @@ export class PicoBoard implements Board {
 
   /**
    * With a device on the I2C bus, SDA and SCL have its pull-ups: each wire is high unless the chip drives it low, or a
-   * device holds SDA low to acknowledge its address, sent bit by bit (I2cPinBus).
+   * device holds SDA low to acknowledge or send a 0, to a program working the wires bit by bit (I2cPinBus).
    */
   private updateI2cWires(): void {
     const sda = this.gpio(PICO_I2C.sda);

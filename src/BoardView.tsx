@@ -24,6 +24,7 @@ export function BoardView({ board, led, powered, levels }: Props) {
     case 'leonardo':
       return <LeonardoView led13={led} powered={powered} />;
     case 'atmega328p':
+    case 'atmega328p8':
     case 'attiny85':
     case 'pic16f877a':
     case 'pic16f84a':

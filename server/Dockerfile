@@ -39,8 +39,8 @@ ARG ARDUINO_AVR_VERSION=1.8.8
 # Each is installed without its dependencies, which would come at their latest versions; none of these has any. Those
 # added in roadmap week 49 are MIT, BSD-3 or CC-BY (TimerOne) licensed, which let them be in an image others may
 # publish. NewPing, the best known library for the ultrasonic sensor, isn't here: its licence allows using it only as
-# it is.
-ARG LIBRARIES="Servo@1.3.0|LiquidCrystal@1.0.7|LiquidCrystal I2C@1.1.2|Ultrasonic@3.0.0|Bounce2@2.71.0|ezButton@1.0.6|SevSeg@3.7.0|TimerOne@1.1.1|elapsedMillis@1.0.6|Keyboard@1.0.7|Mouse@1.0.1"
+# it is. LedControl, for the LED matrix (week 51), is MIT licensed.
+ARG LIBRARIES="Servo@1.3.0|LiquidCrystal@1.0.7|LiquidCrystal I2C@1.1.2|Ultrasonic@3.0.0|Bounce2@2.71.0|ezButton@1.0.6|SevSeg@3.7.0|LedControl@1.0.6|TimerOne@1.1.1|elapsedMillis@1.0.6|Keyboard@1.0.7|Mouse@1.0.1"
 # ATTinyCore, the Arduino core for the ATtiny85. Its usual package index (drazzy.com) has an expired HTTPS
 # certificate, so the release comes from GitHub instead, checked against this SHA-256.
 ARG ATTINYCORE_VERSION=1.5.2
@@ -95,7 +95,7 @@ USER node
 RUN mkdir -p /tmp/warmup/warmup \
  && printf 'void setup() {}\nvoid loop() {}\n' > /tmp/warmup/warmup/warmup.ino \
  && for fqbn in arduino:avr:uno arduino:avr:nano:cpu=atmega328 arduino:avr:mega:cpu=atmega2560 arduino:avr:leonardo \
-      ATTinyCore:avr:attinyx5:chip=85,clock=8internal; do \
+      arduino:avr:pro:cpu=8MHzatmega328 ATTinyCore:avr:attinyx5:chip=85,clock=8internal; do \
       arduino-cli compile --fqbn "$fqbn" /tmp/warmup/warmup || exit 1; \
     done \
  && rm -rf /tmp/warmup

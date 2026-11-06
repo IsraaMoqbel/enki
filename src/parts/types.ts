@@ -1,7 +1,16 @@
 import type { Board, PinInfo, PinName } from '../sim/board';
 import type { LcdScreen } from './hd44780';
 
-export type PartKind = 'led' | 'button' | 'potentiometer' | 'buzzer' | 'servo' | 'ultrasonic' | 'sevenSegment' | 'lcd';
+export type PartKind =
+  | 'led'
+  | 'button'
+  | 'potentiometer'
+  | 'buzzer'
+  | 'servo'
+  | 'ultrasonic'
+  | 'sevenSegment'
+  | 'lcd'
+  | 'ledMatrix';
 
 /** A part in the project and how it's connected. Saved with the project. */
 export interface PartConfig {
@@ -25,7 +34,10 @@ export interface Point {
   y: number;
 }
 
-/** What a running part shows: a number (LED brightness, buzzer Hz, servo angle), segment brightnesses, or an LCD screen. */
+/**
+ * What a running part shows: a number (LED brightness, buzzer Hz, servo angle), segment or dot brightnesses, or an LCD
+ * screen.
+ */
 export type PartOutput = number | readonly number[] | LcdScreen;
 
 /** A part connected to a running board. */

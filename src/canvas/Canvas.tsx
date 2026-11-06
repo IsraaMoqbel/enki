@@ -7,7 +7,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
-import { PART_TYPES } from '../parts/partTypes';
+import { PART_TYPES, aPart } from '../parts/partTypes';
 import type { PartConfig, PartKind, Point } from '../parts/types';
 import type { PinName } from '../sim/board';
 import type { BoardModel } from '../sim/boards';
@@ -67,6 +67,7 @@ const SHORT_NAMES: Record<PartKind, string> = {
   ultrasonic: 'Distance',
   sevenSegment: '7-segment',
   lcd: 'LCD',
+  ledMatrix: 'Matrix',
 };
 const ARROWS: Record<string, Point> = {
   ArrowLeft: { x: -1, y: 0 },
@@ -337,7 +338,7 @@ export function Canvas(props: Props) {
             <button
               key={type.kind}
               disabled={why !== null}
-              title={why ?? `Drag onto the canvas, or click to add a ${type.name.toLowerCase()} where there’s room`}
+              title={why ?? `Drag onto the canvas, or click to add ${aPart(type.name)} where there’s room`}
               onPointerDown={(event) => startAdding(event, type.kind)}
               onClick={() => onAdd(type.kind)}
             >

@@ -144,3 +144,17 @@ test('a function’s opening line and its body are one call, though its prologue
   expect(stepping(debug, 1, () => debug.stepOver())).toEqual([13]);
   expect(stepping(debug, 1, () => debug.stepOut())).toEqual([8]);
 });
+
+// Roadmap week 51.
+test('Step over from a global object’s constructor, run before main() where the stack is shallower, pauses in setup()', () => {
+  // ATTinyCore runs constructors before main(): the one at the sketch's last line (40) runs 2 bytes deep, then
+  // setup() 4 bytes deep, called from main().
+  const lines = [...LINES, { address: 40, line: 12 }];
+  const functions = [
+    { name: '_GLOBAL__sub_I_pointer', from: 40, to: 42, frameBase: [], locals: [] },
+    { name: 'setup', from: 10, to: 14, frameBase: [], locals: [] },
+  ];
+  const path: [number, number][] = [[40, 2], [10, 4], [12, 4], [20, 4], [22, 4]];
+  const debug = new CodeDebugger(boardFollowing(path), { lines, functions });
+  expect(stepping(debug, 4, () => debug.stepOver())).toEqual([12, 2, 3, 6]);
+});

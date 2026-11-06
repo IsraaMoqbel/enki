@@ -32,6 +32,7 @@ export function PartVisual({ part, output, soundOn, onInput, onTurn }: Props) {
         <wokwi-7segment color="red" values={Array.isArray(output) ? output.map((share) => (share > 0.05 ? 1 : 0)) : OFF} />
       )}
       {part.kind === 'lcd' && <LcdVisual screen={output as LcdScreen | undefined} i2c={usesI2c(part)} />}
+      {part.kind === 'ledMatrix' && <MatrixVisual dots={Array.isArray(output) ? output : undefined} />}
     </>
   );
 }
@@ -74,6 +75,39 @@ function ServoVisual({ angle }: { angle: number | undefined }) {
     if (angle !== undefined) last.current = angle;
   });
   return <wokwi-servo angle={angle ?? last.current} />;
+}
+
+// The LED matrix module: its header on the left (VCC, GND, DIN, CS, CLK, 12 px apart, as PART_PINS has them), and
+// 8 × 8 dots 15 px apart in a 120 px block. A dot at the lowest intensity still shows plainly.
+const MATRIX_HEADER = ['VCC', 'GND', 'DIN', 'CS', 'CLK'];
+const MATRIX_DOT = 15;
+
+function MatrixVisual({ dots }: { dots: readonly number[] | undefined }) {
+  return (
+    <svg width="160" height="128" viewBox="0 0 160 128" role="img" aria-label="8 by 8 LED matrix">
+      <rect width="160" height="128" rx="4" fill="#1f4e8c" />
+      {MATRIX_HEADER.map((label, index) => (
+        <g key={label}>
+          <rect x="0" y={37 + 12 * index} width="9" height="6" fill="#d8b04a" />
+          <text x="12" y={42 + 12 * index} fontSize="7" fontFamily="sans-serif" fill="#fff">
+            {label}
+          </text>
+        </g>
+      ))}
+      <rect x="36" y="4" width="120" height="120" fill="#141414" />
+      {Array.from({ length: 64 }, (_, index) => {
+        const lit = dots?.[index] ?? 0;
+        const cx = 36 + MATRIX_DOT / 2 + (index % 8) * MATRIX_DOT;
+        const cy = 4 + MATRIX_DOT / 2 + Math.floor(index / 8) * MATRIX_DOT;
+        return (
+          <g key={index}>
+            <circle cx={cx} cy={cy} r="5.5" fill="#3b1010" />
+            {lit > 0 && <circle cx={cx} cy={cy} r="5.5" fill="#ff3030" opacity={0.45 + 0.55 * lit} />}
+          </g>
+        );
+      })}
+    </svg>
+  );
 }
 
 const BLANK = new Uint8Array(32).fill(0x20);

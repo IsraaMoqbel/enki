@@ -104,6 +104,17 @@ long read_distance_cm(unsigned char trig, unsigned char echo);
 void show_digit(const unsigned char *pins, int digit, bool common_anode);
 
 /*
+ * An 8×8 LED matrix on a MAX7219, sent each register a bit at a time. pins are DIN, CLK and CS; rows holds the dots
+ * each row shows (8 bytes, the top bit the left dot), as the chip can only be sent whole rows. matrix_start sets it up
+ * (all 8 rows, half brightness, cleared). Rows and columns are 0 to 7 from the top left.
+ */
+void matrix_send(const unsigned char *pins, unsigned char address, unsigned char value);
+void matrix_start(const unsigned char *pins, unsigned char *rows);
+void matrix_row(const unsigned char *pins, unsigned char *rows, unsigned char row, unsigned char dots);
+void matrix_dot(const unsigned char *pins, unsigned char *rows, unsigned char row, unsigned char column, bool lit);
+void matrix_clear(const unsigned char *pins, unsigned char *rows);
+
+/*
  * A 16×2 LCD, either on an I2C backpack (PCF8574) at `address`, through the MSSP module on RC3 (SCL) and RC4 (SDA), or
  * on the PIC18F4550, RB1 (SCL) and RB0 (SDA); or wired to 6 pins, in 4-bit mode, with LCD_PINS as its address. One LCD
  * can be wired to pins. Its pins must be digital: on a chip with an A/D, set ADCON1 first.

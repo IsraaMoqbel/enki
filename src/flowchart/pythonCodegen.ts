@@ -130,6 +130,7 @@ export const PYTHON_RESERVED = new Set([
   ...'print range int float bool str len enumerate min max abs machine time random math select sys LCD'.split(' '),
   ...MACHINE,
   ...'map_range turn_servo read_distance_cm show_digit read_typed _typing _last_came _serial_in'.split(' '),
+  ...'matrix_send matrix_row matrix_dot matrix_clear matrix_start'.split(' '),
   ...'mem32 struct uctypes _enki_at _enki_wait _enki_values'.split(' '),
 ]);
 

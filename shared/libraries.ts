@@ -30,8 +30,8 @@ export const LIBRARIES: readonly Library[] = [
     includes: ['Servo.h'],
     about: 'Turns a servo to an angle.',
     docs: `${DOCS}/libraries/servo/`,
-    // It needs a 16-bit Timer1, which the ATtiny85 hasn't.
-    boards: ['uno', 'nano', 'mega', 'leonardo', 'atmega328p'],
+    // On the ATtiny85, sketches get ATTinyCore's own Servo library instead, as this one needs a 16-bit Timer1 (see
+    // BOARD_LIBRARIES in server/compile.ts).
   },
   {
     name: 'LiquidCrystal',
@@ -76,6 +76,13 @@ export const LIBRARIES: readonly Library[] = [
     docs: `${DOCS}/libraries/sevseg/`,
   },
   {
+    name: 'LedControl',
+    version: '1.0.6',
+    includes: ['LedControl.h'],
+    about: 'Lights an LED matrix, or seven-segment digits, on a MAX7219.',
+    docs: `${DOCS}/libraries/ledcontrol/`,
+  },
+  {
     name: 'TimerOne',
     version: '1.1.1',
     includes: ['TimerOne.h'],
@@ -118,7 +125,7 @@ export const LIBRARIES: readonly Library[] = [
     includes: ['SPI.h'],
     about: 'Talks to SPI devices.',
     docs: `${DOCS}/language-reference/en/functions/communication/SPI/`,
-    note: 'Enki has no SPI parts yet.',
+    note: 'The Leonardo’s SPI pins are on its ICSP header, which parts can’t be wired to.',
   },
   {
     name: 'SoftwareSerial',

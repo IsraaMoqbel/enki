@@ -170,4 +170,19 @@ while True:
     expect(wrong.output()).toMatch(/^\[\]\n/);
     expect(right.output()).toMatch(/^\[39\]\n/);
   });
+
+  // Roadmap week 51: the I2C bus answers data sent a bit at a time, as the ATtiny85's USI sends it.
+  test('an LCD on I2C shows what SoftI2C sends it on GP4 and GP5', () => {
+    const lcd: PartConfig = { id: 'lcd', kind: 'lcd', name: 'lcd', pins: {}, variant: '0x27' };
+    const main = `from machine import SoftI2C, Pin
+from lcd import LCD
+
+lcd = LCD(SoftI2C(sda=Pin(4), scl=Pin(5)), 0x27)
+lcd.print("soft")
+`;
+    const { running, output } = circuit(main, [lcd]);
+    running.board.run(1);
+    expect(output()).not.toMatch(/Traceback/);
+    expect(lcdText(running, 'lcd')).toEqual(['soft            ', '                ']);
+  });
 });

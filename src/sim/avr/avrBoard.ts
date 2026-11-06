@@ -13,13 +13,16 @@ import {
 } from 'avr8js';
 import { SKIP_WAIT, addressMarks, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
 import type { HidKeyboard, HidMouse } from '../hid';
+import { I2cPinBus } from '../i2cPins';
 import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inputs';
 import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
 import { AvrPll } from './pll';
+import { AvrSpi } from './spi';
 import { AvrTimer4 } from './timer4';
 import { AvrUsb } from './usb';
 import { UsbHost, type UsbDevice } from './usbHost';
+import { AvrUsi } from './usi';
 
 const LEVELS: Record<PinState, PinLevel> = {
   [PinState.High]: 'high',
@@ -84,9 +87,17 @@ export class AvrBoard implements Board {
   readonly pins: readonly PinInfo[];
   private readonly cpu: CPU;
   private readonly clockHz: number;
+  /** Program memory's size in words, which the program counter wraps round. */
+  private readonly flashWords: number;
   private readonly adc: AVRADC;
-  /** Absent on chips without an I2C controller, such as the ATtiny85. */
-  private readonly i2c: AvrI2cBus | null;
+  /** The devices on the I2C bus, by address, on chips with I2C (see addI2cDevice). */
+  private readonly i2cDevices = new Map<number, I2cDevice>();
+  private readonly hasI2c: boolean;
+  /**
+   * On a chip that works I2C a bit at a time (the ATtiny85's USI), the devices as its SDA and SCL pins show them, and
+   * those pins.
+   */
+  private readonly i2cWires: { bus: I2cPinBus; sda: AvrPin; scl: AvrPin } | null = null;
   /**
    * The serial ports, by Arduino's number for each (0 for Serial, 1 for Serial1): the USARTs, and on chips with USB,
    * Serial over USB. None on the ATtiny85.
@@ -119,6 +130,7 @@ export class AvrBoard implements Board {
     const flash = new Uint16Array(chip.flashBytes / 2);
     loadIntelHex(hex, new Uint8Array(flash.buffer));
     this.cpu = new CPU(flash, chip.sramBytes);
+    this.flashWords = flash.length;
     this.clockHz = spec.clockHz;
     this.pins = spec.pins.map(pinInfo);
     for (const pin of spec.pins) {
@@ -136,10 +148,7 @@ export class AvrBoard implements Board {
     if (chip.adcMux5Bit !== undefined) moveMux5(this.cpu, chip.adc, chip.adcMux5Bit);
     if (chip.twi) {
       const twi = new AVRTWI(this.cpu, chip.twi, spec.clockHz);
-      this.i2c = new AvrI2cBus(twi);
-      twi.eventHandler = this.i2c;
-    } else {
-      this.i2c = null;
+      twi.eventHandler = new AvrI2cBus(twi, this.i2cDevices);
     }
     for (const [number, config] of Object.entries(chip.usarts ?? {})) {
       this.serialPorts.set(Number(number), new UsartPort(new AVRUSART(this.cpu, config, spec.clockHz)));
@@ -159,6 +168,17 @@ export class AvrBoard implements Board {
       port.addListener(() => this.updateInputs(letter));
       this.ports.set(letter, port);
     }
+    // The SPI controller's and the USI's pins are on port B. They listen to it after the board, which sets PIN.
+    if (chip.spi && chip.spiPins) {
+      new AvrSpi(this.cpu, chip.spi, spec.clockHz, this.ports.get('B')!, chip.ports.B.PIN, chip.spiPins);
+    }
+    if (chip.usi) {
+      new AvrUsi(this.cpu, chip.usi, this.ports.get('B')!);
+      const pinAt = (bit: number) => spec.pins.find((pin) => pin.port === 'B' && pin.bit === bit)!;
+      const { input, clock } = chip.usi.pins;
+      this.i2cWires = { bus: new I2cPinBus(this.i2cDevices), sda: pinAt(input), scl: pinAt(clock) };
+    }
+    this.hasI2c = chip.twi !== undefined || this.i2cWires !== null;
 
     // Code made from a flowchart in debug mode reports each block it reaches through the general-purpose I/O
     // registers, which Arduino cores leave alone: the block number goes in GPIOR1 (low byte) and GPIOR2 (high byte),
@@ -208,10 +228,14 @@ export class AvrBoard implements Board {
   run(seconds: number): boolean {
     const end = this.cpu.cycles + Math.round(seconds * this.clockHz);
     const marks = this.addressMarks;
+    const words = this.flashWords;
     this.pauseRequested = false;
     // Addresses are checked after each instruction, so a run that stopped at one starts by running it.
     while (this.cpu.cycles < end) {
       avrInstruction(this.cpu);
+      // An RJMP or RCALL can go past either end of program memory and wrap round to the other, which the linker has
+      // it do on chips with 8 KB or less, as they have no JMP or CALL; avr8js doesn't wrap the program counter.
+      if (this.cpu.pc < 0 || this.cpu.pc >= words) this.cpu.pc = (this.cpu.pc + words) % words;
       this.cpu.tick();
       if (this.pauseRequested) return true;
       if (marks?.[this.cpu.pc] && this.addressListener!(this.cpu.pc)) return true;
@@ -279,11 +303,15 @@ export class AvrBoard implements Board {
   }
 
   addI2cDevice(address: number, device: I2cDevice): () => void {
-    const bus = this.i2c;
-    if (!bus) return () => {};
-    bus.devices.set(address, device);
+    if (!this.hasI2c) return () => {};
+    const devices = this.i2cDevices;
+    // With a device on it, the bus's pull-ups hold SDA and SCL high (see updateInputs).
+    const updateWires = () => this.i2cWires && this.updateInputs(this.i2cWires.sda.port!);
+    devices.set(address, device);
+    updateWires();
     return () => {
-      if (bus.devices.get(address) === device) bus.devices.delete(address);
+      if (devices.get(address) === device) devices.delete(address);
+      updateWires();
     };
   }
 
@@ -305,14 +333,29 @@ export class AvrBoard implements Board {
   private updateInputs(letter: string | null) {
     const port = letter === null ? undefined : this.ports.get(letter)!;
     const pins = letter === null ? this.portless : (this.pinsByPort.get(letter) ?? []);
+    const wires = port && this.i2cDevices.size && this.i2cWires?.sda.port === letter ? this.i2cWires : null;
+    if (wires) this.updateI2cWires(port!, wires);
     for (const pin of pins) {
       const state = port ? port.pinState(pin.bit!) : PinState.Input;
       const pullUp = state === PinState.InputPullUp;
       let volts = inputVolts(this.driven.get(pin.name), this.applied.get(pin.name), pullUp, this.floating.get(pin.name));
       if (state === PinState.High) volts = SUPPLY_VOLTS;
       if (state === PinState.Low) volts = 0;
+      // With a device on the bus, SDA and SCL have its pull-ups: high unless the chip, or a device, holds them low.
+      if (wires && (pin === wires.sda || pin === wires.scl)) {
+        volts = state === PinState.Low || (pin === wires.sda && wires.bus.holdingSda) ? 0 : SUPPLY_VOLTS;
+      }
       port?.setPin(pin.bit!, volts >= HIGH_FROM_VOLTS);
       if (pin.adcChannel !== undefined) this.adc.channelValues[pin.adcChannel] = volts;
+    }
+  }
+
+  /** Tells the I2C bus the wires' levels. A device holding SDA low changes them, so it goes round until SDA settles. */
+  private updateI2cWires(port: AVRIOPort, { bus, sda, scl }: { bus: I2cPinBus; sda: AvrPin; scl: AvrPin }) {
+    const low = (pin: AvrPin) => port.pinState(pin.bit!) === PinState.Low;
+    for (let held = !bus.holdingSda; held !== bus.holdingSda; ) {
+      held = bus.holdingSda;
+      bus.update(!low(sda) && !held, !low(scl));
     }
   }
 
@@ -378,12 +421,13 @@ class UsartPort implements SerialConnection {
 
 /** Passes the chip's I2C traffic to the device at the addressed address. An address with no device doesn't acknowledge. */
 class AvrI2cBus implements TWIEventHandler {
-  readonly devices = new Map<number, I2cDevice>();
+  private readonly devices: ReadonlyMap<number, I2cDevice>;
   private readonly twi: AVRTWI;
   private current: I2cDevice | undefined;
 
-  constructor(twi: AVRTWI) {
+  constructor(twi: AVRTWI, devices: ReadonlyMap<number, I2cDevice>) {
     this.twi = twi;
+    this.devices = devices;
   }
 
   start(): void {

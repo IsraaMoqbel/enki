@@ -38,6 +38,12 @@ export interface BoardModel {
    */
   moreSerial?: { tx: PinName; rx: PinName }[];
   /**
+   * The pins SPI uses (SPI.transfer), on boards where parts can be wired to them: the ATtiny85's are its USI's DO, DI
+   * and USCK. The Leonardo's are on its ICSP header, which isn't drawn, and the PICs' and the Pico's SPI isn't
+   * simulated.
+   */
+  spi?: { mosi: PinName; miso: PinName; sck: PinName };
+  /**
    * On Arduino boards, the timers that tone() and the Servo library take, while a tone plays or once a servo is
    * attached, and the PWM pins those timers dim, which analogWrite then doesn't.
    */
@@ -59,6 +65,7 @@ export interface BoardModel {
 const ATMEGA328P_DIGITAL = 'D0 D1 D2 D3~ D4 D5~ D6~ D7 B0 B1~ B2~ B3~ B4 B5';
 // tone() takes timer 2 and the Servo library timer 1, as on every ATmega328P.
 const UNO_TIMERS: BoardModel['timers'] = { tone: { timer: 2, pins: ['3', '11'] }, servo: { timer: 1, pins: ['9', '10'] } };
+const UNO_SPI: BoardModel['spi'] = { mosi: '11', miso: '12', sck: '13' };
 const MEGA_DIGITAL =
   'E0 E1 E4~ E5~ G5~ E3~ H3~ H4~ H5~ H6~ B4~ B5~ B6~ B7~ J1 J0 H1 H0 D3 D2 D1 D0 ' +
   'A0 A1 A2 A3 A4 A5 A6 A7 C7 C6 C5 C4 C3 C2 C1 C0 D7 G2 G1 G0 L7 L6 L5~ L4~ L3~ L2 L1 L0 B3 B2 B1 B0';
@@ -103,13 +110,60 @@ function avrBoard(model: Omit<BoardModel, 'language' | 'pins' | 'create'>, spec:
   return { ...model, language: 'arduino', pins: spec.pins.map(pinInfo), create: (hex, random = seededRandom(1)) => new AvrBoard(spec, hex, random) };
 }
 
+/** A bare ATmega328P on a breadboard, with a 16 MHz crystal on PB6 and PB7 or on its internal 8 MHz oscillator. */
+function bareAtmega328p(id: BoardId, name: string, crystal: boolean): BoardModel {
+  const xtal = crystal ? ['PB6 XTAL1', 'PB7 XTAL2'] : ['PB6', 'PB7'];
+  return avrBoard(
+    {
+      id,
+      name,
+      i2c: { sda: 'PC4', scl: 'PC5' },
+      serial: { tx: 'PD1', rx: 'PD0' },
+      spi: { mosi: 'PB3', miso: 'PB4', sck: 'PB5' },
+      timers: { tone: { timer: 2, pins: ['PD3', 'PB3'] }, servo: { timer: 1, pins: ['PB1', 'PB2'] } },
+      chip: {
+        package: 'DIP-28',
+        pins: [
+          'PC6 RESET', 'PD0', 'PD1', 'PD2', 'PD3', 'PD4', 'VCC', 'GND', ...xtal, 'PD5', 'PD6', 'PD7', 'PB0',
+          'PB1', 'PB2', 'PB3', 'PB4', 'PB5', 'AVCC', 'AREF', 'GND', 'PC0', 'PC1', 'PC2', 'PC3', 'PC4', 'PC5',
+        ],
+      },
+    },
+    {
+      chip: ATMEGA328P,
+      clockHz: crystal ? 16_000_000 : 8_000_000,
+      pins: [
+        ...[0, 1, 2, 3, 4, 5, 6, 7].map((bit) => chipPin(`PD${bit}`, String(bit), { pwm: [3, 5, 6].includes(bit) })),
+        ...[0, 1, 2, 3, 4, 5].map((bit) => chipPin(`PB${bit}`, String(8 + bit), { pwm: [1, 2, 3].includes(bit) })),
+        ...[0, 1, 2, 3, 4, 5].map((bit) => chipPin(`PC${bit}`, `A${bit}`, { adc: [bit, `A${bit}`] })),
+      ],
+    },
+  );
+}
+
 export const BOARDS: Record<BoardId, BoardModel> = {
   uno: avrBoard(
-    { id: 'uno', name: 'Arduino Uno', led: '13', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' }, timers: UNO_TIMERS },
+    {
+      id: 'uno',
+      name: 'Arduino Uno',
+      led: '13',
+      i2c: { sda: 'A4', scl: 'A5' },
+      serial: { tx: '1', rx: '0' },
+      spi: UNO_SPI,
+      timers: UNO_TIMERS,
+    },
     { chip: ATMEGA328P, clockHz: 16_000_000, pins: avrPins(ATMEGA328P_DIGITAL, 'C0 C1 C2 C3 C4 C5') },
   ),
   nano: avrBoard(
-    { id: 'nano', name: 'Arduino Nano', led: '13', i2c: { sda: 'A4', scl: 'A5' }, serial: { tx: '1', rx: '0' }, timers: UNO_TIMERS },
+    {
+      id: 'nano',
+      name: 'Arduino Nano',
+      led: '13',
+      i2c: { sda: 'A4', scl: 'A5' },
+      serial: { tx: '1', rx: '0' },
+      spi: UNO_SPI,
+      timers: UNO_TIMERS,
+    },
     { chip: ATMEGA328P, clockHz: 16_000_000, pins: avrPins(ATMEGA328P_DIGITAL, 'C0 C1 C2 C3 C4 C5 - -') },
   ),
   mega: avrBoard(
@@ -124,6 +178,7 @@ export const BOARDS: Record<BoardId, BoardModel> = {
         { tx: '16', rx: '17' },
         { tx: '14', rx: '15' },
       ],
+      spi: { mosi: '51', miso: '50', sck: '52' },
       // The Servo library takes timer 5 for its first 12 servos.
       timers: { tone: { timer: 2, pins: ['9', '10'] }, servo: { timer: 5, pins: ['44', '45', '46'] } },
     },
@@ -143,41 +198,23 @@ export const BOARDS: Record<BoardId, BoardModel> = {
     { chip: ATMEGA32U4, clockHz: 16_000_000, pins: leonardoPins() },
   ),
   // On a breadboard with a 16 MHz crystal, so it runs Uno code; PB6 and PB7 hold the crystal and PC6 is reset.
-  atmega328p: avrBoard(
-    {
-      id: 'atmega328p',
-      name: 'ATmega328P (bare chip)',
-      i2c: { sda: 'PC4', scl: 'PC5' },
-      serial: { tx: 'PD1', rx: 'PD0' },
-      timers: { tone: { timer: 2, pins: ['PD3', 'PB3'] }, servo: { timer: 1, pins: ['PB1', 'PB2'] } },
-      chip: {
-        package: 'DIP-28',
-        pins: [
-          'PC6 RESET', 'PD0', 'PD1', 'PD2', 'PD3', 'PD4', 'VCC', 'GND', 'PB6 XTAL1', 'PB7 XTAL2', 'PD5', 'PD6', 'PD7', 'PB0',
-          'PB1', 'PB2', 'PB3', 'PB4', 'PB5', 'AVCC', 'AREF', 'GND', 'PC0', 'PC1', 'PC2', 'PC3', 'PC4', 'PC5',
-        ],
-      },
-    },
-    {
-      chip: ATMEGA328P,
-      clockHz: 16_000_000,
-      pins: [
-        ...[0, 1, 2, 3, 4, 5, 6, 7].map((bit) => chipPin(`PD${bit}`, String(bit), { pwm: [3, 5, 6].includes(bit) })),
-        ...[0, 1, 2, 3, 4, 5].map((bit) => chipPin(`PB${bit}`, String(8 + bit), { pwm: [1, 2, 3].includes(bit) })),
-        ...[0, 1, 2, 3, 4, 5].map((bit) => chipPin(`PC${bit}`, `A${bit}`, { adc: [bit, `A${bit}`] })),
-      ],
-    },
-  ),
+  atmega328p: bareAtmega328p('atmega328p', 'ATmega328P (bare chip)', true),
+  // The same on its internal 8 MHz oscillator, without a crystal. PB6 and PB7 are free, but Arduino's core gives them
+  // no numbers, so parts aren't offered them.
+  atmega328p8: bareAtmega328p('atmega328p8', 'ATmega328P (bare chip, internal 8 MHz)', false),
   // ATTinyCore's numbering, running on the internal 8 MHz oscillator. PB5 is left as the reset pin.
   attiny85: avrBoard(
     {
       id: 'attiny85',
       name: 'ATtiny85 (bare chip)',
-      i2c: null,
+      // Its USI works I2C a bit at a time, on PB0 (SDA) and PB2 (SCL).
+      i2c: { sda: 'PB0', scl: 'PB2' },
       // ATTinyCore's Serial is in software, on PB0 and PB1; the simulator doesn't read it.
       serial: null,
-      // ATTinyCore's tone() takes timer 1, which makes the PWM on PB1 and PB4. The Servo library isn't installed for it.
-      timers: { tone: { timer: 1, pins: ['PB1', 'PB4'] } },
+      spi: { mosi: 'PB1', miso: 'PB0', sck: 'PB2' },
+      // ATTinyCore's tone() takes timer 1, which makes the PWM on PB1 and PB4, and so does its Servo library, which
+      // sketches get instead of the Library Manager's (see BOARD_LIBRARIES in server/compile.ts).
+      timers: { tone: { timer: 1, pins: ['PB1', 'PB4'] }, servo: { timer: 1, pins: ['PB1', 'PB4'] } },
       chip: { package: 'DIP-8', pins: ['PB5 RESET', 'PB3', 'PB4', 'GND', 'PB0', 'PB1', 'PB2', 'VCC'] },
     },
     {

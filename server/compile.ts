@@ -25,10 +25,21 @@ const FQBN: Record<Exclude<CompiledBoardId, PicBoardId>, string> = {
   nano: 'arduino:avr:nano:cpu=atmega328',
   mega: 'arduino:avr:mega:cpu=atmega2560',
   leonardo: 'arduino:avr:leonardo',
-  // A bare ATmega328P with a 16 MHz crystal runs the same code as an Uno.
+  // A bare ATmega328P with a 16 MHz crystal runs the same code as an Uno. On its internal 8 MHz oscillator, it runs the
+  // same code as a Pro Mini at 8 MHz, whose crystal only changes the fuses.
   atmega328p: 'arduino:avr:uno',
+  atmega328p8: 'arduino:avr:pro:cpu=8MHzatmega328',
   // ATTinyCore, internal 8 MHz oscillator (see the Dockerfile).
   attiny85: 'ATTinyCore:avr:attinyx5:chip=85,clock=8internal',
+};
+
+const ARDUINO_USER = process.env.ARDUINO_DIRECTORIES_USER ?? '/opt/arduino/user';
+/**
+ * Libraries of a board's core that a sketch for it must use rather than the Library Manager's of the same name, which
+ * arduino-cli would pick: the Servo library needs a 16-bit Timer1, and ATTinyCore's own works with the ATtiny85's.
+ */
+const BOARD_LIBRARIES: Partial<Record<keyof typeof FQBN, string[]>> = {
+  attiny85: [`${ARDUINO_USER}/hardware/ATTinyCore/avr/libraries/Servo`],
 };
 
 /** PIC boards, by the processor SDCC compiles for. */
@@ -130,8 +141,9 @@ async function compileArduino(
     await writeFiles(sketchDir, files);
     // Without colors, the output shows as plain text in the app.
     const debug = lines ? DEBUG_BUILD : [];
-    const compile = ['compile', '--no-color', '--fqbn', FQBN[board], ...debug, '--output-dir', outDir, sketchDir];
-    const result = await run(ARDUINO_CLI, compile);
+    const libraries = (BOARD_LIBRARIES[board] ?? []).flatMap((path) => ['--library', path]);
+    const compile = ['compile', '--no-color', '--fqbn', FQBN[board], ...debug, ...libraries];
+    const result = await run(ARDUINO_CLI, [...compile, '--output-dir', outDir, sketchDir]);
     const output = result.output.replaceAll(`${workDir}/`, '');
     const diagnostics = explainMissingHeaders(parseDiagnostics(output), board, files);
     if (result.failed) return { ok: false, diagnostics, output };

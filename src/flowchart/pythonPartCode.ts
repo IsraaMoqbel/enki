@@ -66,6 +66,46 @@ const SHOW_DIGIT = `def show_digit(pins, digit, common_anode):
     for i, pin in enumerate(pins):
         pin.value((segments >> i & 1) != common_anode)`;
 
+const MATRIX_SEND = `def matrix_send(pins, address, value):
+    # Sends a MAX7219 LED matrix one of its registers and the value for it, a bit at a time. pins are DIN, CLK and CS.
+    din, clk, cs = pins
+    cs.value(0)
+    for bit in range(15, -1, -1):
+        din.value((address << 8 | value) >> bit & 1)
+        clk.value(1)
+        clk.value(0)
+    cs.value(1)`;
+
+const MATRIX_ROW = `def matrix_row(pins, rows, row, dots):
+    # Shows a row of an LED matrix, 0 to 7 from the top: dots is 0 to 255, 128 for the left dot. rows keeps what each
+    # row shows.
+    if 0 <= row <= 7:
+        rows[row] = dots & 0xFF
+        matrix_send(pins, row + 1, rows[row])`;
+
+const MATRIX_DOT = `def matrix_dot(pins, rows, row, column, lit):
+    # Lights a dot of an LED matrix, or turns it off: row and column are 0 to 7 from the top left.
+    if 0 <= row <= 7 and 0 <= column <= 7:
+        mask = 0x80 >> column
+        matrix_row(pins, rows, row, rows[row] | mask if lit else rows[row] & ~mask)`;
+
+const MATRIX_CLEAR = `def matrix_clear(pins, rows):
+    # Turns off every dot of an LED matrix.
+    for row in range(8):
+        matrix_row(pins, rows, row, 0)`;
+
+const MATRIX_START = `def matrix_start(pins, rows):
+    # Sets up a MAX7219 LED matrix: display test off, all 8 rows, no digit font, half brightness; then clears it and
+    # brings it out of shutdown.
+    for address, value in ((0x0F, 0), (0x0B, 7), (0x09, 0), (0x0A, 7)):
+        matrix_send(pins, address, value)
+    matrix_clear(pins, rows)
+    matrix_send(pins, 0x0C, 1)`;
+
+const matrixRows = (part: CodePart) => `${part.name}_rows`;
+/** A matrix's pins and the rows it shows, as its functions take them. */
+const matrix = (part: CodePart) => `${part.name}, ${matrixRows(part)}`;
+
 /** Starts a tone on a buzzer, a PWM output: its frequency, on half the time. */
 const startTone = (part: CodePart, frequency: string) => [`${part.name}.freq(${frequency})`, `${part.name}.duty_u16(32768)`];
 
@@ -171,5 +211,31 @@ export const PYTHON_PART_CODE: Record<PartKind, PythonPartCode> = {
       clear: (part) => [`${part.name}.clear()`],
     },
     readings: {},
+  },
+  ledMatrix: {
+    globals: (part, { use }) => {
+      use('Pin');
+      const { din, clk, cs } = part.pins;
+      const pins = [`Pin(${din}, Pin.OUT)`, `Pin(${clk}, Pin.OUT, value=0)`, `Pin(${cs}, Pin.OUT, value=1)`];
+      return [
+        `${part.name} = (${pins.join(', ')})  # DIN, CLK, CS`,
+        `${matrixRows(part)} = bytearray(8)  # the dots each row of ${part.name} shows`,
+      ];
+    },
+    setup: (part) => [`matrix_start(${matrix(part)})`],
+    actions: {
+      dot: (part, value) => [`matrix_dot(${matrix(part)}, ${value('row')}, ${value('column')}, True)`],
+      undot: (part, value) => [`matrix_dot(${matrix(part)}, ${value('row')}, ${value('column')}, False)`],
+      row: (part, value) => [`matrix_row(${matrix(part)}, ${value('row')}, ${value('dots')})`],
+      clear: (part) => [`matrix_clear(${matrix(part)})`],
+    },
+    readings: {},
+    helpers: {
+      matrix_send: { code: MATRIX_SEND },
+      matrix_row: { code: MATRIX_ROW },
+      matrix_dot: { code: MATRIX_DOT },
+      matrix_clear: { code: MATRIX_CLEAR },
+      matrix_start: { code: MATRIX_START },
+    },
   },
 };

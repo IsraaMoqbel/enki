@@ -2,6 +2,7 @@ import type { PinInfo, PinName } from '../sim/board';
 import { samePin, type BoardModel } from '../sim/boards';
 import { button, buzzer, led, notDigital, potentiometer } from './basic';
 import { lcd, usesI2c } from './lcd';
+import { ledMatrix } from './ledMatrix';
 import { servo } from './servo';
 import { sevenSegment } from './sevenSegment';
 import type { PartConfig, PartKind, PartPin, PartType } from './types';
@@ -16,7 +17,18 @@ export const PART_TYPES: Record<PartKind, PartType> = {
   ultrasonic,
   sevenSegment,
   lcd,
+  ledMatrix,
 };
+
+/**
+ * A part's name in a sentence: "an LED", "a push button", "an ultrasonic sensor (HC-SR04)". The first word is
+ * lowercased unless it's in capitals, and LED and LCD take "an", as they're said starting with "el".
+ */
+export function aPart(name: string): string {
+  const [first, ...rest] = name.split(' ');
+  const phrase = [first === first.toUpperCase() ? first : first.toLowerCase(), ...rest].join(' ');
+  return `${/^([aeiou]|L(ED|CD)\b)/i.test(phrase) ? 'an' : 'a'} ${phrase}`;
+}
 
 /** The part's own pins for its variant (see PartPin.variants). */
 export function partPins(part: Pick<PartConfig, 'kind' | 'variant'>): PartPin[] {

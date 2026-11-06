@@ -17,6 +17,7 @@ import {
   portJConfig,
   portKConfig,
   portLConfig,
+  spiConfig,
   timer0Config,
   timer1Config,
   timer2Config,
@@ -29,12 +30,14 @@ import {
   type AVRExternalInterrupt,
   type AVRPortConfig,
   type AVRTimerConfig,
+  type SPIConfig,
   type TWIConfig,
 } from 'avr8js';
 
 import type { PllConfig } from './pll';
 import type { Timer4Config } from './timer4';
 import type { UsbConfig } from './usb';
+import type { UsiConfig } from './usi';
 
 // avr8js doesn't export the type of its USART configurations.
 type USARTConfig = typeof usart0Config;
@@ -75,6 +78,14 @@ export interface AvrChip {
   /** The I2C controller ("two-wire interface"), on chips that have one. */
   twi?: TWIConfig;
   /**
+   * The SPI controller, on chips that have one, and the bits of its pins on port B (`spiPins`), which it drives as a
+   * controller: SCK and MOSI, with MISO read.
+   */
+  spi?: SPIConfig;
+  spiPins?: { sck: number; mosi: number; miso: number };
+  /** The ATtiny85's Universal Serial Interface, which works I2C or SPI a bit at a time (see usi.ts), on port B. */
+  usi?: UsiConfig;
+  /**
    * The serial ports (USARTs), by the number in their names, which Arduino's core gives them too: USART0 is Serial
    * and USART1 is Serial1. On a chip with USB, Serial is the USB port.
    */
@@ -95,6 +106,9 @@ export const ATMEGA328P: AvrChip = {
   timers: [timer0Config, timer1Config, timer2Config],
   adc: adcConfig,
   twi: twiConfig,
+  spi: spiConfig,
+  // SCK, MOSI and MISO are PB5, PB3 and PB4: the Uno's pins 13, 11 and 12.
+  spiPins: { sck: 5, mosi: 3, miso: 4 },
   usarts: { 0: usart0Config },
   gpior: [0x3e, 0x4a, 0x4b],
 };
@@ -169,6 +183,17 @@ export const ATTINY85: AvrChip = {
     },
     // REFS1:REFS0 = 00 is VCC on this chip (AVCC on the ATmega).
     adcReferences: [ADCReference.AVCC, ADCReference.AREF, ADCReference.Internal1V1, ADCReference.Internal2V56],
+  },
+  // DI (SDA) is PB0, DO PB1 and USCK (SCL) PB2.
+  usi: {
+    USICR: 0x2d,
+    USISR: 0x2e,
+    USIDR: 0x2f,
+    USIBR: 0x30,
+    startInterrupt: 13,
+    overflowInterrupt: 14,
+    PIN: 0x36,
+    pins: { input: 0, output: 1, clock: 2 },
   },
   gpior: [0x31, 0x32, 0x33],
 };
@@ -299,6 +324,9 @@ export const ATMEGA2560: AvrChip = {
   },
   // Same registers as the ATmega328P; only the interrupt vector differs.
   twi: { ...twiConfig, twiInterrupt: vector(39) },
+  // Likewise. SCK, MOSI and MISO are PB1, PB2 and PB3: the Mega's pins 52, 51 and 50.
+  spi: { ...spiConfig, spiInterrupt: vector(24) },
+  spiPins: { sck: 1, mosi: 2, miso: 3 },
   // USART0 has the ATmega328P's registers. Serial1, Serial2 and Serial3 are on pins 18 and 19, 16 and 17, and 14 and 15.
   usarts: { 0: usart(0xc0, 25), 1: usart(0xc8, 36), 2: usart(0xd0, 51), 3: usart(0x130, 54) },
   gpior: [0x3e, 0x4a, 0x4b],
@@ -388,6 +416,9 @@ export const ATMEGA32U4: AvrChip = {
   adcMux5Bit: 5,
   // Same registers as the ATmega328P; only the interrupt vector differs.
   twi: { ...twiConfig, twiInterrupt: vector(36) },
+  // Likewise. SCK, MOSI and MISO are PB1, PB2 and PB3, on the Leonardo's ICSP header, not its numbered pins.
+  spi: { ...spiConfig, spiInterrupt: vector(24) },
+  spiPins: { sck: 1, mosi: 2, miso: 3 },
   // USART1, Serial1 on pins 0 and 1, has the Mega's USART1's registers at the vectors of its USART0. There's no USART0.
   usarts: { 1: usart(0xc8, 25) },
   pll: { PLLCSR: 0x49 },

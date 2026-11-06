@@ -87,6 +87,8 @@ const LIBRARY_USES: Record<string, string> = {
   Ultrasonic: 'Ultrasonic sensor(3, 4);\nvoid setup() { sensor.read(); }',
   Bounce2: 'Bounce2::Button button;\nvoid setup() { button.attach(2, INPUT_PULLUP); button.update(); }',
   ezButton: 'ezButton button(2);\nvoid setup() { button.loop(); }',
+  LedControl:
+    'LedControl matrix(0, 1, 2, 1);\nvoid setup() { matrix.shutdown(0, false); matrix.setLed(0, 1, 2, true); }',
   SevSeg:
     'SevSeg display;\nvoid setup() { byte digits[] = {0}; byte segments[] = {1, 2, 3, 4, 1, 2, 3, 4};\n' +
     '  display.begin(COMMON_CATHODE, 1, digits, segments); display.setNumber(1); display.refreshDisplay(); }',
@@ -359,6 +361,47 @@ function lcdText(circuit: Circuit, id: string): [string, string] {
   return [text.slice(0, 16), text.slice(16)];
 }
 
+/** The dots an LED matrix lights, as a row of # and . for each row from the top. */
+function matrixRows(circuit: Circuit, id: string): string[] {
+  const dots = circuit.readOutputs().get(id) as number[];
+  return [0, 1, 2, 3, 4, 5, 6, 7].map((row) =>
+    dots
+      .slice(row * 8, row * 8 + 8)
+      .map((dot) => (dot > 0 ? '#' : '.'))
+      .join(''),
+  );
+}
+
+// An LED matrix's registers sent with SPI.transfer: set up, then three rows lit. CS is pin `cs`.
+const SPI_MATRIX = (cs: string) => `#include <SPI.h>
+
+const int CS = ${cs};
+
+void send(byte address, byte value) {
+  digitalWrite(CS, LOW);
+  SPI.transfer(address);
+  SPI.transfer(value);
+  digitalWrite(CS, HIGH);
+}
+
+void setup() {
+  pinMode(CS, OUTPUT);
+  digitalWrite(CS, HIGH);
+  SPI.begin();
+  send(0x0F, 0);  // display test off
+  send(0x0B, 7);  // all 8 rows
+  send(0x09, 0);  // no digit font
+  send(0x0A, 15);  // full brightness
+  for (int row = 1; row <= 8; row++) send(row, 0);
+  send(0x0C, 1);  // out of shutdown
+  send(1, 0b10000001);
+  send(4, 0b00111100);
+  send(8, 0xFF);
+}
+
+void loop() {}
+`;
+
 // Every kind of part block and reading in one flowchart. A common-anode display, so its segments light on LOW.
 const ALL_PART_BLOCKS: { chart: Flowchart; parts: PartConfig[] } = {
   parts: [
@@ -388,6 +431,31 @@ const ALL_PART_BLOCKS: { chart: Flowchart; parts: PartConfig[] } = {
         else: [{ id: 'quiet', type: 'partAction', partId: 'buzzer', action: 'stop', settings: {} }],
       },
     ],
+  },
+};
+
+// Roadmap week 51: every LED matrix block, on three pins.
+const matrixBlock = (id: string, action: string, settings: Record<string, string>): Block => ({
+  id,
+  type: 'partAction',
+  partId: 'matrix',
+  action,
+  settings,
+});
+const MATRIX_BLOCKS: { chart: Flowchart; parts: PartConfig[] } = {
+  parts: [{ id: 'matrix', kind: 'ledMatrix', name: 'matrix1', pins: { din: '2', cs: '3', clk: '4' } }],
+  chart: {
+    variables: [{ name: 'bottom', type: 'whole', initial: '7' }],
+    setup: [
+      matrixBlock('full', 'row', { row: '0', dots: '255' }),
+      matrixBlock('clear', 'clear', {}),
+      matrixBlock('edges', 'row', { row: '0', dots: '129' }),
+      matrixBlock('middle', 'dot', { row: '3', column: '4' }),
+      matrixBlock('left', 'dot', { row: 'bottom', column: '0' }),
+      matrixBlock('next', 'dot', { row: 'bottom', column: '1' }),
+      matrixBlock('off', 'undot', { row: 'bottom', column: '0' }),
+    ],
+    loop: [],
   },
 };
 
@@ -1262,6 +1330,43 @@ ${ports
   });
 
   describe('libraries on the Uno', () => {
+    // Roadmap week 51. LedControl sends a bit at a time with shiftOut, so any pins do.
+    test('LedControl lights the LED matrix', async () => {
+      const source = `#include <LedControl.h>
+
+LedControl matrix(2, 4, 3, 1);  // DIN, CLK, CS, one matrix
+
+void setup() {
+  matrix.shutdown(0, false);
+  matrix.setIntensity(0, 8);
+  matrix.clearDisplay(0);
+  matrix.setLed(0, 0, 0, true);
+  matrix.setLed(0, 7, 7, true);
+  matrix.setRow(0, 3, 0b01010101);
+  matrix.setColumn(0, 5, 0b11000000);
+}
+
+void loop() {}
+`;
+      const parts: PartConfig[] = [
+        { id: 'matrix', kind: 'ledMatrix', name: 'matrix', pins: { din: '2', clk: '4', cs: '3' } },
+      ];
+      const circuit = new Circuit(BOARDS.uno.create(await compile('uno', source)), parts);
+      circuit.board.run(0.1);
+      expect(matrixRows(circuit, 'matrix')).toEqual([
+        '#....#..',
+        '.....#..',
+        '........',
+        // setColumn sets each row's dot in column 5, so it turns off row 3's.
+        '.#.#...#',
+        '........',
+        '........',
+        '........',
+        '.......#',
+      ]);
+      expect((circuit.readOutputs().get('matrix') as number[])[0]).toBe(17 / 32);
+    });
+
     test('Ultrasonic reads the distance from the sensor', async () => {
       const source = `#include <Ultrasonic.h>
 
@@ -1657,6 +1762,8 @@ void loop() {}
 `;
         const parts = pwm.map((p): PartConfig => ({ id: p.name, kind: 'led', name: `led${p.name}`, pins: { pin: p.name } }));
         const circuit = new Circuit(model.create(await compile(boardId, source)), parts);
+        // ATTinyCore's servo.attach() waits a second first.
+        if (tiny) circuit.board.run(1);
         const outputs = settle(circuit);
         return pwm.filter((p) => Math.abs((outputs.get(p.name) as number) - 0.5) > 0.05).map((p) => p.name);
       };
@@ -1665,6 +1772,30 @@ void loop() {}
       if (servo) {
         expect(await notDimming(`servo.attach(${other.code});`, '#include <Servo.h>\nServo servo;'), 'with a servo').toEqual(servo.pins);
       }
+    });
+
+    // Roadmap week 51. The ATtiny85's SPI is its USI, with DO as MOSI.
+    test.runIf(BOARDS[boardId].spi)('the LED matrix lights from SPI.transfer on the SPI pins', async () => {
+      const { mosi, sck } = BOARDS[boardId].spi!;
+      // CS on the first other pin past 0 and 1, which are the serial port's, or on the ATtiny85, DI's.
+      const taken = [mosi, sck, '0', '1'];
+      const cs = BOARDS[boardId].pins.find((p) => p.digital && !taken.includes(p.name) && !taken.includes(p.code))!;
+      const parts: PartConfig[] = [
+        { id: 'matrix', kind: 'ledMatrix', name: 'matrix', pins: { din: mosi, clk: sck, cs: cs.name } },
+      ];
+      const circuit = new Circuit(BOARDS[boardId].create(await compile(boardId, SPI_MATRIX(cs.code))), parts);
+      circuit.board.run(0.1);
+      expect(matrixRows(circuit, 'matrix')).toEqual([
+        '#......#',
+        '........',
+        '........',
+        '..####..',
+        '........',
+        '........',
+        '........',
+        '########',
+      ]);
+      expect((circuit.readOutputs().get('matrix') as number[])[0]).toBe(31 / 32);
     });
 
     test.skipIf(tiny)('analog pins are numbered like the Arduino core', async () => {
@@ -1956,7 +2087,10 @@ function flowchartTests(boardId: BoardId) {
   test.runIf(DISTANCE_FLOWCHART.boards.includes(boardId))('the distance meter flowchart shows the distance and turns the servo', async () => {
     const circuit = await runExample(boardId, DISTANCE_FLOWCHART);
     const { board } = circuit;
-    board.run(1.2);
+    // LiquidCrystal_I2C's init() waits a second; on the ATtiny85, ATTinyCore's servo.attach() waits one first.
+    board.run(tiny ? 2.2 : 1.2);
+    // ATTinyCore's Servo library makes pulses about 26 µs short: 2.5°.
+    const servoMargin = tiny ? 3 : 2;
 
     for (const [cm, angle] of [[120, 72], [30, 153]]) {
       circuit.setInput('sensor', cm);
@@ -1966,12 +2100,13 @@ function flowchartTests(boardId: BoardId) {
       const shown = Number(/^(\d+) cm/.exec(bottom)?.[1]);
       expect(Math.abs(shown - cm), `LCD shows "${bottom}" for ${cm} cm`).toBeLessThanOrEqual(2);
       const servoAngle = circuit.readOutputs().get('servo') as number;
-      expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(2);
+      expect(Math.abs(servoAngle - angle), `servo at ${servoAngle}° for ${cm} cm`).toBeLessThanOrEqual(servoMargin);
     }
   });
 
-  // Roadmap week 25. The LCD wired to the first free pins.
-  test.runIf(DISTANCE_FLOWCHART.boards.includes(boardId))('the distance meter flowchart shows on an LCD wired to pins', async () => {
+  // Roadmap week 25. The LCD wired to the first free pins, which the ATtiny85 hasn't enough of.
+  const distanceOnPins = DISTANCE_FLOWCHART.boards.includes(boardId) && !tiny;
+  test.runIf(distanceOnPins)('the distance meter flowchart shows on an LCD wired to pins', async () => {
     const { flowchart, parts: onI2c } = exampleOn(DISTANCE_FLOWCHART, BOARDS[boardId]);
     const parts = wiredToPins(onI2c, 'lcd');
     const circuit = circuitOn(boardId, await compileFlowchart(boardId, flowchart, parts), parts);
@@ -1995,6 +2130,23 @@ function flowchartTests(boardId: BoardId) {
       const last = 180 - 0.9 * readings[4];
       expect(Math.abs(servoAngle - last), `servo at ${servoAngle}° for ${readings[4]} cm`).toBeLessThanOrEqual(2);
     }
+  });
+
+  // Roadmap week 51. On three pins, so it fits the ATtiny85; Enki's matrix functions don't fit the PIC16F84A.
+  test.skipIf(bare)('the LED matrix’s blocks light its dots', async () => {
+    const parts = onBoard(MATRIX_BLOCKS.parts);
+    const circuit = circuitOn(boardId, await compileFlowchart(boardId, MATRIX_BLOCKS.chart, parts), parts);
+    circuit.board.run(0.5);
+    expect(matrixRows(circuit, 'matrix')).toEqual([
+      '#......#',
+      '........',
+      '........',
+      '....#...',
+      '........',
+      '........',
+      '........',
+      '.#......',
+    ]);
   });
 
   test.skipIf(tiny || bare)('an LCD wired to pins counts', async () => {

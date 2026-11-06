@@ -90,6 +90,9 @@ function startingProject() {
   return { design, view: project.view, sources: project.code, files: project.files, name };
 }
 
+/** What SPI.transfer does with each of its pins, for the note on a part's pin wired to one. */
+const SPI_USE = { mosi: 'sends on it', miso: 'reads it', sck: 'clocks it' };
+
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent);
 
 export function App() {
@@ -514,11 +517,13 @@ export function App() {
       .slice(1)
       .find(({ pins }) => pins !== 'usb' && (pins.tx === to || pins.rx === to));
     const morePin = more && more.pins !== 'usb' && (to === more.pins.tx ? 'TX' : 'RX');
+    const spi = board.spi && (['mosi', 'miso', 'sck'] as const).find((name) => board.spi![name] === to);
     const notes = [
       partPin.note?.(pin),
       others.length ? `also used by ${others.map((other) => other.name).join(', ')}` : undefined,
       serial && `the serial port’s ${serial}: Print and typed can’t share it`,
       more && `${more.name}’s ${morePin}: a sketch that uses ${more.name} can’t share it`,
+      spi && `SPI’s ${spi.toUpperCase()}: SPI.transfer ${SPI_USE[spi]}`,
     ];
     return { problem, note: notes.filter(Boolean).join(' · ') || null };
   }

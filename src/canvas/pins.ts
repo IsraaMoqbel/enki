@@ -55,7 +55,8 @@ const BOARD_PINS: Partial<Record<string, string>> = {
 
 /**
  * Where each part's pins are on its picture, by part pin id, from the Wokwi elements' pinInfo: an LED's anode, a
- * button's top left leg, a knob's wiper, a buzzer's +, a servo's PWM wire, an LCD's RS, E and D4–D7.
+ * button's top left leg, a knob's wiper, a buzzer's +, a servo's PWM wire, an LCD's RS, E and D4–D7; and the LED
+ * matrix's header, which Enki draws (MatrixVisual).
  */
 const PART_PINS: Record<PartKind, Record<string, PinSpot>> = {
   led: { pin: { x: 25, y: 42, side: 'down' } },
@@ -81,6 +82,11 @@ const PART_PINS: Record<PartKind, Record<string, PinSpot>> = {
     d5: { x: 137.5, y: 131, side: 'down' },
     d6: { x: 147, y: 131, side: 'down' },
     d7: { x: 156.5, y: 131, side: 'down' },
+  },
+  ledMatrix: {
+    din: { x: 0, y: 64, side: 'left' },
+    cs: { x: 0, y: 76, side: 'left' },
+    clk: { x: 0, y: 88, side: 'left' },
   },
 };
 
