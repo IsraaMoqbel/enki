@@ -1,4 +1,5 @@
 import type { Point } from '../parts/types';
+import type { Size } from './layout';
 
 /** What part of the canvas shows: where its (0, 0) is in the viewport, and how many screen pixels a canvas pixel takes. */
 export interface View {
@@ -18,6 +19,30 @@ export function clampZoom(zoom: number): number {
 export function zoomedAt(view: View, zoom: number, at: Point): View {
   const to = clampZoom(zoom);
   return { x: at.x - ((at.x - view.x) * to) / view.zoom, y: at.y - ((at.y - view.y) * to) / view.zoom, zoom: to };
+}
+
+/** A box on the screen, by its edges. */
+export interface Edges {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * Where a toolbar of `size` goes for the point `at`, inside `area` and `margin` in from its edges, all in screen
+ * pixels: `gap` under the point and centred on it, or above it where there isn't room below; moved in from any edge it
+ * would cross, and from the top and left first if it's too big. Returns its top left corner.
+ */
+export function toolbarPlace(at: Point, size: Size, area: Edges, gap = 12, margin = 8): Point {
+  const inside = (start: number, length: number, min: number, max: number) =>
+    Math.max(min + margin, Math.min(start, max - margin - length));
+  const below = at.y + gap;
+  const top = below + size.height <= area.bottom - margin ? below : at.y - gap - size.height;
+  return {
+    x: inside(at.x - size.width / 2, size.width, area.left, area.right),
+    y: inside(top, size.height, area.top, area.bottom),
+  };
 }
 
 /**

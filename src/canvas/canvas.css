@@ -360,7 +360,11 @@
   position: absolute;
   z-index: 3;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  /* As wide as its buttons, up to the canvas's width (Wires.tsx), where they wrap. */
+  width: max-content;
+  box-sizing: border-box;
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--border);

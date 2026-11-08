@@ -1,5 +1,7 @@
 import {
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -14,6 +16,7 @@ import { bendAt, closestPair } from './bends';
 import { snap, type Size } from './layout';
 import { partPinSpots, wireEnds, wireMiddle, wirePath, wiresOf, type CanvasWire, type PinSpot } from './pins';
 import { halfway, roundedPath, routeWires } from './routing';
+import { toolbarPlace } from './view';
 
 /** What connecting a part's pin to a board pin would mean: why it can't, or something worth knowing. */
 export interface PinCheck {
@@ -51,6 +54,8 @@ interface Props {
 
 /** How near a pin, in screen pixels, a wire's end snaps to it: farther for a finger, which hides what's under it. */
 const SNAP = { mouse: 16, touch: 28 };
+/** How much of the canvas's bottom the zoom buttons take, in screen pixels, which the wire's toolbar keeps clear of. */
+const ZOOM_BUTTONS = 44;
 /** The wires' colours (--wire-0 …), each part's its own while there are enough, unless the user picks one. */
 const COLOURS = 7;
 /** How far, in screen pixels, a wire must be dragged before it bends, so a click still selects it. */
@@ -272,6 +277,24 @@ export function Wires(props: Props) {
     }
   }
   const chosen = drawn.find((wire) => wire.key === selected && !wire.fixed);
+
+  // The selected wire's toolbar stays in sight inside the canvas, above the zoom buttons: under the wire's middle, or
+  // above it, moved in from an edge it would cross (toolbarPlace), and wrapping on a canvas too narrow for it. Its
+  // offset from the wire's middle and its widest are in screen pixels, measured after each render, as the view pans.
+  const tools = useRef<HTMLDivElement>(null);
+  const [toolsAt, setToolsAt] = useState({ x: 0, y: 0, widest: Infinity });
+  useLayoutEffect(() => {
+    const element = tools.current;
+    const canvas = element?.closest('.canvas')?.getBoundingClientRect();
+    if (!element || !canvas) return;
+    const box = element.getBoundingClientRect();
+    const middle = { x: box.left - toolsAt.x, y: box.top - toolsAt.y };
+    const area = { left: canvas.left, top: canvas.top, right: canvas.right, bottom: canvas.bottom - ZOOM_BUTTONS };
+    const place = toolbarPlace(middle, { width: box.width, height: box.height }, area);
+    const next = { x: place.x - middle.x, y: place.y - middle.y, widest: canvas.width - 16 };
+    const moved = Math.abs(next.x - toolsAt.x) > 0.5 || Math.abs(next.y - toolsAt.y) > 0.5;
+    if (moved || next.widest !== toolsAt.widest) setToolsAt(next);
+  });
   const shared = [...users].filter(([pin, names]) => names.length > 1 && boardSpots.has(pin));
   const colours = new Map(parts.map((part, index) => [part.id, `var(--wire-${index % COLOURS})`]));
   const colourOf = (part: PartConfig, colour?: WireColour) =>
@@ -420,8 +443,14 @@ export function Wires(props: Props) {
           className="wire-tools"
           role="toolbar"
           aria-label={`${chosen.name}’s wire`}
-          // The same size at every zoom, under the middle of the wire.
-          style={{ left: chosen.middle.x, top: chosen.middle.y, transform: `scale(${1 / zoom}) translate(-50%, 12px)` }}
+          ref={tools}
+          // The same size at every zoom, by the middle of the wire.
+          style={{
+            left: chosen.middle.x,
+            top: chosen.middle.y,
+            maxWidth: toolsAt.widest,
+            transform: `scale(${1 / zoom}) translate(${toolsAt.x}px, ${toolsAt.y}px)`,
+          }}
           onPointerDown={(event) => event.stopPropagation()}
         >
           <button
