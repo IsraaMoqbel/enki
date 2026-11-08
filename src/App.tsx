@@ -12,6 +12,7 @@ import { ProjectMenu } from './ProjectMenu';
 import { compileSketch } from './compiler';
 import { CodeEditor, type CodeEditorHandle } from './editor/CodeEditor';
 import { FileTabs } from './editor/FileTabs';
+import { takeChartCode } from './editor/fromFlowchart';
 import { LibraryList } from './editor/LibraryList';
 import { newFileText } from './editor/newFile';
 import { WatchPanel } from './editor/WatchPanel';
@@ -141,7 +142,8 @@ export function App() {
   const ports = serialPorts(board);
   const shownPort = ports.some(({ number }) => number === serialPort) ? serialPort : 0;
   const sourceKey = codeKey(board);
-  const source = sources[sourceKey] ?? (pic ? picStarter(pic) : python ? PICO_BLINK.code!(boardId) : '');
+  const starter = pic ? picStarter(pic) : python ? PICO_BLINK.code!(boardId) : '';
+  const source = sources[sourceKey] ?? starter;
   const setSource = (text: string) => setSources((old) => ({ ...old, [sourceKey]: text }));
   const programFiles = files[sourceKey] ?? NO_FILES;
   const setProgramFiles = (change: (files: ProgramFile[]) => ProgramFile[]) =>
@@ -473,6 +475,23 @@ export function App() {
     openProject({ board: boardId, view: 'flowchart', flowchart: EMPTY_FLOWCHART, parts: [], code: {}, files: {} }, 'project');
   }
 
+  /**
+   * Puts the code made from the flowchart in the Code tab as this board's program, to go on editing by hand, and opens
+   * it there. It asks first if that would replace a program of the user's own. The flowchart and the user's own files
+   * stay as they are.
+   */
+  function editAsCode() {
+    const taken = takeChartCode({ sources, key: sourceKey, starter, example: opened?.code }, generated.code);
+    const replace = 'Replace your program in the Code tab with the code made from this flowchart?';
+    if (taken.replaces && !confirm(replace)) return;
+    setSources(taken.sources);
+    setOpenFile(null);
+    setDiagnostics([]);
+    // Breakpoints set on the old program's lines aren't at the same places in this one.
+    setLineBreakpoints((old) => ({ ...old, [`${editorKey}:${sourceKey}`]: NO_LINES }));
+    setView('code');
+  }
+
   /** Adds a file of the user's own beside the program, with what it needs to start (newFileText), and opens it. */
   function addFile(name: string) {
     const others = programFiles.map((file) => file.name);
@@ -737,6 +756,7 @@ export function App() {
               problems={shownProblems}
               code={generated.code}
               codeLanguage={arduino ? 'Arduino' : python ? 'MicroPython' : 'C'}
+              onEditCode={editAsCode}
               running={
                 program?.debug && circuit.debug
                   ? {
