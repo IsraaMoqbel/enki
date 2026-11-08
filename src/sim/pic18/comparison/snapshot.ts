@@ -1,6 +1,7 @@
-import { fingerprint, type ComparisonFamily, type PicSnapshot } from '../../pic/comparison/snapshot';
+import { fingerprintWith, type ComparisonFamily, type PicSnapshot } from '../../pic/comparison/snapshot';
+import { runWithStimulus, stimulusScl } from '../../pic/comparison/stimulus';
 import { PIC18F4550 } from '../chips';
-import { Pic18Board } from '../pic18Board';
+import { PIC18F4550_CHANNELS, Pic18Board } from '../pic18Board';
 import { emptyProgram, writePic18Hex, type Pic18Program } from '../pic18Hex';
 import { assemble } from '../testAssembler';
 import { COMPARISON_PROGRAMS, type ComparisonProgram } from './programs';
@@ -43,6 +44,8 @@ const REGISTER_NAMES: Record<number, string> = {
   0xfd8: 'STATUS',
   0xfd1: 'WDTCON',
   0xfd0: 'RCON',
+  0xfb5: 'CVRCON',
+  0xfb4: 'CMCON',
   0xfa9: 'EEADR',
   0xfa8: 'EEDATA',
   0xfa6: 'EECON1',
@@ -71,11 +74,9 @@ function assembleProgram(program: ComparisonProgram): { program: Pic18Program; d
 function runOnEnki(program: ComparisonProgram, limit = 100_000): PicSnapshot {
   const { program: assembled, done } = assembleProgram(program);
   // The clock only matters to the watchdog, which CONFIG turns off, and the A/D's RC clock, which no program uses.
-  const { cpu } = new Pic18Board(4_000_000, assembled);
-  for (let steps = 0; cpu.pc !== done; steps++) {
-    if (steps === limit) throw new Error(`${program.name} didn't reach done in ${limit} instructions`);
-    cpu.step();
-  }
+  const board = new Pic18Board(4_000_000, assembled);
+  runWithStimulus(board, program.stimulus ?? [], done, limit, program.name);
+  const { cpu } = board;
   return {
     cycles: cpu.cycles / 4,
     memory: COMPARED_ADDRESSES.map((address) => cpu.peek(address).toString(16).padStart(2, '0')).join(''),
@@ -106,10 +107,12 @@ export const PIC18_COMPARISON: ComparisonFamily<ComparisonProgram> = {
     const words = Uint16Array.from({ length: assembled.bytes.length / 2 }, (_, index) =>
       assembled.bytes[index * 2] | (assembled.bytes[index * 2 + 1] << 8),
     );
+    const { stimulus } = program;
     return {
       hex: writePic18Hex(assembled, PIC18F4550),
       done,
-      fingerprint: fingerprint(Uint16Array.from([...words, ...assembled.config])),
+      fingerprint: fingerprintWith(Uint16Array.from([...words, ...assembled.config]), stimulus),
+      ...(stimulus && { stimulus: stimulusScl('PIC18F4550', stimulus, PIC18F4550_CHANNELS) }),
     };
   },
   runOnEnki,

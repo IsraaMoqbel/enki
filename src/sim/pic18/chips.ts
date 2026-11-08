@@ -1,3 +1,4 @@
+import type { ComparatorConfig } from '../pic/comparator';
 import type { EepromConfig } from '../pic/eeprom';
 
 /** The parts of a PIC18 chip that the simulator needs to know about. */
@@ -22,6 +23,7 @@ export interface Pic18Chip {
   /** DEVID2:DEVID1, read from 0x3FFFFF and 0x3FFFFE, with the revision as 0. */
   deviceId: number;
   eeprom: EepromConfig;
+  comparators: ComparatorConfig;
   /**
    * Three unimplemented data addresses where code made from a flowchart in debug mode reports each block, as on the
    * PIC16 (`PicChip.debugPort`). They're in the access bank, so a write takes one instruction.
@@ -113,5 +115,7 @@ export const PIC18F4550: Pic18Chip = {
     writeSeconds: 4e-3,
     readsWhileWr: true,
   },
+  // Sections 22.0 and 23.0: CMCON, CVRCON with CVRSS, and CMIF in PIR2.
+  comparators: { cmcon: 0xfb4, cvrcon: 0xfb5, cvrconBits: 0xff, flags: 0xfa1, flag: 0x40, highWhenEqual: false },
   debugPort: 0xf85,
 };

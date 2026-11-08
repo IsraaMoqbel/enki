@@ -796,6 +796,29 @@ ${steps.map((i) => `  step${i}(analogRead(A1));`).join('\n')}
   describe.each(COMPILED_BOARD_IDS.filter((id): id is PicBoardId => Object.hasOwn(PIC_CLOCK_HZ, id)))('on the %s', (boardId) => {
     const create = async (source: string) => BOARDS[boardId].create(await compile(boardId, source));
 
+    // Roadmap week 53.
+    test.skipIf(boardId === 'pic16f84a')('a knob’s voltage compared with CVREF turns an LED on and off', async () => {
+      const led = boardId === 'pic18f4550' ? 'LATB0' : 'RB0';
+      const source = `${picHeader(boardId)}
+void main(void) {
+  TRISB0 = 0;
+  CVRCON = 0xAC;  // CVREF on, at 12/24 of 5 V: 2.5 V
+  CMCON = 0x16;   // C1 compares RA0 with CVREF, and C1INV makes C1OUT 1 while RA0 is above it
+  while (1) ${led} = C1OUT;
+}
+`;
+      const parts: PartConfig[] = [
+        { id: 'knob', kind: 'potentiometer', name: 'knob', pins: { pin: 'RA0' }, value: 0 },
+        { id: 'led', kind: 'led', name: 'led', pins: { pin: 'RB0' } },
+      ];
+      const circuit = circuitOn(boardId, await compile(boardId, source), parts);
+      const lit = [100, 480, 560, 1000, 200].map((knob) => {
+        circuit.setInput('knob', knob);
+        return settle(circuit, 0.02).get('led');
+      });
+      expect(lit).toEqual([0, 0, 1, 1, 0]);
+    });
+
     // Roadmap week 52.
     test('a count kept in the EEPROM by Enki’s library is still there when the program runs again', async () => {
       const source = `${picHeader(boardId)}#include <enki.h>

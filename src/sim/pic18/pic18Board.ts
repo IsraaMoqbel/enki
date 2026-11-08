@@ -1,5 +1,6 @@
 import type { PinInfo } from '../board';
 import { Ccp } from '../pic/ccp';
+import { Comparators } from '../pic/comparator';
 import { DataEeprom } from '../pic/eeprom';
 import type { CcpModule } from '../pic/chips';
 import { PIC18_MSSP, Mssp } from '../pic/mssp';
@@ -134,8 +135,8 @@ export function pic18f4550Pins(): PinInfo[] {
 
 /**
  * A PIC18F4550 on a breadboard with a crystal, running a program, as parts see it: the CPU with its ports, Timer0 to
- * Timer3, the watchdog, the A/D, CCP1 and CCP2, the EUSART, the MSSP as an I2C controller and the data EEPROM, which
- * is `eeprom` if given (see PicBoard). USB, the streaming parallel port and the comparators aren't simulated.
+ * Timer3, the watchdog, the A/D, CCP1 and CCP2, the EUSART, the MSSP as an I2C controller, the comparators and the data
+ * EEPROM, which is `eeprom` if given (see PicBoard). USB and the streaming parallel port aren't simulated.
  */
 export class Pic18Board extends PicBoardBase {
   readonly cpu: Pic18Cpu;
@@ -161,7 +162,8 @@ export class Pic18Board extends PicBoardBase {
     // conversion that ends in a cycle is done before CCP2 can start another in it (as in MPLAB X).
     const peripherals: PicPeripheral[] = [ports, new Timer0(cpu, ports), new Watchdog(cpu, clockHz), adc];
     const dataEeprom = new DataEeprom(cpu, clockHz, PIC18F4550.eeprom, eeprom);
-    peripherals.push(timer1, timer3, timer2, ...ccps, usart, mssp, dataEeprom);
+    const comparators = new Comparators(cpu, ports, PIC18F4550.comparators);
+    peripherals.push(timer1, timer3, timer2, ...ccps, usart, mssp, dataEeprom, comparators);
     cpu.peripherals.push(...peripherals);
     super({ cpu, clockHz, pins: pic18f4550Pins(), ports, usart, mssp, debugPort: PIC18F4550.debugPort, random });
     this.cpu = cpu;

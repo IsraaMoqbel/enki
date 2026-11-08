@@ -1,4 +1,5 @@
 import type { PinName } from '../board';
+import type { ComparatorConfig } from './comparator';
 import type { EepromConfig } from './eeprom';
 
 /** The parts of a mid-range PIC chip that the simulator needs to know about. */
@@ -39,6 +40,8 @@ export interface PicChip {
   /** The MSSP module, which is the I2C controller here. */
   mssp?: { sda: PinName; scl: PinName };
   eeprom: EepromConfig;
+  /** The two comparators and their voltage reference, on chips that have them. */
+  comparators?: ComparatorConfig;
   /**
    * Three unimplemented data addresses where code made from a flowchart in debug mode reports each block: its number's
    * low byte, its high byte, then any write to the third to say it's ready. A real chip ignores them.
@@ -152,6 +155,8 @@ export const PIC16F877A: PicChip = {
     writeSeconds: 8e-3,
     readsWhileWr: false,
   },
+  // CMCON, CVRCON, and CMIF in PIR2.
+  comparators: { cmcon: 0x9c, cvrcon: 0x9d, cvrconBits: 0xef, flags: 0x0d, flag: 0x40, highWhenEqual: true },
   debugPort: 0x95,
 };
 

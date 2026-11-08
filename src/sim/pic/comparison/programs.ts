@@ -7,9 +7,13 @@
 // chip, and from the peripherals that come in week 12 (ADC, CCP, serial port, I2C). Pins are read with nothing
 // connected, which MPLAB X reads as 0.
 
+import type { Stimulus } from './stimulus';
+
 export interface ComparisonProgram {
   name: string;
   source: string;
+  /** Voltages on the analog pins, for the comparators. */
+  stimulus?: Stimulus;
   /** Why MPLAB X ends this program differently from Enki, when the datasheet says Enki is right. */
   mplabDiffers?: string;
 }
@@ -1071,6 +1075,232 @@ const EEPROM = [
   program('an erased EEPROM byte reads FFh', lines(eepromRead(0xfe, 0x21))),
 ];
 
+/** A program run with `stimulus` on its analog pins. */
+function withVolts(stimulus: Stimulus, program: ComparisonProgram): ComparisonProgram {
+  return { ...program, stimulus };
+}
+
+/** Starts a log at 0x40, through FSR. */
+const LOG_START = [' movlw 0x40', ' movwf fsr'];
+/** Logs W. */
+const LOG_W = [' movwf indf', ' incf fsr, f'];
+/** Logs `register`, read in `bank`. */
+const logFrom = (bank: number, register: string) => [...inBank(bank, `movf ${register}, w`), ...LOG_W];
+/** Writes `value` to a bank 1 register. */
+const set1 = (register: string, value: number) => inBank(1, `movlw ${hex(value)}`, `movwf ${register}`);
+/** Turns the comparators off, which programs do before they end, so their pins are digital again. */
+const COMPARATORS_OFF = set1('cmcon', 0x07);
+/** RA0 at 1 V, RA1 at 3 V, RA2 at 2 V and RA3 at 4 V, so each way a mode wires them gives other outputs. */
+const FOUR_INPUTS: Stimulus = [{ at: 0, volts: { RA0: 1, RA1: 3, RA2: 2, RA3: 4 } }];
+/** RA0 at 1 V and RA3 at 4 V, then RA0 at 4.5 V after 100 instruction cycles, which turns C1OUT off in mode 010. */
+const C1_FALLS: Stimulus = [
+  { at: 0, volts: { RA0: 1, RA3: 4 } },
+  { at: 100, volts: { RA0: 4.5 } },
+];
+/** CMCON's modes from 000 to 111, each with CIS clear and set. */
+const MODES = range(16).map((index) => (index >> 1) | ((index & 1) << 3));
+
+// Sections 12.0 and 13.0: the comparators and their voltage reference, with voltages on RA0–RA3 from a stimulus
+// file. ADCON1 is left making those pins analog, as MPLAB X reads a comparator's analog pins as digital ones.
+const COMPARATORS = [
+  withVolts(
+    FOUR_INPUTS,
+    program(
+      'each comparator mode wires its inputs as Figure 12-1 shows, with CVREF at 2.5 V',
+      lines(
+        LOG_START,
+        set1('cvrcon', 0xac),
+        MODES.map((mode) => [set1('cmcon', mode), ' nop', logFrom(1, 'cmcon')]),
+        COMPARATORS_OFF,
+      ),
+    ),
+  ),
+  withVolts(
+    FOUR_INPUTS,
+    program(
+      'the outputs are valid in the instruction after a mode change, which sets CMIF',
+      lines(
+        LOG_START,
+        range(4).map((delay) => [
+          set1('cmcon', 0x07),
+          ' bcf pir2, cmif',
+          inBank(1, 'movlw 0x02', 'movwf cmcon', ...range(delay).map(() => 'nop'), 'movf cmcon, w'),
+          LOG_W,
+          logFrom(0, 'pir2'),
+        ]),
+        COMPARATORS_OFF,
+      ),
+    ),
+  ),
+  withVolts(
+    FOUR_INPUTS,
+    program(
+      'a write or read of CMCON ends the mismatch, and CxINV inverts an output',
+      lines(
+        LOG_START,
+        set1('cmcon', 0x02),
+        [' nop', ' nop'],
+        logFrom(0, 'pir2'),
+        [' bcf pir2, cmif', ' nop'],
+        logFrom(0, 'pir2'),
+        logFrom(1, 'cmcon'),
+        [' bcf pir2, cmif', ' nop'],
+        logFrom(0, 'pir2'),
+        inBank(1, 'bsf cmcon, c1inv'),
+        ' nop',
+        logFrom(0, 'pir2'),
+        logFrom(1, 'cmcon'),
+        COMPARATORS_OFF,
+      ),
+    ),
+  ),
+  withVolts(
+    [{ at: 0, volts: { RA0: 2, RA1: 2 } }],
+    program(
+      'CVREF is VR/24 of VDD with CVRR set, VDD/4 and VR/32 of it without, and 0 V with CVREN clear',
+      lines(
+        LOG_START,
+        set1('cmcon', 0x06),
+        [0xa0, 0x80].map((cvrcon) => range(16).map((step) => [set1('cvrcon', cvrcon | step), logFrom(1, 'cmcon')])),
+        [0x2f, 0x00].map((cvrcon) => [set1('cvrcon', cvrcon), logFrom(1, 'cmcon')]),
+        COMPARATORS_OFF,
+      ),
+    ),
+  ),
+  withVolts(
+    [{ at: 0, volts: { RA0: 1, RA1: 2, RA3: 4 } }],
+    program(
+      'CVROE puts CVREF on RA2, which C2 compares in mode 010',
+      lines(
+        LOG_START,
+        set1('cmcon', 0x02),
+        [0xc0, 0xcf, 0x80, 0x8f, 0x40].map((cvrcon) => [set1('cvrcon', cvrcon), logFrom(1, 'cmcon')]),
+        set1('cvrcon', 0x00),
+        COMPARATORS_OFF,
+      ),
+    ),
+  ),
+  program(
+    'equal voltages make an output 1 on the PIC16F877A, as in MPLAB X',
+    lines(LOG_START, set1('cmcon', 0x02), ' nop', logFrom(1, 'cmcon'), COMPARATORS_OFF),
+  ),
+  withVolts(
+    FOUR_INPUTS,
+    program(
+      'C2OUT drives RA5 while TRISA makes it an output, in modes 011 and 101',
+      lines(
+        LOG_START,
+        set1('adcon1', 0x06),
+        set1('trisa', 0x1f),
+        [0x03, 0x05].map((mode) => [set1('cmcon', mode), ' movf porta, w', ' andlw 0x20', LOG_W]),
+        COMPARATORS_OFF,
+        set1('trisa', 0x3f),
+        set1('adcon1', 0x00),
+      ),
+    ),
+  ),
+  {
+    ...withVolts(
+      FOUR_INPUTS,
+      program(
+        'with its TRISA bit set, RA5 is an input that C2OUT doesn’t drive',
+        lines(
+          LOG_START,
+          set1('adcon1', 0x06),
+          set1('cmcon', 0x05),
+          [' movf porta, w', ' andlw 0x20', LOG_W],
+          COMPARATORS_OFF,
+          set1('adcon1', 0x00),
+        ),
+      ),
+    ),
+    mplabDiffers:
+      'The datasheet says the TRISA bits still enable RA4’s and RA5’s outputs (section 12.5). MPLAB X v6.35 reads ' +
+      'C2OUT on RA5 while it’s an input.',
+  },
+  {
+    ...withVolts(
+      FOUR_INPUTS,
+      program(
+        'the pins a comparator mode makes analog read as 0 from PORTA',
+        lines(
+          LOG_START,
+          set1('adcon1', 0x06),
+          [0x00, 0x02, 0x04, 0x07].map((mode) => [
+            set1('cmcon', mode),
+            [' movf porta, w', ' andlw 0x0f', LOG_W],
+          ]),
+          set1('adcon1', 0x00),
+        ),
+      ),
+    ),
+    mplabDiffers:
+      'The datasheet says the pins a comparator mode makes analog read as 0 (Figure 12-1). MPLAB X v6.35 reads ' +
+      'them as digital inputs while ADCON1 makes them digital.',
+  },
+  withVolts(
+    C1_FALLS,
+    program(
+      'an input that changes an output sets CMIF, which wakes the chip from SLEEP',
+      lines(
+        LOG_START,
+        set1('cmcon', 0x02),
+        inBank(1, 'bsf pie2, cmie'),
+        [' bsf intcon, peie', ' bcf pir2, cmif', ' sleep', ' nop'],
+        logFrom(0, 'pir2'),
+        logFrom(1, 'cmcon'),
+        COMPARATORS_OFF,
+      ),
+    ),
+  ),
+  withVolts(
+    C1_FALLS,
+    interrupts(
+      'CMIF interrupts when an input changes an output',
+      [
+        set1('cmcon', 0x02),
+        inBank(1, 'bsf pie2, cmie'),
+        [' bcf pir2, cmif', ' bsf intcon, peie', ' bsf intcon, gie'],
+        ['count:', ' incf 0x20, f', ' goto count'],
+      ],
+      [' goto finish'],
+    ),
+  ),
+  {
+    ...withVolts(
+      C1_FALLS,
+      program(
+        'a mismatch sets CMIF again after it’s cleared, until CMCON is read',
+        lines(
+          LOG_START,
+          set1('cmcon', 0x02),
+          [' bcf pir2, cmif', 'wait:', ' incf 0x20, f', ' btfss pir2, cmif', ' goto wait'],
+          range(2).map(() => [' bcf pir2, cmif', ' nop', logFrom(0, 'pir2')]),
+          logFrom(1, 'cmcon'),
+          [' bcf pir2, cmif', ' nop'],
+          logFrom(0, 'pir2'),
+          COMPARATORS_OFF,
+        ),
+      ),
+    ),
+    mplabDiffers:
+      'The datasheet says a mismatch goes on setting CMIF until CMCON is read (section 12.6). MPLAB X v6.35 sets ' +
+      'it once for each change of an output.',
+  },
+  program(
+    'CMCON and CVRCON after reset, and the bits the program can write',
+    lines(
+      LOG_START,
+      logFrom(1, 'cmcon'),
+      logFrom(1, 'cvrcon'),
+      inBank(1, 'movlw 0xff', 'movwf cmcon', 'movwf cvrcon'),
+      logFrom(1, 'cmcon'),
+      logFrom(1, 'cvrcon'),
+      set1('cvrcon', 0x00),
+    ),
+  ),
+];
+
 export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...INSTRUCTIONS,
   ...STATUS_DESTINATION,
@@ -1081,5 +1311,6 @@ export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...PERIPHERALS,
   ...ANALOG_AND_CCP,
   ...EEPROM,
+  ...COMPARATORS,
   ...range(44).map((index) => randomProgram(index + 1)),
 ];

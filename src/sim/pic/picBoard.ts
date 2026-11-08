@@ -3,6 +3,7 @@ import { FLOAT_SECONDS } from '../inputs';
 import { Adc } from './adc';
 import { Ccp } from './ccp';
 import type { PicChip } from './chips';
+import { Comparators } from './comparator';
 import { DataEeprom } from './eeprom';
 import { Mssp } from './mssp';
 import { PicCpu, type PicCore } from './picCpu';
@@ -231,9 +232,10 @@ export class PicBoard extends PicBoardBase {
     const usart = chip.usart ? new Usart(cpu, ports, chip.usart) : null;
     const mssp = chip.mssp ? new Mssp(cpu) : null;
     const dataEeprom = new DataEeprom(cpu, clockHz, chip.eeprom, eeprom);
+    const comparators = chip.comparators ? new Comparators(cpu, ports, chip.comparators) : null;
     // Peripherals tick in this order: the CCP modules after the timers they follow.
     const timer0 = new Timer0(cpu, clockHz, ports);
-    const peripherals = [ports, timer0, timer1, timer2, adc, ...ccps, usart, mssp, dataEeprom];
+    const peripherals = [ports, timer0, timer1, timer2, adc, ...ccps, usart, mssp, dataEeprom, comparators];
     for (const peripheral of peripherals) if (peripheral) cpu.peripherals.push(peripheral);
     super({ cpu, clockHz, pins: picPins(chip), ports, usart, mssp, debugPort: chip.debugPort, random });
     this.cpu = cpu;

@@ -96,11 +96,15 @@ export class PicPorts implements PicPeripheral {
   private readonly voltages = new Map<PinName, number>();
   /** What each pin floats at while nothing holds it (see float); 0 V until then. */
   private readonly floating = new Map<PinName, number>();
+  /** Voltages the chip puts on its own pins as analog outputs: CVREF on RA2 (see setInternalVoltage). */
+  private readonly internalVoltages = new Map<PinName, number>();
+  /** Pins the comparators make analog inputs, as well as those ADCON1 does. */
+  private comparatorAnalog: readonly PinName[] = [];
   /** Pins a peripheral drives in place of the port latch (see setPeripheralOutput). */
   private readonly peripheralOutputs = new Map<PinName, { high: boolean; overridesTris: boolean }>();
   /** What each port's pins are at, as the input buffers see them (before analog pins are masked off). */
   private readonly inputs: number[];
-  /** Pins configured as analog by ADCON1, by port: they read as 0. */
+  /** Pins configured as analog by ADCON1 or the comparators, by port: they read as 0. */
   private readonly analog: number[];
   private readonly levels = new Map<PinName, PinLevel>();
   private readonly watchers = new Map<PinName, Set<(level: PinLevel) => void>>();
@@ -262,6 +266,24 @@ export class PicPorts implements PicPeripheral {
     this.update(pin.port);
   }
 
+  /**
+   * Puts a voltage on `name` from inside the chip, as CVROE puts CVREF on RA2, or takes it away (null). An input pin is
+   * at that voltage, whatever's connected to it.
+   */
+  setInternalVoltage(name: PinName, volts: number | null): void {
+    const pin = this.pin(name);
+    if (volts === null) this.internalVoltages.delete(name);
+    else this.internalVoltages.set(name, volts);
+    this.update(pin.port);
+  }
+
+  /** Makes `pins` analog inputs for the comparators, besides those ADCON1 makes analog, so they read as 0. */
+  setComparatorAnalog(pins: readonly PinName[]): void {
+    if (pins.join() === this.comparatorAnalog.join()) return;
+    this.comparatorAnalog = pins;
+    this.updateAnalog();
+  }
+
   private pin(name: PinName): PortPin {
     const pin = this.byName.get(name);
     if (!pin) throw new RangeError(`Pin ${name} is not a digital pin on this chip`);
@@ -275,6 +297,8 @@ export class PicPorts implements PicPeripheral {
   }
 
   private inputVolts(pin: PortPin, pullUp: boolean): number {
+    const internal = this.internalVoltages.get(pin.name);
+    if (internal !== undefined) return internal;
     return inputVolts(this.driven.get(pin.name), this.voltages.get(pin.name), pullUp, this.floating.get(pin.name));
   }
 
@@ -327,6 +351,10 @@ export class PicPorts implements PicPeripheral {
         const pin = this.byName.get(name);
         if (pin && channels & (1 << channel)) this.analog[pin.port] |= 1 << pin.bit;
       });
+    }
+    for (const name of this.comparatorAnalog) {
+      const pin = this.byName.get(name);
+      if (pin) this.analog[pin.port] |= 1 << pin.bit;
     }
     this.layout.ports.forEach((_, port) => this.update(port));
   }

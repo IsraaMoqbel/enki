@@ -46,8 +46,8 @@ const INSTRUCTIONS: Record<string, [number, Operands]> = {
   xorlw: [0x3a00, 'k8'],
 };
 
-// Register addresses from Table 2-1 and bit numbers from Registers 2-1 (STATUS), 2-3 (INTCON), 2-4, 2-5 and 3-1
-// (EECON1).
+// Register addresses from Table 2-1 and bit numbers from Registers 2-1 (STATUS), 2-3 (INTCON), 2-4, 2-5, 3-1
+// (EECON1), 12-1 (CMCON) and 13-1 (CVRCON).
 const NAMES: Record<string, number> = {
   w: 0,
   f: 1,
@@ -99,6 +99,8 @@ const NAMES: Record<string, number> = {
   spbrg: 0x99,
   adresl: 0x9e,
   adcon1: 0x9f,
+  cmcon: 0x9c,
+  cvrcon: 0x9d,
   eedata: 0x10c,
   eeadr: 0x10d,
   eecon1: 0x18c,
@@ -145,6 +147,16 @@ const NAMES: Record<string, number> = {
   acken: 4,
   ackdt: 5,
   ackstat: 6,
+  cis: 3,
+  c1inv: 4,
+  c2inv: 5,
+  c1out: 6,
+  c2out: 7,
+  cmif: 6,
+  cmie: 6,
+  cvrr: 5,
+  cvroe: 6,
+  cvren: 7,
   rd: 0,
   wr: 1,
   wren: 2,

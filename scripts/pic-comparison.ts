@@ -46,10 +46,12 @@ function compare(family: ComparisonFamily<{ name: string; mplabDiffers?: string 
   const dump = `x /r${family.dataBytes}xb 0x0`;
   try {
     const programs = family.programs.map((program, index) => {
-      const { hex, done, fingerprint } = family.build(program);
+      const { hex, done, fingerprint, stimulus } = family.build(program);
       const file = join(work, `${index}.hex`);
       writeFileSync(file, hex);
-      return { program, done, fingerprint, file };
+      const scl = stimulus === undefined ? null : join(work, `${index}.scl`);
+      if (scl) writeFileSync(scl, stimulus!);
+      return { program, done, fingerprint, file, scl };
     });
 
     // One MDB session runs every program: each `program` command resets the simulated chip and clears its RAM.
@@ -59,9 +61,12 @@ function compare(family: ComparisonFamily<{ name: string; mplabDiffers?: string 
       [
         `device ${family.device}`,
         'hwtool SIM',
-        ...programs.flatMap(({ done, file }, index) => [
+        // A stimulus is attached after programming, and cleared before the next program, which can't be programmed
+        // while one is attached.
+        ...programs.flatMap(({ done, file, scl }, index) => [
           `echo enki-start ${index}`,
           `program ${file}`,
+          ...(scl ? [`stim ${scl}`] : []),
           `break *0x${done.toString(16)}`,
           'run',
           `wait ${WAIT_MS}`,
@@ -69,6 +74,7 @@ function compare(family: ComparisonFamily<{ name: string; mplabDiffers?: string 
           'stopwatch',
           dump,
           'delete',
+          ...(scl ? ['stim'] : []),
         ]),
         'quit',
         '',

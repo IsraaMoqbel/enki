@@ -202,6 +202,8 @@ const NAMES: Record<string, number> = {
   ccp2ip: 0,
   eeif: 4,
   eeie: 4,
+  cmif: 6,
+  cmie: 6,
   rd: 0,
   wr: 1,
   wren: 2,

@@ -6,11 +6,15 @@
 // from 0x100. They stay away from SLEEP that nothing wakes, and from the EUSART and MSSP, whose timing MPLAB X doesn't
 // simulate; pins are read with nothing connected, which MPLAB X reads as 0.
 
+import type { Stimulus } from '../../pic/comparison/stimulus';
+
 export interface ComparisonProgram {
   name: string;
   source: string;
   /** The configuration bytes, where they differ from CONFIG in snapshot.ts. */
   config?: Record<number, number>;
+  /** Voltages on the analog pins, for the comparators. */
+  stimulus?: Stimulus;
   /** Why MPLAB X ends this program differently from Enki, when the datasheet says Enki is right. */
   mplabDiffers?: string;
 }
@@ -1232,6 +1236,75 @@ const EEPROM = [
   program('an erased EEPROM byte reads FFh', [eepromRead(0xfe), log('eedata')]),
 ];
 
+/** RA0 at 1 V, RA1 at 3 V, RA2 at 2 V and RA3 at 4 V, so each way a mode wires them gives other outputs. */
+const FOUR_INPUTS: Stimulus = [{ at: 0, volts: { RA0: 1, RA1: 3, RA2: 2, RA3: 4 } }];
+/** CMCON's modes from 000 to 111, each with CIS clear and set. */
+const MODES = range(16).map((index) => (index >> 1) | ((index & 1) << 3));
+/** Writes `value` to `register`. */
+const set = (register: string, value: number) => [` movlw ${hex(value)}`, ` movwf ${register}`];
+const COMPARATORS_OFF = set('cmcon', 0x07);
+
+// Sections 22.0 and 23.0: the comparators and their voltage reference, with voltages on RA0–RA3 from a stimulus file.
+// ADCON1 is left making those pins analog, as MPLAB X reads a comparator's analog pins as digital ones.
+const COMPARATORS = [
+  {
+    ...program('each comparator mode wires its inputs as Figure 22-1 shows, with CVREF at 2.5 V', [
+      set('cvrcon', 0xac),
+      MODES.map((mode) => [set('cmcon', mode), ' nop', log('cmcon')]),
+      COMPARATORS_OFF,
+    ]),
+    stimulus: FOUR_INPUTS,
+  },
+  {
+    ...program('with CVRSS, CVREF comes from VREF+ less VREF-, by the datasheet’s equations', [
+      set('cmcon', 0x06),
+      [0xb0, 0x90].map((cvrcon) => range(16).map((step) => [set('cvrcon', cvrcon | step), ' nop', log('cmcon')])),
+      set('cvrcon', 0x00),
+      COMPARATORS_OFF,
+    ]),
+    stimulus: [{ at: 0, volts: { RA0: 2, RA1: 2, RA2: 1, RA3: 4 } }],
+  },
+  {
+    ...program('CVROE puts CVREF on RA2, which C2 compares in mode 010', [
+      set('cmcon', 0x02),
+      [0xc0, 0xcf, 0x80, 0x8f, 0x40].map((cvrcon) => [set('cvrcon', cvrcon), ' nop', log('cmcon')]),
+      set('cvrcon', 0x00),
+      COMPARATORS_OFF,
+    ]),
+    stimulus: [{ at: 0, volts: { RA0: 1, RA1: 2, RA3: 4 } }],
+  },
+  {
+    ...program('a mode change and CxINV set CMIF, and a write of CMCON ends the mismatch', [
+      set('cmcon', 0x02),
+      ' nop',
+      log('pir2'),
+      [' bcf pir2, cmif', ' nop'],
+      log('pir2'),
+      [' bsf cmcon, 4', ' nop'],
+      log('pir2', 'cmcon'),
+      COMPARATORS_OFF,
+    ]),
+    stimulus: FOUR_INPUTS,
+  },
+  {
+    ...program('CMIF interrupts when an input changes an output', [
+      [' bra main', ' org 8', ' bra done'],
+      ['main:', ...set('cmcon', 0x02), ' bsf pie2, cmie', ' bcf pir2, cmif', ' bsf intcon, peie', ' bsf intcon, gie'],
+      ['count:', ' incf 0x20, f', ' bra count'],
+    ]),
+    stimulus: [
+      { at: 0, volts: { RA0: 1, RA3: 4 } },
+      { at: 100, volts: { RA0: 4.5 } },
+    ],
+  },
+  program('CMCON and CVRCON after reset, and the bits the program can write', [
+    log('cmcon', 'cvrcon'),
+    [' setf cmcon', ' setf cvrcon'],
+    log('cmcon', 'cvrcon'),
+    ' clrf cvrcon',
+  ]),
+];
+
 export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...INSTRUCTIONS,
   ...PROGRAM_FLOW,
@@ -1244,5 +1317,6 @@ export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...PERIPHERALS,
   ...ANALOG_AND_CCP,
   ...EEPROM,
+  ...COMPARATORS,
   ...range(40).map((index) => randomProgram(index + 1)),
 ];

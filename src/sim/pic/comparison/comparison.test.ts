@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import recording from '../../../../firmware/pic-comparison/mplab.json?raw';
 import { COMPARISON_PROGRAMS } from './programs';
-import { assembleProgram, differences, fingerprint, runOnEnki, type MplabRecording } from './snapshot';
+import { PIC16_COMPARISON, differences, runOnEnki, type MplabRecording } from './snapshot';
 
 // Each program ran on the simulator in MPLAB X (`npm run pic-comparison`); Enki must end each one the same way, except
 // where the datasheet says MPLAB X is wrong.
@@ -18,7 +18,7 @@ test.each(COMPARISON_PROGRAMS)('$name', (program) => {
   const recorded = mplab.programs[program.name];
   expect(recorded, 'MPLAB X has not run this program: run npm run pic-comparison').toBeDefined();
   expect(recorded.fingerprint, 'the program changed after MPLAB X ran it: run npm run pic-comparison').toBe(
-    fingerprint(assembleProgram(program).words),
+    PIC16_COMPARISON.build(program).fingerprint,
   );
   const found = differences(recorded, enki);
   if (program.mplabDiffers) expect(found, 'MPLAB X now agrees: remove mplabDiffers').not.toEqual([]);

@@ -3,6 +3,7 @@ import { PicBoard } from '../picBoard';
 import { writePicHex } from '../picHex';
 import { assemble } from '../testAssembler';
 import { COMPARISON_PROGRAMS, type ComparisonProgram } from './programs';
+import { runWithStimulus, stimulusScl, type Stimulus } from './stimulus';
 
 /**
  * The configuration word the programs run with (Register 14-1 of the datasheet): HS oscillator, and the watchdog
@@ -49,6 +50,8 @@ const REGISTER_NAMES: Record<number, string> = {
   0x8c: 'PIE1',
   0x8d: 'PIE2',
   0x92: 'PR2',
+  0x9c: 'CMCON',
+  0x9d: 'CVRCON',
   0x9e: 'ADRESL',
   0x9f: 'ADCON1',
   0x10c: 'EEDATA',
@@ -58,8 +61,8 @@ const REGISTER_NAMES: Record<number, string> = {
 };
 
 /**
- * The data addresses compared when a program ends: the core, interrupt, port, timer, CCP, A/D and EEPROM registers, and
- * every general purpose register in the 4 banks (common RAM once).
+ * The data addresses compared when a program ends: the core, interrupt, port, timer, CCP, A/D, comparator and EEPROM
+ * registers, and every general purpose register in the 4 banks (common RAM once).
  */
 export const COMPARED_ADDRESSES = [
   ...Object.keys(REGISTER_NAMES)
@@ -95,13 +98,11 @@ export function assembleProgram(program: ComparisonProgram): { words: Uint16Arra
 /** Runs a program on Enki's simulator, with its peripherals, until it reaches `done`. */
 export function runOnEnki(program: ComparisonProgram, limit = 100_000): PicSnapshot {
   const { words, done } = assembleProgram(program);
-  // MPLAB X takes an instruction cycle as 1 µs, which matters to EEPROM writes and the watchdog, which CONFIG_WORD
-  // turns off.
-  const { cpu } = new PicBoard({ chip: PIC16F877A, clockHz: 4_000_000 }, { words, config: CONFIG_WORD });
-  for (let steps = 0; cpu.pc !== done; steps++) {
-    if (steps === limit) throw new Error(`${program.name} didn't reach done in ${limit} instructions`);
-    cpu.step();
-  }
+  // MPLAB X takes an instruction cycle as 1 µs, which matters to EEPROM writes, stimulus times, and the watchdog,
+  // which CONFIG_WORD turns off.
+  const board = new PicBoard({ chip: PIC16F877A, clockHz: 4_000_000 }, { words, config: CONFIG_WORD });
+  runWithStimulus(board, program.stimulus ?? [], done, limit, program.name);
+  const { cpu } = board;
   return {
     cycles: cpu.cycles / 4,
     memory: COMPARED_ADDRESSES.map((address) => cpu.read(address).toString(16).padStart(2, '0')).join(''),
@@ -131,6 +132,15 @@ export function differencesAt(
   return found;
 }
 
+/**
+ * A program's fingerprint, with its stimulus, if it has one: changing either means MPLAB X must run it again.
+ */
+export function fingerprintWith(words: Uint16Array, stimulus: Stimulus | undefined): string {
+  if (!stimulus) return fingerprint(words);
+  const text = JSON.stringify(stimulus);
+  return fingerprint(Uint16Array.from([...words, ...Array.from(text, (character) => character.charCodeAt(0))]));
+}
+
 /** A short hash of a program's words (FNV-1a), recorded with MPLAB X's results so a changed program can't pass. */
 export function fingerprint(words: Uint16Array): string {
   let hash = 0x811c9dc5;
@@ -150,8 +160,11 @@ export interface ComparisonFamily<Program extends { name: string; mplabDiffers?:
   /** Bytes of data memory, from address 0, that MDB prints for each program. */
   dataBytes: number;
   programs: Program[];
-  /** The program as a HEX file, the address of its `done` label, and its fingerprint. */
-  build(program: Program): { hex: string; done: number; fingerprint: string };
+  /**
+   * The program as a HEX file, the address of its `done` label, its fingerprint, and its stimulus as an SCL file if it
+   * has one.
+   */
+  build(program: Program): { hex: string; done: number; fingerprint: string; stimulus?: string };
   runOnEnki(program: Program): PicSnapshot;
   /** The compared part of data memory, from every byte MDB printed, as two hex digits each. */
   compared(memory: string[]): string;
@@ -165,7 +178,13 @@ export const PIC16_COMPARISON: ComparisonFamily<ComparisonProgram> = {
   programs: COMPARISON_PROGRAMS,
   build(program) {
     const { words, done } = assembleProgram(program);
-    return { hex: writePicHex(words, CONFIG_WORD), done, fingerprint: fingerprint(words) };
+    const { stimulus } = program;
+    return {
+      hex: writePicHex(words, CONFIG_WORD),
+      done,
+      fingerprint: fingerprintWith(words, stimulus),
+      ...(stimulus && { stimulus: stimulusScl('PIC16F877A', stimulus, PIC16F877A.analogInputs!.channels) }),
+    };
   },
   runOnEnki,
   compared: (memory) => COMPARED_ADDRESSES.map((address) => memory[address]).join(''),
