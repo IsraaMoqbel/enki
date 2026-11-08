@@ -33,7 +33,16 @@ import { KeyboardBox, MouseBox } from './KeyboardMouse';
 import { PartSettings } from './parts/PartSettings';
 import { PartVisual, partReading } from './parts/PartVisual';
 import { PIN_WIRING, usesI2c } from './parts/lcd';
-import { PART_TYPES, boardPinsUsed, fitPartToBoard, fitsOnBoard, newPart, partPins, pinMisfit } from './parts/partTypes';
+import {
+  PART_TYPES,
+  boardPinsUsed,
+  fitPartToBoard,
+  fitsOnBoard,
+  isWired,
+  newPart,
+  partPins,
+  pinMisfit,
+} from './parts/partTypes';
 import type { PartConfig, PartKind, Point } from './parts/types';
 import type { PinName } from './sim/board';
 import { SerialMonitor } from './SerialMonitor';
@@ -114,6 +123,8 @@ export function App() {
   const editor = useRef<CodeEditorHandle>(null);
   const [view, setView] = useState<'code' | 'flowchart'>(start.view);
   const [status, setStatus] = useState<Status>('idle');
+  // The tab whose program last ran, or tried to: why it couldn't run shows only there.
+  const [ranView, setRanView] = useState(view);
   const [program, setProgram] = useState<Program | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
@@ -133,6 +144,8 @@ export function App() {
   const [lineBreakpoints, setLineBreakpoints] = useState<Record<string, readonly number[]>>({});
   // The part on the canvas whose settings show.
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // On a narrow screen, which of the program and the board shows; a wider one shows both side by side.
+  const [pane, setPane] = useState<'program' | 'board'>('program');
   const board = BOARDS[boardId];
   const arduino = board.language === 'arduino';
   const python = board.language === 'python';
@@ -195,6 +208,13 @@ export function App() {
   // once any part changes, as changes start from these.
   const placed = useMemo(() => placeParts(parts, size, rankByPin), [parts, size, rankByPin]);
   const selectedPart = placed.find((part) => part.id === selectedId);
+  // What to do next on the canvas, said on it: add a part, or wire one that isn't.
+  const unwired = placed.find((part) => !isWired(part));
+  const canvasHint = !placed.length
+    ? 'Add a part with the buttons above: drag it here, or click it.'
+    : unwired
+      ? `To wire ${unwired.name}, drag from its pin (the dot) to a pin on the board.`
+      : null;
   const warnings = new Set(
     placed
       .filter((part) => chartProblems.parts.has(part.id) || boardPinsUsed(part, board).some((pin) => sharedPins.has(pin)))
@@ -299,6 +319,7 @@ export function App() {
   /** Compiles and runs what's in the open tab: the sketch, or the code made from the flowchart. */
   async function run() {
     unlockSound();
+    setRanView(view);
     setProgram(null);
     setProblem(null);
     setCompileErrors(null);
@@ -309,6 +330,8 @@ export function App() {
       setProblem(`Fix the ${count === 1 ? 'problem' : `${count} problems`} marked in red first.`);
       return;
     }
+    // On a narrow screen the board shows as the program starts, to see what it does.
+    if (matchMedia(NARROW).matches) setPane('board');
     if (boardId === 'pico') return runPython();
     setStatus('compiling');
     const debug = view === 'flowchart' ? debugCode() : null;
@@ -557,20 +580,106 @@ export function App() {
 
   const removePart = (id: string) => setParts(placed.filter((part) => part.id !== id));
 
-  return (
-    <main>
-      <header>
-        <h1>Enki</h1>
-        <p>
-          {arduino
-            ? 'Build a flowchart or write an Arduino sketch, connect parts, then click Run.'
-            : python
-              ? 'Build a flowchart or write a MicroPython program, connect parts, then click Run.'
-              : 'Build a flowchart or write a C program for the chip, connect parts, then click Run.'}
-        </p>
-      </header>
+  // A part just selected shows its settings under the canvas: once the press that selected it is over, so a wire
+  // being dragged from its pin doesn't move, they scroll into view if they're out of it.
+  const pointerDown = useRef(false);
+  useEffect(() => {
+    if (!selectedId) return;
+    const show = () => document.querySelector('.bench .part-settings')?.scrollIntoView({ block: 'nearest' });
+    if (!pointerDown.current) {
+      show();
+      return;
+    }
+    window.addEventListener('pointerup', show, { once: true });
+    return () => window.removeEventListener('pointerup', show);
+  }, [selectedId]);
+  useEffect(() => {
+    const down = () => (pointerDown.current = true);
+    const up = () => (pointerDown.current = false);
+    window.addEventListener('pointerdown', down, { capture: true });
+    window.addEventListener('pointerup', up, { capture: true });
+    window.addEventListener('pointercancel', up, { capture: true });
+    return () => {
+      window.removeEventListener('pointerdown', down, { capture: true });
+      window.removeEventListener('pointerup', up, { capture: true });
+      window.removeEventListener('pointercancel', up, { capture: true });
+    };
+  }, []);
 
-      <div className="toolbar">
+  // What the Code tab says over its editor: about the file open, or what's worth knowing to step through the program.
+  const tabNote = [
+    shownFile
+      ? fileNote(shownFile.name, mainFile)
+      : program?.code && !codeRunning
+        ? 'The code has changed since it ran. Run it again to step through it.'
+        : program?.tooBigToDebug
+          ? `Compiled for the debugger, this ${arduino ? 'sketch' : 'C program'} doesn’t fit the ${board.name}, so ` +
+            'it runs without pausing or stepping.'
+          : '',
+    // Stepping through typed MicroPython is under Later in docs/ROADMAP.md.
+    !shownFile && !program?.tooBigToDebug && !python && 'Click left of a line’s number, or press F9, to pause there.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  // Why the program couldn't run, or stopped, in a line next to Run (the whole of it shows under the program).
+  const problemsShown =
+    (status === 'failed' && ranView === view) || (python && (errors.length > 0 || chartError !== null));
+  const { blocks: blockProblems, variables: variableProblems, parts: partProblems } = shownProblems;
+  const chartProblemList = [...blockProblems.values(), ...variableProblems.values(), ...partProblems.values()];
+  const firstError = errors[0];
+  const failure = !problemsShown
+    ? null
+    : view === 'flowchart' && chartProblemList.length
+      ? andMore(chartProblemList[0], chartProblemList.length)
+      : view === 'code' && firstError
+        ? andMore(`${firstError.file ? `${firstError.file}, line` : 'Line'} ${firstError.line}: ${firstError.message}`,
+            errors.length)
+        : chartError
+          ? `MicroPython stopped the flowchart’s program at line ${pythonError!.line}: ${pythonError!.message}`
+          : problem && firstLine(problem);
+
+  /** Shows what `failure` is about: the block, variable or part with the problem, the line with the error, or else
+   * the compiler's whole message. */
+  function showFailure() {
+    const narrow = matchMedia(NARROW).matches;
+    if (view === 'flowchart' && !blockProblems.size && !variableProblems.size && partProblems.size) {
+      setSelectedId([...partProblems.keys()][0]);
+      if (narrow) setPane('board');
+      return;
+    }
+    if (narrow) setPane('program');
+    const error = view === 'code' ? firstError : undefined;
+    if (error && (error.file ?? null) !== (shownFile?.name ?? null)) {
+      setOpenFile(error.file ?? null);
+      return;
+    }
+    if (error) {
+      editor.current?.showLine(error.line);
+      return;
+    }
+    // After the program's pane shows, on a narrow screen.
+    requestAnimationFrame(() => {
+      const marked = document.querySelector('.code .fc-problem');
+      const target = marked?.closest('.fc-block-wrap, .fc-variable') ?? marked;
+      (target ?? document.querySelector('.code .problems'))?.scrollIntoView({ block: 'center' });
+    });
+  }
+
+  return (
+    <main className="app">
+      <header className="topbar">
+        <h1
+          title={
+            arduino
+              ? 'Build a flowchart or write an Arduino sketch, connect parts, then click Run.'
+              : python
+                ? 'Build a flowchart or write a MicroPython program, connect parts, then click Run.'
+                : 'Build a flowchart or write a C program for the chip, connect parts, then click Run.'
+          }
+        >
+          Enki
+        </h1>
         <label>
           Board{' '}
           <select value={boardId} onChange={(event) => changeBoard(event.target.value as BoardId)}>
@@ -619,13 +728,36 @@ export function App() {
             Redo
           </button>
         </span>
+      </header>
+
+      {/* Stays in sight: at the top of the window, over the program and the board, or on a narrow screen as the page
+          scrolls, with the switch between them. */}
+      <div className="runbar">
+        <div className="pane-switch" role="tablist" aria-label="Show">
+          {(['program', 'board'] as const).map((name) => (
+            <button key={name} role="tab" aria-selected={pane === name} onClick={() => setPane(name)}>
+              {name === 'program' ? 'Program' : 'Board'}
+            </button>
+          ))}
+        </div>
         {status === 'running' ? (
           <button className="primary" onClick={stop}>
             Stop
           </button>
         ) : (
-          <button className="primary" onClick={run} disabled={status === 'compiling'}>
-            {status === 'compiling' ? (python ? 'Starting…' : 'Compiling…') : 'Run'}
+          <button
+            className="primary"
+            onClick={run}
+            disabled={status === 'compiling'}
+            title={`Run the ${view === 'flowchart' ? 'flowchart' : 'Code tab’s program'} on the board`}
+          >
+            {status === 'compiling'
+              ? python
+                ? 'Starting…'
+                : 'Compiling…'
+              : view === 'flowchart'
+                ? 'Run flowchart'
+                : 'Run code'}
           </button>
         )}
         {status === 'running' && circuit.debug && (
@@ -669,14 +801,20 @@ export function App() {
             ? `${paused ? `Paused${pausedLine ? ` at line ${pausedLine}` : ''} · ` : ''}Chip time: ${circuit.simSeconds.toFixed(2)} s`
             : status === 'compiling' && python
               ? 'Starting MicroPython…'
-              : STATUS_TEXT[status]}
+              : STATUS_TEXT[status === 'failed' && ranView !== view ? 'idle' : status]}
         </span>
         <label className="sound">
           <input type="checkbox" checked={soundOn} onChange={(event) => setSoundOn(event.target.checked)} /> Sound
         </label>
+        {failure && (
+          <p className="run-problem" role="alert">
+            <span>{failure}</span>
+            <button onClick={showFailure}>Show me</button>
+          </p>
+        )}
       </div>
 
-      <div className="workspace">
+      <div className={`workspace show-${pane}`}>
         {/* The editor gets shorter while the watch shows under it, so both fit on the screen. */}
         <section className={view === 'code' && codeRunning && circuit.debug?.watch ? 'code watching' : 'code'}>
           <div className="tabs" role="tablist" aria-label="Program">
@@ -716,17 +854,8 @@ export function App() {
               onClose={() => setLibrariesOpen(false)}
             />
           )}
-          <p className="tab-note">
-            {view === 'code' && shownFile
-              ? fileNote(shownFile.name, mainFile)
-              : view === 'code' && program?.code && !codeRunning
-                ? 'The code has changed since it ran. Run it again to step through it.'
-                : view === 'code' && program?.tooBigToDebug
-                  ? `Compiled for the debugger, this ${arduino ? 'sketch' : 'C program'} doesn’t fit the ${board.name}, so it runs without pausing or stepping.`
-                  : `Run runs the ${view === 'flowchart' ? 'flowchart' : arduino ? 'sketch' : python ? 'MicroPython program' : 'C program'} below${view === 'code' && programFiles.length ? ', with the files beside it' : ''}.`}
-            {/* Stepping through typed MicroPython is under Later in docs/ROADMAP.md. */}
-            {view === 'code' && !shownFile && !program?.tooBigToDebug && !python && ' Click left of a line’s number, or press F9, to pause there.'}
-          </p>
+          {/* Run's label says which program it runs, so only the Code tab has a note: what helps to debug it. */}
+          {view === 'code' && tabNote && <p className="tab-note">{tabNote}</p>}
           {view === 'flowchart' ? (
             <FlowchartEditor
               chart={flowchart}
@@ -779,7 +908,7 @@ export function App() {
           {view === 'code' && codeRunning && circuit.debug?.watch && (
             <WatchPanel watch={circuit.debug.watch} paused={paused} hasLocals={program?.code?.functions !== undefined} />
           )}
-          {(status === 'failed' || (python && (errors.length > 0 || chartError))) && (
+          {problemsShown && (
             <div className="problems" role="alert">
               {view === 'code' && errors.map((d) => (
                 <p key={`${d.file}:${d.line}:${d.column}:${d.message}`}>
@@ -829,6 +958,7 @@ export function App() {
             reading={(part) => partReading(part, circuit.outputs.get(part.id))}
             pins={(part) => pinText(part, board)}
             warnings={warnings}
+            hint={canvasHint}
             // Changes as an example or project opens.
             fitKey={editorKey}
           />
@@ -847,12 +977,12 @@ export function App() {
               onRemove={() => removePart(selectedPart.id)}
             />
           ) : (
-            <p className="bench-hint">
-              {placed.length
-                ? 'Drag from a part’s pin (its dot) to a board pin to wire it, and click a wire to unplug it. Click a part ' +
-                  'to change its name, pins and settings; drag the background to look around.'
-                : 'Drag a part from Add onto the canvas, or click it. Then drag from its pin to the board to wire it.'}
-            </p>
+            placed.length > 0 && (
+              <p className="bench-hint">
+                Click a part to change its name, pins and settings, and a wire to unplug it. Drag the background to
+                look around.
+              </p>
+            )
           )}
 
           {board.serial && (
@@ -880,6 +1010,20 @@ export function App() {
 
 const NO_LINES: readonly number[] = [];
 const NO_FILES: ProgramFile[] = [];
+
+/** Where the program and the board take turns on the screen, with a switch between them (styles.css says the same). */
+const NARROW = '(max-width: 999px)';
+
+/** The first of `count` problems, saying how many more there are. */
+function andMore(first: string, count: number): string {
+  return count > 1 ? `${first} (and ${count - 1} more)` : first;
+}
+
+/** A message's first line, shortened to fit beside Run. */
+function firstLine(text: string): string {
+  const line = text.trim().split('\n')[0];
+  return line.length > 160 ? `${line.slice(0, 159)}…` : line;
+}
 
 /** What the Code tab says over a file of the user's own beside the program `main`: how the program uses it. */
 function fileNote(name: string, main: string): string {

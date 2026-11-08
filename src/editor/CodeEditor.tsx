@@ -19,6 +19,8 @@ export interface RunningLine {
 export interface CodeEditorHandle {
   /** Adds the lines not there yet after the #include lines at the top, as one change Undo takes back. */
   addIncludes(lines: readonly string[]): void;
+  /** Puts the cursor at the start of `line`, in the middle of the editor and in sight. */
+  showLine(line: number): void;
 }
 
 interface Props {
@@ -76,6 +78,15 @@ export function CodeEditor({
         const end = at + insert.length - (insert.endsWith('\n') ? 1 : 0);
         editor.dispatch({ changes: { from: at, insert }, selection: { anchor: end }, scrollIntoView: true, userEvent: 'input' });
         editor.focus();
+      },
+      showLine(line) {
+        const editor = view.current;
+        if (!editor) return;
+        const doc = editor.state.doc;
+        const at = doc.line(Math.min(Math.max(line, 1), doc.lines)).from;
+        editor.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) });
+        host.current?.scrollIntoView({ block: 'nearest' });
+        editor.contentDOM.focus({ preventScroll: true });
       },
     }),
     [],

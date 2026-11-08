@@ -142,6 +142,23 @@
   white-space: nowrap;
 }
 
+/* What to do next (add a part, or wire one), over the canvas, above the zoom buttons. */
+.canvas-hint {
+  position: absolute;
+  left: 8px;
+  bottom: 48px;
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  color: var(--text);
+  font-size: 13px;
+  pointer-events: none;
+}
+
 .canvas-zoom {
   position: absolute;
   right: 8px;
@@ -378,6 +395,27 @@
 
   .palette button {
     padding: 4px 7px;
+    font-size: 14px;
+  }
+
+  .palette .long-name {
+    display: none;
+  }
+
+  .palette .short-name {
+    display: inline;
+  }
+}
+
+/* Beside the program, where the board's side is narrow, the palette takes the short names too, so the canvas has the
+   height. (The palette is the container, as one can contain fixed-position boxes such as the part being added.) */
+.palette {
+  container-type: inline-size;
+}
+
+@container (max-width: 620px) {
+  .palette button {
+    padding: 4px 8px;
     font-size: 14px;
   }
 

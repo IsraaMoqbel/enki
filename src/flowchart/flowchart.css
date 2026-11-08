@@ -134,6 +134,55 @@
   font-size: 13px;
 }
 
+/* The readings' names in a line; opened, what each gives. */
+.fc-readings {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.fc-readings summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  cursor: pointer;
+}
+
+/* The arrow saying it opens, before the first name. */
+.fc-readings summary::before {
+  content: '▸';
+}
+
+.fc-readings[open] summary::before {
+  content: '▾';
+}
+
+.fc-readings summary::-webkit-details-marker {
+  display: none;
+}
+
+.fc-readings code {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+}
+
+.fc-readings ul {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.fc-readings li code {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
 .fc-variables {
   display: grid;
   gap: 6px;
@@ -236,6 +285,35 @@
   align-items: center;
   min-width: max-content;
   padding: 12px 8px 4px;
+}
+
+/* An empty Setup: its name, and beside it the place to drop blocks. */
+.fc-lane.compact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 12px;
+}
+
+.fc-lane.compact .fc-lane-body {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 0;
+}
+
+.fc-lane.compact .fc-sequence {
+  align-self: stretch;
+}
+
+.fc-lane.compact .fc-sequence.empty::before,
+.fc-lane.compact .fc-sequence.empty::after {
+  display: none;
+}
+
+.fc-lane.compact .fc-slot.empty {
+  min-height: 36px;
+  padding: 2px 12px;
 }
 
 .fc-terminal {

@@ -32,24 +32,47 @@ body {
   background: var(--bg);
 }
 
-main {
-  max-width: 1440px;
+.app {
+  max-width: 1600px;
   margin: 0 auto;
-  padding: 24px 16px;
-}
-
-header h1 {
-  margin: 0;
-}
-
-header p {
-  margin: 4px 0 16px;
-  color: var(--muted);
+  padding: 0 16px 16px;
 }
 
 button,
 select {
   font: inherit;
+}
+
+/* The project: the board, an example, New, Save, Open, Share, Undo and Redo. */
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 0;
+}
+
+.topbar h1 {
+  margin: 0 8px 0 0;
+  font-size: 22px;
+  line-height: 1;
+}
+
+/* As wide as their usual choices, not their longest. */
+.topbar select {
+  max-width: 14em;
+}
+
+/* Run, the debugger's buttons, how the program is doing, and why it couldn't run. */
+.runbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
 }
 
 select {
@@ -60,43 +83,97 @@ select {
   color: var(--text);
 }
 
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 16px;
-  margin-bottom: 16px;
-}
-
-.toolbar .primary {
-  min-width: 120px;
+.runbar .primary {
+  min-width: 140px;
   padding: 8px 16px;
   border: 0;
   border-radius: 6px;
   background: var(--accent);
   color: var(--accent-text);
+  font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.toolbar .primary:disabled {
+.runbar .primary:disabled {
   opacity: 0.6;
   cursor: progress;
 }
 
-.toolbar .status {
+.runbar .status {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 
-.toolbar .sound {
+.runbar .sound {
   margin-left: auto;
+  white-space: nowrap;
+}
+
+/* Why the program couldn't run, with Show me: a row of its own. */
+.run-problem {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 6px 6px 6px 12px;
+  border-radius: 6px;
+  background: var(--error-bg);
+  color: var(--error-text);
+}
+
+.run-problem span {
+  flex: 1 1 240px;
+}
+
+.run-problem button {
+  padding: 4px 12px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* The program and the board, on a narrow screen, where one shows at a time. */
+.pane-switch {
+  display: none;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.pane-switch button {
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.pane-switch button[aria-selected='true'] {
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 600;
 }
 
 .workspace {
   display: grid;
   gap: 24px;
+  padding-top: 12px;
 }
 
+.workspace > section {
+  min-width: 0;
+}
+
+/* Each side by side, from 1000 pixels wide. */
 @media (min-width: 1000px) {
   .workspace {
     grid-template-columns: minmax(0, 1fr) minmax(440px, 0.8fr);
@@ -104,8 +181,87 @@ select {
   }
 }
 
-.code {
-  min-width: 0;
+/* With the height for it, Enki fills the window: the bars stay at the top, and the program and the board each scroll on
+   their own, so a running block, the board and Run are all in sight. */
+@media (min-width: 1000px) and (min-height: 560px) {
+  .app {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    height: 100vh;
+    height: 100dvh;
+    padding-bottom: 0;
+  }
+
+  .workspace {
+    flex: 1;
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 0;
+    align-items: stretch;
+    padding-top: 0;
+  }
+
+  .workspace > section {
+    box-sizing: border-box;
+    min-height: 0;
+    padding: 0 4px 16px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .workspace > .bench {
+    padding-top: 12px;
+  }
+
+  /* The Code and Flowchart tabs stay at the top of the program's side as it scrolls. */
+  .code > .tabs {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    padding-top: 12px;
+    background: var(--bg);
+  }
+
+  .app .code-editor .cm-editor {
+    height: clamp(300px, calc(100dvh - 250px), 900px);
+  }
+
+  .app .code.watching .code-editor .cm-editor {
+    height: clamp(220px, calc(100dvh - 450px), 700px);
+  }
+
+  .app .canvas {
+    height: clamp(260px, calc(100dvh - 330px), 640px);
+  }
+}
+
+/* Otherwise the page scrolls, with Run at the top. */
+@media (max-width: 999px), (max-height: 559px) {
+  .runbar {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
+
+  /* What scrolls into view isn't left under it. */
+  .fc-block-wrap,
+  .fc-variable,
+  .problems,
+  .part-settings {
+    scroll-margin-top: 120px;
+  }
+}
+
+/* On a narrow screen, the program or the board. */
+@media (max-width: 999px) {
+  .pane-switch {
+    display: flex;
+  }
+
+  .workspace.show-program > .bench,
+  .workspace.show-board > .code {
+    display: none;
+  }
 }
 
 .tabs {

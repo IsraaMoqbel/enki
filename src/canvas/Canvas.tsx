@@ -47,6 +47,8 @@ interface Props {
   pins: (part: PartConfig) => string;
   /** Parts to mark: one with a pin another part uses, or a name that won't do. */
   warnings: ReadonlySet<string>;
+  /** What to do next, said on the canvas: add a part, or wire one. */
+  hint: string | null;
   /** Changes when a project or example opens, to fit the view to it. */
   fitKey: unknown;
 }
@@ -112,6 +114,9 @@ export function Canvas(props: Props) {
     return { x: (clientX - rect.left - now.x) / now.zoom, y: (clientY - rect.top - now.y) / now.zoom };
   };
 
+  // Whether the view is as fit() left it: no pan or zoom since.
+  const fitted = useRef(false);
+
   /** Shows the board and every part, at 100% at most. */
   function fit() {
     const element = viewport.current;
@@ -124,12 +129,34 @@ export function Canvas(props: Props) {
       y: Math.round((element.clientHeight - bounds.height * zoom) / 2 - bounds.y * zoom),
       zoom,
     });
+    fitted.current = true;
   }
   useLayoutEffect(fit, [props.fitKey, boardSize]);
+  const latestFit = useRef(fit);
+  useEffect(() => {
+    latestFit.current = fit;
+  });
+  // The view fits again as the canvas changes size (the window does, or it shows after being hidden on a narrow
+  // screen), unless it has been panned or zoomed since it last fit.
+  useEffect(() => {
+    const element = viewport.current!;
+    let width = element.clientWidth;
+    let height = element.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const hidden = !width || !height;
+      if (element.clientWidth === width && element.clientHeight === height) return;
+      width = element.clientWidth;
+      height = element.clientHeight;
+      if (width && height && (hidden || fitted.current)) latestFit.current();
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   /** Zooms to what `zoom` gives for the view now, keeping the canvas position at `at` (the middle, left out) still. */
   function zoomTo(zoom: (now: View) => number, at?: Point) {
     const element = viewport.current!;
+    fitted.current = false;
     setView((now) => zoomedAt(now, zoom(now), at ?? { x: element.clientWidth / 2, y: element.clientHeight / 2 }));
   }
   const zoomBy = (factor: number) => zoomTo((now) => now.zoom * factor);
@@ -215,6 +242,7 @@ export function Canvas(props: Props) {
       setView(pinched(now.view, [from[0], from[1]], [to[0], to[1]]));
     }
     now.moved = true;
+    fitted.current = false;
     setPanning(true);
   }
 
@@ -421,6 +449,8 @@ export function Canvas(props: Props) {
             })}
           </Wires>
         </div>
+
+        {props.hint && <p className="canvas-hint">{props.hint}</p>}
 
         <div className="canvas-zoom" onPointerDown={(event) => event.stopPropagation()}>
           <button onClick={() => zoomBy(1 / 1.25)} aria-label="Zoom out" disabled={view.zoom <= MIN_ZOOM}>

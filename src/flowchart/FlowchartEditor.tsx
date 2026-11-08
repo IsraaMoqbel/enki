@@ -147,21 +147,25 @@ export function FlowchartEditor(props: Props) {
             )}
             {actionParts.length === 0 && <span className="fc-tip">Add an LED, buzzer, servo, display or LCD to get its blocks.</span>}
           </div>
+          <p className="fc-tip">Drag a block into the flowchart, or click it to add it after the selected one.</p>
+          {/* The readings' names, and what each gives when opened (the breakpoint circle says what it does itself). */}
           {readings.length > 0 && (
-            <p className="fc-tip">
-              Readings to use in conditions and values:{' '}
-              {readings.map((reading, i) => (
-                <span key={reading.name}>
-                  {i > 0 && ', '}
-                  <code>{reading.name}</code> ({reading.description})
-                </span>
-              ))}
-            </p>
+            <details className="fc-readings" onClick={(event) => event.stopPropagation()}>
+              <summary>
+                <span>Readings for conditions and values:</span>
+                {readings.map((reading) => (
+                  <code key={reading.name}>{reading.name}</code>
+                ))}
+              </summary>
+              <ul>
+                {readings.map((reading) => (
+                  <li key={reading.name}>
+                    <code>{reading.name}</code>: {reading.description}
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
-          <p className="fc-tip">
-            Drag a block into the flowchart, or click one to add it after the selected block. Click the circle to the
-            left of a block to pause there when it runs.
-          </p>
           <VariablesPanel
             chart={chart}
             onChange={onChange}
@@ -191,17 +195,19 @@ export function FlowchartEditor(props: Props) {
   );
 }
 
+/** Setup or Loop. An empty Setup, as most are, takes a line: its name and a place to drop blocks. */
 function Lane(props: { title: string; note: string; list: 'setup' | 'loop'; chart: Flowchart; start: string; end: string }) {
+  const compact = props.list === 'setup' && props.chart.setup.length === 0;
   return (
-    <section className="fc-lane" aria-label={props.title}>
+    <section className={compact ? 'fc-lane compact' : 'fc-lane'} aria-label={props.title}>
       <header>
         <h3>{props.title}</h3>
         <span>{props.note}</span>
       </header>
       <div className="fc-lane-body">
-        <div className="fc-terminal">{props.start}</div>
+        {!compact && <div className="fc-terminal">{props.start}</div>}
         <Sequence list={props.list} blocks={props.chart[props.list]} />
-        <div className="fc-terminal">{props.end}</div>
+        {!compact && <div className="fc-terminal">{props.end}</div>}
       </div>
     </section>
   );
