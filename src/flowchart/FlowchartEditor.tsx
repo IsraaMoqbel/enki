@@ -39,6 +39,8 @@ interface Props {
   /** The code made from the chart, to show, and what it is: "Arduino" or "C". */
   code: string;
   codeLanguage: string;
+  /** Puts `code` in the Code tab, to go on editing it by hand. */
+  onEditCode: () => void;
   /**
    * While the flowchart runs: the running block, whether it's paused there, the variables' values, and the last input
    * each part was given (see Circuit.inputs), for its readings.
@@ -54,7 +56,8 @@ interface Props {
 }
 
 export function FlowchartEditor(props: Props) {
-  const { chart, onChange, pins, parts, serial, problems, code, codeLanguage, running, breakpoints, onToggleBreakpoint } = props;
+  const { chart, onChange, pins, parts, serial, problems, code, codeLanguage, onEditCode, running } = props;
+  const { breakpoints, onToggleBreakpoint } = props;
   const [selected, setSelected] = useState<string | null>(null);
 
   const insert = (list: ListKey, index: number, type: BlockType, partId?: string) => {
@@ -182,6 +185,12 @@ export function FlowchartEditor(props: Props) {
 
         <details className="fc-code" onClick={(event) => event.stopPropagation()}>
           <summary>{codeLanguage} code made from this flowchart</summary>
+          <div className="fc-code-actions">
+            <button onClick={onEditCode}>Edit as code</button>
+            <p className="fc-tip">
+              Puts this code in the Code tab, where you can change it by hand. The flowchart stays as it is.
+            </p>
+          </div>
           <pre>{code}</pre>
         </details>
 
