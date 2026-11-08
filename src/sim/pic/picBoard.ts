@@ -3,8 +3,9 @@ import { FLOAT_SECONDS } from '../inputs';
 import { Adc } from './adc';
 import { Ccp } from './ccp';
 import type { PicChip } from './chips';
+import { DataEeprom } from './eeprom';
 import { Mssp } from './mssp';
-import { PicCpu, type PicCore, type PicPeripheral } from './picCpu';
+import { PicCpu, type PicCore } from './picCpu';
 import type { PicProgram } from './picHex';
 import { pic16Ports, PicPorts } from './picPorts';
 import { Timer0 } from './timer0';
@@ -206,11 +207,15 @@ export class PicBoardBase implements Board {
   }
 }
 
-/** A PIC16 on a breadboard: PIC16F877A or PIC16F84A. */
+/**
+ * A PIC16 on a breadboard: PIC16F877A or PIC16F84A. Its data EEPROM is `eeprom` if given, which keeps what the program
+ * writes for the next board it's given to, or else erased.
+ */
 export class PicBoard extends PicBoardBase {
   readonly cpu: PicCpu;
+  readonly eeprom: DataEeprom;
 
-  constructor(spec: PicBoardSpec, program: PicProgram, random: (() => number) | null = null) {
+  constructor(spec: PicBoardSpec, program: PicProgram, random: (() => number) | null = null, eeprom?: Uint8Array) {
     const { chip, clockHz } = spec;
     const cpu = new PicCpu(chip, program);
     const ports = new PicPorts(cpu, pic16Ports(chip));
@@ -225,11 +230,13 @@ export class PicBoard extends PicBoardBase {
         : [];
     const usart = chip.usart ? new Usart(cpu, ports, chip.usart) : null;
     const mssp = chip.mssp ? new Mssp(cpu) : null;
+    const dataEeprom = new DataEeprom(cpu, clockHz, chip.eeprom, eeprom);
     // Peripherals tick in this order: the CCP modules after the timers they follow.
     const timer0 = new Timer0(cpu, clockHz, ports);
-    const peripherals: (PicPeripheral | null)[] = [ports, timer0, timer1, timer2, adc, ...ccps, usart, mssp];
+    const peripherals = [ports, timer0, timer1, timer2, adc, ...ccps, usart, mssp, dataEeprom];
     for (const peripheral of peripherals) if (peripheral) cpu.peripherals.push(peripheral);
     super({ cpu, clockHz, pins: picPins(chip), ports, usart, mssp, debugPort: chip.debugPort, random });
     this.cpu = cpu;
+    this.eeprom = dataEeprom;
   }
 }

@@ -1,8 +1,8 @@
 /*
  * Enki's library for PIC programs: what Arduino's core and libraries do for the parts, written for the PIC16F877A,
  * PIC16F84A and PIC18F4550 on a 4 MHz crystal. Code made from flowcharts uses it; your own programs can too. The
- * PIC16F84A has only Timer0, so it has delay, tones, seven-segment displays and random, but not the functions that need
- * more.
+ * PIC16F84A has only Timer0, so it has delay, tones, seven-segment displays, random and the EEPROM, but not the
+ * functions that need more.
  *
  * enki_start() must run first. It starts Timer1 counting microseconds and turns interrupts on; the library's
  * interrupt routine is the program's, so a program that includes enki.h can't have one of its own. Timers in use:
@@ -113,6 +113,15 @@ void matrix_start(const unsigned char *pins, unsigned char *rows);
 void matrix_row(const unsigned char *pins, unsigned char *rows, unsigned char row, unsigned char dots);
 void matrix_dot(const unsigned char *pins, unsigned char *rows, unsigned char row, unsigned char column, bool lit);
 void matrix_clear(const unsigned char *pins, unsigned char *rows);
+
+/*
+ * The data EEPROM, which keeps its bytes while the chip has no power: 256 of them, or 64 on the PIC16F84A, from address
+ * 0. A byte never written reads 255. eeprom_write starts a write, which takes 4 ms (8 on the PIC16F877A) while the
+ * program goes on; both wait for a write under way to end first. Enki keeps the EEPROM while the project is open, so a
+ * program run again starts with what it wrote.
+ */
+unsigned char eeprom_read(unsigned char address);
+void eeprom_write(unsigned char address, unsigned char value);
 
 /*
  * A 16×2 LCD, either on an I2C backpack (PCF8574) at `address`, through the MSSP module on RC3 (SCL) and RC4 (SDA), or

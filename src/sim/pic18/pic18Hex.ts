@@ -20,7 +20,8 @@ export interface Pic18Program {
 /**
  * Reads a HEX file as SDCC, XC8 and MPASM write it for a PIC18: byte addresses, with program memory from 0, the ID
  * locations at 0x200000 and the configuration bytes at 0x300000. Configuration bytes it leaves out keep their erased
- * values, and their unimplemented bits read as 0. Data EEPROM (0xF00000) isn't simulated, so it's skipped.
+ * values, and their unimplemented bits read as 0. Data EEPROM bytes (0xF00000) are skipped: the board's EEPROM keeps
+ * what programs write instead.
  */
 export function loadPic18Hex(hex: string, chip: Pic18Chip): Pic18Program {
   const program = emptyProgram(chip);

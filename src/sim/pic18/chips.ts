@@ -1,3 +1,5 @@
+import type { EepromConfig } from '../pic/eeprom';
+
 /** The parts of a PIC18 chip that the simulator needs to know about. */
 export interface Pic18Chip {
   /** Bytes of program memory. Reading past it gives 0, which runs as NOP. */
@@ -19,6 +21,7 @@ export interface Pic18Chip {
   configBits: number[];
   /** DEVID2:DEVID1, read from 0x3FFFFF and 0x3FFFFE, with the revision as 0. */
   deviceId: number;
+  eeprom: EepromConfig;
   /**
    * Three unimplemented data addresses where code made from a flowchart in debug mode reports each block, as on the
    * PIC16 (`PicChip.debugPort`). They're in the access bank, so a write takes one instruction.
@@ -96,5 +99,19 @@ export const PIC18F4550: Pic18Chip = {
   configDefaults: [0x00, 0x05, 0x1f, 0x1f, 0x00, 0x83, 0x85, 0x00, 0x0f, 0xc0, 0x0f, 0xe0, 0x0f, 0x40],
   configBits: [0x3f, 0xcf, 0x3f, 0x1f, 0x00, 0x87, 0xe5, 0x00, 0x0f, 0xc0, 0x0f, 0xe0, 0x0f, 0x40],
   deviceId: 0x1200,
+  // Section 7.0. EEIF is in PIR2. A write takes 4 ms, which is typical (parameter D122); MPLAB X stops the CPU for
+  // those 4 ms, though the datasheet's Example 7-2 runs code while it writes.
+  eeprom: {
+    bytes: 256,
+    eecon1: 0xfa6,
+    eecon2: 0xfa7,
+    eedata: 0xfa8,
+    eeadr: 0xfa9,
+    bits: 0xdf,
+    flags: 0xfa1,
+    flag: 0x10,
+    writeSeconds: 4e-3,
+    readsWhileWr: true,
+  },
   debugPort: 0xf85,
 };

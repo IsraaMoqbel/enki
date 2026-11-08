@@ -51,12 +51,15 @@ const REGISTER_NAMES: Record<number, string> = {
   0x92: 'PR2',
   0x9e: 'ADRESL',
   0x9f: 'ADCON1',
+  0x10c: 'EEDATA',
+  0x10d: 'EEADR',
+  0x18c: 'EECON1',
   0x7f: 'W (saved at 0x7F)',
 };
 
 /**
- * The data addresses compared when a program ends: the core, interrupt, port, timer, CCP and A/D registers, and every
- * general purpose register in the 4 banks (common RAM once).
+ * The data addresses compared when a program ends: the core, interrupt, port, timer, CCP, A/D and EEPROM registers, and
+ * every general purpose register in the 4 banks (common RAM once).
  */
 export const COMPARED_ADDRESSES = [
   ...Object.keys(REGISTER_NAMES)
@@ -92,8 +95,9 @@ export function assembleProgram(program: ComparisonProgram): { words: Uint16Arra
 /** Runs a program on Enki's simulator, with its peripherals, until it reaches `done`. */
 export function runOnEnki(program: ComparisonProgram, limit = 100_000): PicSnapshot {
   const { words, done } = assembleProgram(program);
-  // The clock only matters to the watchdog, which CONFIG_WORD turns off.
-  const { cpu } = new PicBoard({ chip: PIC16F877A, clockHz: 20_000_000 }, { words, config: CONFIG_WORD });
+  // MPLAB X takes an instruction cycle as 1 µs, which matters to EEPROM writes and the watchdog, which CONFIG_WORD
+  // turns off.
+  const { cpu } = new PicBoard({ chip: PIC16F877A, clockHz: 4_000_000 }, { words, config: CONFIG_WORD });
   for (let steps = 0; cpu.pc !== done; steps++) {
     if (steps === limit) throw new Error(`${program.name} didn't reach done in ${limit} instructions`);
     cpu.step();
@@ -106,12 +110,22 @@ export function runOnEnki(program: ComparisonProgram, limit = 100_000): PicSnaps
 
 /** What differs between how a program ended in MPLAB X and in Enki, one line per difference. */
 export function differences(mplab: PicSnapshot, enki: PicSnapshot): string[] {
+  return differencesAt(COMPARED_ADDRESSES, REGISTER_NAMES, mplab, enki);
+}
+
+/** What differs between two snapshots of the data `addresses`, naming the registers among them by `names`. */
+export function differencesAt(
+  addresses: number[],
+  names: Record<number, string>,
+  mplab: PicSnapshot,
+  enki: PicSnapshot,
+): string[] {
   const found: string[] = [];
   if (mplab.cycles !== enki.cycles) found.push(`cycles: MPLAB X ${mplab.cycles}, Enki ${enki.cycles}`);
-  COMPARED_ADDRESSES.forEach((address, index) => {
+  addresses.forEach((address, index) => {
     const [inMplab, inEnki] = [mplab, enki].map((snapshot) => snapshot.memory.slice(index * 2, index * 2 + 2));
     if (inMplab === inEnki) return;
-    const name = REGISTER_NAMES[address] ?? `0x${address.toString(16).padStart(3, '0')}`;
+    const name = names[address] ?? `0x${address.toString(16).padStart(3, '0')}`;
     found.push(`${name}: MPLAB X 0x${inMplab}, Enki 0x${inEnki}`);
   });
   return found;

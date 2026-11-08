@@ -196,8 +196,8 @@ test('explainMissingHeaders names the board’s libraries, or the header that di
   ];
   expect(onUno.message).toBe(
     'There’s no Adafruit_GFX.h, beside the sketch or in a library Enki has. Enki has these libraries: Servo, ' +
-      'LiquidCrystal, LiquidCrystal I2C, Ultrasonic, Bounce2, ezButton, SevSeg, TimerOne, elapsedMillis, Wire, SPI, ' +
-      'SoftwareSerial and EEPROM.',
+      'LiquidCrystal, LiquidCrystal I2C, Ultrasonic, Bounce2, ezButton, SevSeg, LedControl, TimerOne, elapsedMillis, ' +
+      'Wire, SPI, SoftwareSerial and EEPROM.',
   );
   expect(onLeonardo.message).toContain('elapsedMillis, Keyboard, Mouse, Wire');
   expect(capitals).toEqual({ ...missing('servo.h'), message: 'There’s no servo.h: did you mean Servo.h? Capitals count.' });

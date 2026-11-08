@@ -46,6 +46,7 @@ import { CodeDebugger } from '../src/sim/codeDebugger.ts';
 import { globalVariables } from '../src/sim/declarations.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
+import { erasedEeprom } from '../src/sim/pic/eeprom.ts';
 import { PIC18F4550 } from '../src/sim/pic18/chips.ts';
 import { pythonProgramHex } from '../src/sim/pico/flash.ts';
 import { loadPicoForTests } from '../src/sim/pico/testAssets.ts';
@@ -795,6 +796,33 @@ ${steps.map((i) => `  step${i}(analogRead(A1));`).join('\n')}
   describe.each(COMPILED_BOARD_IDS.filter((id): id is PicBoardId => Object.hasOwn(PIC_CLOCK_HZ, id)))('on the %s', (boardId) => {
     const create = async (source: string) => BOARDS[boardId].create(await compile(boardId, source));
 
+    // Roadmap week 52.
+    test('a count kept in the EEPROM by Enki’s library is still there when the program runs again', async () => {
+      const source = `${picHeader(boardId)}#include <enki.h>
+
+void main(void) {
+  unsigned char count = eeprom_read(10);
+  if (count == 255) count = 0;
+  count++;
+  eeprom_write(10, count);
+  eeprom_write(11, count + 100);
+  TRISB = 0;
+  PORTB = eeprom_read(11) - 100;
+  while (1);
+}
+`;
+      const hex = await compile(boardId, source);
+      const eeprom = erasedEeprom(BOARDS[boardId].eepromBytes!);
+      const shown = () => {
+        // Stop and Run: a new board, with the EEPROM of the last.
+        const board = BOARDS[boardId].create(hex, undefined, eeprom);
+        board.run(0.03);
+        return ['RB0', 'RB1', 'RB2'].reduce((total, pin, bit) => total + (board.isHigh(pin) ? 1 << bit : 0), 0);
+      };
+      expect([shown(), shown(), shown()]).toEqual([1, 2, 3]);
+      expect([eeprom[10], eeprom[11]]).toEqual([3, 103]);
+    });
+
     // Roadmap week 35.
     test('debugging typed code: the watch shows globals as declared, and main()’s locals', async () => {
       const source = `${picHeader(boardId)}
@@ -1220,6 +1248,7 @@ void main(void) {
   serial_print_decimal(3.14);
   serial_new_line();
   if (serial_available()) serial_write(serial_read());
+  eeprom_write(0, eeprom_read(1));
   while (1);
 }
 `;

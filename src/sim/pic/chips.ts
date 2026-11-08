@@ -1,4 +1,5 @@
 import type { PinName } from '../board';
+import type { EepromConfig } from './eeprom';
 
 /** The parts of a mid-range PIC chip that the simulator needs to know about. */
 export interface PicChip {
@@ -13,6 +14,11 @@ export interface PicChip {
   unimplemented: [number, number][];
   /** Peripheral interrupt flag registers and their enable registers (same bit order), all gated by INTCON's PEIE. */
   peripheralInterrupts: { flags: number; enables: number }[];
+  /**
+   * Interrupts PEIE doesn't gate, beside INTCON's own, as the flag's register and bit and the enable's: the PIC16F84A's
+   * EEPROM write, whose EEIE in INTCON is where PEIE is on other chips.
+   */
+  otherInterrupts?: { flags: number; flag: number; enables: number; enable: number }[];
   /**
    * The I/O ports in order from PORTA (at 05h, its TRIS register at 85h), each as the pins it has: 0x3F is RA0–RA5.
    * Unimplemented bits read as 0 in both registers.
@@ -32,6 +38,7 @@ export interface PicChip {
   usart?: { tx: PinName; rx: PinName };
   /** The MSSP module, which is the I2C controller here. */
   mssp?: { sda: PinName; scl: PinName };
+  eeprom: EepromConfig;
   /**
    * Three unimplemented data addresses where code made from a flowchart in debug mode reports each block: its number's
    * low byte, its high byte, then any write to the third to say it's ready. A real chip ignores them.
@@ -132,12 +139,25 @@ export const PIC16F877A: PicChip = {
   ],
   usart: { tx: 'RC6', rx: 'RC7' },
   mssp: { sda: 'RC4', scl: 'RC3' },
+  // EEIF is in PIR2. The datasheet gives a write 4 ms typically and 8 at most (parameter D122); MPLAB X takes 8.
+  eeprom: {
+    bytes: 256,
+    eecon1: 0x18c,
+    eecon2: 0x18d,
+    eedata: 0x10c,
+    eeadr: 0x10d,
+    bits: 0x8f,
+    flags: 0x0d,
+    flag: 0x10,
+    writeSeconds: 8e-3,
+    readsWhileWr: false,
+  },
   debugPort: 0x95,
 };
 
-// PIC16F84A values come from its datasheet (DS35007): Figure 2-2 (register file map), Table 2-1 and section 4.0
-// (I/O ports). Its 68 bytes of RAM appear in both banks; it has no banks 2 and 3, so addresses there reach banks 0
-// and 1. The data EEPROM (EEDATA, EEADR, EECON1) isn't simulated: its registers just hold what's written.
+// PIC16F84A values come from its datasheet (DS35007): Figure 2-2 (register file map), Table 2-1, section 3.0 (data
+// EEPROM) and section 4.0 (I/O ports). Its 68 bytes of RAM appear in both banks; it has no banks 2 and 3, so addresses
+// there reach banks 0 and 1.
 export const PIC16F84A: PicChip = {
   programWords: 0x400,
   mirrors: [
@@ -152,10 +172,25 @@ export const PIC16F84A: PicChip = {
     [0xd0, 0xff],
   ],
   peripheralInterrupts: [],
+  // EEIF is in EECON1 and EEIE in INTCON.
+  otherInterrupts: [{ flags: 0x88, flag: 0x10, enables: 0x0b, enable: 0x40 }],
   ports: [0x1f, 0xff],
   openDrain: ['RA4'],
   timer1: false,
   timer2: false,
   ccp: [],
+  // 64 bytes; EEADR can name 256. A write takes 4 ms, as in MPLAB X, which is typical (parameter D122).
+  eeprom: {
+    bytes: 64,
+    eecon1: 0x88,
+    eecon2: 0x89,
+    eedata: 0x08,
+    eeadr: 0x09,
+    bits: 0x1f,
+    flags: 0x88,
+    flag: 0x10,
+    writeSeconds: 4e-3,
+    readsWhileWr: false,
+  },
   debugPort: 0x50,
 };

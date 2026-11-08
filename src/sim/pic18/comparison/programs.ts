@@ -1148,6 +1148,90 @@ function randomProgram(seed: number): ComparisonProgram {
   ]);
 }
 
+/** Sets EEADR and EEDATA, the address and byte for a write. */
+const eepromByte = (address: number, value: number) => [
+  ` movlw ${hex(address)}`,
+  ' movwf eeadr',
+  ` movlw ${hex(value)}`,
+  ' movwf eedata',
+];
+/** Writes 55h and AAh to EECON2, with `between` after each, and sets WR: Example 7-2 without its GIE. */
+const unlock = (between: { afterFirst?: string[]; beforeWr?: string[] } = {}) => [
+  ' movlw 0x55',
+  ' movwf eecon2',
+  ...(between.afterFirst ?? []),
+  ' movlw 0xaa',
+  ' movwf eecon2',
+  ...(between.beforeWr ?? []),
+  ' bsf eecon1, wr',
+];
+/** Points EECON1 at the data EEPROM, rather than program memory or the configuration bytes. */
+const DATA_EEPROM = [' bcf eecon1, eepgd', ' bcf eecon1, cfgs'];
+/** Starts writing EEDATA to EEADR. */
+const EEPROM_WRITE = [...DATA_EEPROM, ' bsf eecon1, wren', ...unlock()];
+/** Logs the EEPROM's byte at `address`, read as Example 7-1 does. */
+const eepromRead = (address: number) => [` movlw ${hex(address)}`, ' movwf eeadr', ...DATA_EEPROM, ' bsf eecon1, rd'];
+const WAIT_FOR_WRITE = ['writing:', ' btfsc eecon1, wr', ' bra writing'];
+const STOPS_THE_CPU =
+  'MPLAB X v6.35 stops the CPU for the 4 ms a write takes, so WR is clear by the next instruction, though the ' +
+  'datasheet’s Example 7-2 runs code while the EEPROM writes (section 7.4).';
+
+// Section 7.0: the data EEPROM. A write takes 4 ms. Each program reads back only bytes it wrote. A write that doesn't
+// start leaves WR set for good, so those programs don't wait for it.
+const EEPROM = [
+  {
+    ...program('an EEPROM write: WR clears and EEIF is set when it ends', [
+      eepromByte(1, 0x5a),
+      EEPROM_WRITE,
+      log('eecon1'),
+      WAIT_FOR_WRITE,
+      log('eecon1', 'pir2'),
+      eepromRead(1),
+      log('eedata'),
+    ]),
+    mplabDiffers: STOPS_THE_CPU,
+  },
+  {
+    ...program('EEIF interrupts when a write ends', [
+      [' bra main', ' org 8', ' bra done'],
+      ['main:', ' bsf pie2, eeie', ' bsf intcon, peie', ' bsf intcon, gie'],
+      [eepromByte(2, 0xa5), EEPROM_WRITE, 'count:', ' incf 0x20, f', ' bra count'],
+    ]),
+    mplabDiffers: STOPS_THE_CPU,
+  },
+  ...(
+    [
+      ['WR without the unlock sequence', [' bsf eecon1, wren', ' bsf eecon1, wr']],
+      ['an instruction between AAh and WR', [' bsf eecon1, wren', ...unlock({ beforeWr: [' nop'] })]],
+      ['an instruction between 55h and AAh', [' bsf eecon1, wren', ...unlock({ afterFirst: [' nop'] })]],
+    ] as [string, string[]][]
+  ).map(([what, write]) =>
+    program(`${what} leaves WR set and writes nothing, and RD still reads`, [
+      eepromByte(3, 0x88),
+      DATA_EEPROM,
+      write,
+      log('eecon1'),
+      eepromRead(3),
+      log('eecon1', 'eedata'),
+    ]),
+  ),
+  {
+    ...program('WR can’t be set without WREN', [eepromByte(4, 0x99), DATA_EEPROM, unlock(), log('eecon1')]),
+    mplabDiffers:
+      'The datasheet says WR can’t be set unless WREN is (section 7.4). MPLAB X v6.35 sets it, and it stays set.',
+  },
+  program('the bits of EECON1 the program can write, and EECON2 reading as 0', [
+    ' setf eecon1',
+    log('eecon1'),
+    ' clrf eecon1',
+    log('eecon1'),
+    ' movlw 0x55',
+    ' movwf eecon2',
+    log('eecon2'),
+  ]),
+  program('an erased EEPROM byte reads FFh', [eepromRead(0xfe), log('eedata')]),
+];
+
 export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...INSTRUCTIONS,
   ...PROGRAM_FLOW,
@@ -1159,5 +1243,6 @@ export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...RESETS,
   ...PERIPHERALS,
   ...ANALOG_AND_CCP,
+  ...EEPROM,
   ...range(40).map((index) => randomProgram(index + 1)),
 ];

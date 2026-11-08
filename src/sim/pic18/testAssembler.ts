@@ -95,7 +95,8 @@ const INSTRUCTIONS: Record<string, [number, Operands]> = {
 const TWO_WORDS = new Set<Operands>(['call', 'goto', 'lfsr', 'movff']);
 
 // Register addresses from Table 5-1, every register in the chip's table among them, and bit numbers from Registers 4-1
-// (RCON), 5-1 (STKPTR), 5-2 (STATUS), 9-1 to 9-3 (INTCON, INTCON2, INTCON3) and 9-4 to 9-9 (PIR, PIE, IPR).
+// (RCON), 5-1 (STKPTR), 5-2 (STATUS), 7-1 (EECON1), 9-1 to 9-3 (INTCON, INTCON2, INTCON3) and 9-4 to 9-9 (PIR, PIE,
+// IPR).
 const NAMES: Record<string, number> = {
   ...Object.fromEntries(PIC18F4550_REGISTERS.map(([name, address]) => [name.toLowerCase(), address])),
   w: 0,
@@ -199,6 +200,14 @@ const NAMES: Record<string, number> = {
   ccp2if: 0,
   ccp2ie: 0,
   ccp2ip: 0,
+  eeif: 4,
+  eeie: 4,
+  rd: 0,
+  wr: 1,
+  wren: 2,
+  wrerr: 3,
+  cfgs: 6,
+  eepgd: 7,
 };
 
 interface Line {

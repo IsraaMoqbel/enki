@@ -159,7 +159,9 @@ export function App() {
     () => new Set(codeRunning ? editorBreakpoints : NO_LINES),
     [codeRunning, editorBreakpoints],
   );
-  const circuit = useCircuit(program, parts, breakpoints, runningBreakpoints);
+  // Each board's data EEPROM, which programs write to and the next run starts with, for as long as the project is open.
+  const eeproms = useRef(new Map<BoardId, Uint8Array>());
+  const circuit = useCircuit(program, parts, breakpoints, runningBreakpoints, eeproms.current);
   const paused = circuit.debug?.mode === 'paused';
   // Paused, no chip time passes; a step runs faster than real time. Either way a buzzer's sound would be wrong.
   const audible = soundOn && (!circuit.debug || circuit.debug.mode === 'running');
@@ -435,6 +437,7 @@ export function App() {
     if (!next) return;
     if (edited && !confirm('Replace your program, flowchart and parts with this example?')) return;
     stop();
+    eeproms.current.clear();
     setHistory(startHistory({ board: boardId, ...loadExample(next, board) }));
     setView(next.flowchart ? 'flowchart' : 'code');
     setDiagnostics([]);
@@ -449,6 +452,7 @@ export function App() {
     const replace = 'Open the shared project? It takes the place of yours in this browser. To keep yours, Cancel and Save it first.';
     if (shared && edited && !confirm(replace)) return false;
     stop();
+    eeproms.current.clear();
     setHistory(startHistory({ board: next.board, flowchart: next.flowchart, parts: next.parts, opened: null }));
     setView(next.view);
     setSources(next.code);

@@ -826,6 +826,14 @@ const ANALOG_AND_CCP = [
     lines(AN0_ONLY, [' movlw 0x01', ' movwf adcon0'], cycleByCycle([' bsf adcon0, go'], 'adcon0', 10)),
   ),
   program(
+    'on its RC clock the A/D converts during SLEEP, and ADIF wakes the chip',
+    lines(
+      AN0_ONLY,
+      inBank(1, 'bsf pie1, adie'),
+      [' bsf intcon, peie', ' movlw 0xc1', ' movwf adcon0', ' bsf adcon0, go', ' sleep', ' incf 0x20, f'],
+    ),
+  ),
+  program(
     'ADIF is set when a conversion ends',
     lines(AN0_ONLY, [' movlw 0x01', ' movwf adcon0'], cycleByCycle([' bcf pir1, adif', ' bsf adcon0, go'], 'pir1', 10)),
   ),
@@ -916,6 +924,153 @@ const ANALOG_AND_CCP = [
   },
 ];
 
+/** Selects bank `bank` for `instructions`, then bank 0 again. */
+function inBank(bank: number, ...instructions: string[]): string[] {
+  const select = (to: number) => [` ${to & 1 ? 'bsf' : 'bcf'} status, rp0`, ` ${to & 2 ? 'bsf' : 'bcf'} status, rp1`];
+  return [...select(bank), ...instructions.map((instruction) => ` ${instruction}`), ...select(0)];
+}
+
+/** Sets EEADR and EEDATA, the address and byte for a write. */
+const eepromByte = (address: number, value: number) =>
+  inBank(2, `movlw ${hex(address)}`, 'movwf eeadr', `movlw ${hex(value)}`, 'movwf eedata');
+/** Writes 55h and AAh to EECON2, with `between` after each, and sets WR: Example 3-2 without its GIE. */
+const unlock = (between: { afterFirst?: string[]; beforeWr?: string[] } = {}) => [
+  'movlw 0x55',
+  'movwf eecon2',
+  ...(between.afterFirst ?? []),
+  'movlw 0xaa',
+  'movwf eecon2',
+  ...(between.beforeWr ?? []),
+  'bsf eecon1, wr',
+];
+/** Starts writing EEDATA to EEADR. */
+const EEPROM_WRITE = inBank(3, 'bcf eecon1, eepgd', 'bsf eecon1, wren', ...unlock());
+/** Copies EECON1 to `to`, or only to W if `to` is -1. */
+const eecon1To = (to: number) => [...inBank(3, 'movf eecon1, w'), ...(to < 0 ? [] : [` movwf ${hex(to)}`])];
+/** Waits for WR to clear, counting in 0x20. */
+const WAIT_FOR_WRITE = [
+  'writing:',
+  ' incf 0x20, f',
+  ...eecon1To(-1),
+  ' andlw 0x02',
+  ' btfss status, z',
+  ' goto writing',
+];
+/** Reads the EEPROM's byte at `address` into `to`, as Example 3-1 does. */
+const eepromRead = (address: number, to: number) => [
+  ...inBank(2, `movlw ${hex(address)}`, 'movwf eeadr'),
+  ...inBank(3, 'bcf eecon1, eepgd', 'bsf eecon1, rd'),
+  ...inBank(2, 'movf eedata, w'),
+  ` movwf ${hex(to)}`,
+];
+
+// Section 3.0: the data EEPROM. MPLAB X takes 8 ms to write a byte, the longest the datasheet allows, and runs its
+// programs at 1 µs an instruction cycle. Each program reads back only bytes it wrote. A write that doesn't start
+// leaves WR set for good, so those programs don't wait for it.
+const EEPROM = [
+  program(
+    'an EEPROM write: WR clears and EEIF is set when it ends',
+    lines(eepromByte(1, 0x5a), EEPROM_WRITE, eecon1To(0x21), WAIT_FOR_WRITE, eecon1To(0x22), eepromRead(1, 0x23)),
+  ),
+  interrupts(
+    'EEIF interrupts when a write ends',
+    [
+      inBank(1, 'bsf pie2, eeie'),
+      [' bsf intcon, peie', ' bsf intcon, gie'],
+      eepromByte(2, 0xa5),
+      EEPROM_WRITE,
+      ['count:', ' incf 0x20, f', ' goto count'],
+    ],
+    [' goto finish'],
+  ),
+  program(
+    'EEIF from a write wakes the chip from SLEEP',
+    lines(
+      inBank(1, 'bsf pie2, eeie'),
+      ' bsf intcon, peie',
+      eepromByte(3, 0x3c),
+      EEPROM_WRITE,
+      ' sleep',
+      ' nop',
+      eecon1To(0x21),
+      eepromRead(3, 0x22),
+    ),
+  ),
+  interrupts(
+    'EEIF from a write wakes the chip from SLEEP, and the instruction after it runs before the interrupt',
+    [
+      inBank(1, 'bsf pie2, eeie'),
+      [' bsf intcon, peie', ' bsf intcon, gie'],
+      eepromByte(3, 0x3d),
+      EEPROM_WRITE,
+      [' sleep', ' incf 0x21, f', ' incf 0x22, f'],
+    ],
+    [' goto finish'],
+  ),
+  program(
+    'a write takes EEADR and EEDATA as WR is set',
+    lines(
+      ...[eepromByte(4, 0x11), EEPROM_WRITE, eepromByte(5, 0x22), WAIT_FOR_WRITE],
+      ...[eepromRead(4, 0x21), eepromRead(5, 0x22)],
+    ),
+  ),
+  program(
+    'RD set during a write reads nothing, and stays set',
+    lines(
+      eepromByte(6, 0x33),
+      EEPROM_WRITE,
+      eepromByte(7, 0x44),
+      inBank(3, 'bsf eecon1, rd'),
+      eecon1To(0x21),
+      WAIT_FOR_WRITE,
+      eecon1To(0x22),
+    ),
+  ),
+  program(
+    'clearing WR or WREN doesn’t stop a write',
+    lines(
+      eepromByte(8, 0x55),
+      EEPROM_WRITE,
+      inBank(3, 'bcf eecon1, wr', 'bcf eecon1, wren'),
+      eecon1To(0x21),
+      WAIT_FOR_WRITE,
+      eepromRead(8, 0x22),
+    ),
+  ),
+  program(
+    'a second write while one is under way is ignored',
+    lines(
+      ...[eepromByte(9, 0x66), EEPROM_WRITE, eepromByte(10, 0x77), EEPROM_WRITE, WAIT_FOR_WRITE],
+      ...[eepromRead(9, 0x21), eepromRead(10, 0x22)],
+    ),
+  ),
+  ...(
+    [
+      ['WR without the unlock sequence', inBank(3, 'bsf eecon1, wren', 'bsf eecon1, wr')],
+      ['an instruction between AAh and WR', inBank(3, 'bsf eecon1, wren', ...unlock({ beforeWr: ['nop'] }))],
+      ['an instruction between 55h and AAh', inBank(3, 'bsf eecon1, wren', ...unlock({ afterFirst: ['nop'] }))],
+      ['55h, another byte and AAh', inBank(3, 'bsf eecon1, wren', ...unlock({ afterFirst: ['clrf eecon2'] }))],
+    ] as const
+  ).map(([what, write]) =>
+    program(`${what} leaves WR set and writes nothing`, lines(eepromByte(11, 0x88), write, eecon1To(0x21))),
+  ),
+  {
+    ...program('WR can’t be set without WREN', lines(eepromByte(12, 0x99), inBank(3, ...unlock()), eecon1To(0x21))),
+    mplabDiffers:
+      'The datasheet says WR can’t be set unless WREN is (section 3.4). MPLAB X v6.35 sets it, and it stays set.',
+  },
+  program(
+    'the bits of EECON1 the program can write, and EECON2 reading as 0',
+    lines(
+      inBank(3, 'movlw 0x7c', 'movwf eecon1', 'movf eecon1, w'),
+      ' movwf 0x21',
+      inBank(3, 'movlw 0x55', 'movwf eecon2', 'movf eecon2, w'),
+      ' movwf 0x22',
+    ),
+  ),
+  program('an erased EEPROM byte reads FFh', lines(eepromRead(0xfe, 0x21))),
+];
+
 export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...INSTRUCTIONS,
   ...STATUS_DESTINATION,
@@ -925,5 +1080,6 @@ export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...INTERRUPTS,
   ...PERIPHERALS,
   ...ANALOG_AND_CCP,
+  ...EEPROM,
   ...range(44).map((index) => randomProgram(index + 1)),
 ];

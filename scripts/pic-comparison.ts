@@ -1,8 +1,9 @@
 // Runs the PIC comparison programs on the simulator in MPLAB X, through its command-line debugger MDB, and records how
-// each one ends: the PIC16F877A's (src/sim/pic/comparison) in firmware/pic-comparison/mplab.json, and the
-// PIC18F4550's (src/sim/pic18/comparison) in firmware/pic18-comparison/mplab.json. The tests check Enki against those
-// files, so they don't need MPLAB X. Run with `npm run pic-comparison`, or `npm run pic-comparison -- pic18` for one
-// family. If MPLAB X isn't installed in /Applications/microchip, set MDB to the path of its mdb.sh.
+// each one ends: the PIC16F877A's (src/sim/pic/comparison) in firmware/pic-comparison/mplab.json, the PIC16F84A's
+// (src/sim/pic/comparison/pic16f84a.ts) in firmware/pic16f84a-comparison/mplab.json, and the PIC18F4550's
+// (src/sim/pic18/comparison) in firmware/pic18-comparison/mplab.json. The tests check Enki against those files, so they
+// don't need MPLAB X. Run with `npm run pic-comparison`, or `npm run pic-comparison -- pic18` for one family. If MPLAB
+// X isn't installed in /Applications/microchip, set MDB to the path of its mdb.sh.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -24,6 +25,7 @@ registerHooks({
 });
 const FAMILIES: Record<string, ComparisonFamily<{ name: string; mplabDiffers?: string }>> = {
   pic16: (await import('../src/sim/pic/comparison/snapshot.ts')).PIC16_COMPARISON,
+  pic16f84a: (await import('../src/sim/pic/comparison/pic16f84a.ts')).PIC16F84A_COMPARISON,
   pic18: (await import('../src/sim/pic18/comparison/snapshot.ts')).PIC18_COMPARISON,
 };
 

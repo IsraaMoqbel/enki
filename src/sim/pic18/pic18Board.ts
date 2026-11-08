@@ -1,5 +1,6 @@
 import type { PinInfo } from '../board';
 import { Ccp } from '../pic/ccp';
+import { DataEeprom } from '../pic/eeprom';
 import type { CcpModule } from '../pic/chips';
 import { PIC18_MSSP, Mssp } from '../pic/mssp';
 import { ARDUINO_PINS, PicBoardBase } from '../pic/picBoard';
@@ -133,13 +134,14 @@ export function pic18f4550Pins(): PinInfo[] {
 
 /**
  * A PIC18F4550 on a breadboard with a crystal, running a program, as parts see it: the CPU with its ports, Timer0 to
- * Timer3, the watchdog, the A/D, CCP1 and CCP2, the EUSART and the MSSP as an I2C controller. USB, the streaming
- * parallel port, the comparators and the data EEPROM aren't simulated.
+ * Timer3, the watchdog, the A/D, CCP1 and CCP2, the EUSART, the MSSP as an I2C controller and the data EEPROM, which
+ * is `eeprom` if given (see PicBoard). USB, the streaming parallel port and the comparators aren't simulated.
  */
 export class Pic18Board extends PicBoardBase {
   readonly cpu: Pic18Cpu;
+  readonly eeprom: DataEeprom;
 
-  constructor(clockHz: number, program: Pic18Program, random: (() => number) | null = null) {
+  constructor(clockHz: number, program: Pic18Program, random: (() => number) | null = null, eeprom?: Uint8Array) {
     const cpu = new Pic18Cpu(PIC18F4550, program);
     const { config } = program;
     const ports = new PicPorts(cpu, pic18f4550Ports(config));
@@ -158,9 +160,11 @@ export class Pic18Board extends PicBoardBase {
     // Peripherals tick in this order: the CCP modules after the timers they follow, and the A/D before both, so a
     // conversion that ends in a cycle is done before CCP2 can start another in it (as in MPLAB X).
     const peripherals: PicPeripheral[] = [ports, new Timer0(cpu, ports), new Watchdog(cpu, clockHz), adc];
-    peripherals.push(timer1, timer3, timer2, ...ccps, usart, mssp);
+    const dataEeprom = new DataEeprom(cpu, clockHz, PIC18F4550.eeprom, eeprom);
+    peripherals.push(timer1, timer3, timer2, ...ccps, usart, mssp, dataEeprom);
     cpu.peripherals.push(...peripherals);
     super({ cpu, clockHz, pins: pic18f4550Pins(), ports, usart, mssp, debugPort: PIC18F4550.debugPort, random });
     this.cpu = cpu;
+    this.eeprom = dataEeprom;
   }
 }

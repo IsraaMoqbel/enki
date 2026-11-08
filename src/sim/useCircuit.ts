@@ -8,6 +8,7 @@ import { Circuit } from './circuit';
 import { CodeDebugger, type CodeDebugInfo, type CodeWatch } from './codeDebugger';
 import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue } from './flowchartDebugger';
 import type { Click } from './hid';
+import { erasedEeprom } from './pic/eeprom';
 
 // After the tab was hidden, catch up at most this much chip time in one frame so the page doesn't freeze.
 const MAX_FRAME_SECONDS = 0.05;
@@ -86,13 +87,15 @@ export interface MouseView {
  * `breakpoints` (block ids) or `lineBreakpoints`. What
  * the program sends from each serial port collects in `serial`, by the port's number (serialPorts), which stays after
  * it stops and empties when the next program starts. Likewise `keyboard` and `mouse`: what a board that's a USB keyboard or mouse has typed, and where it
- * put the pointer, or null if it isn't one.
+ * put the pointer, or null if it isn't one. A board with a data EEPROM gets its own from `eeproms`, by board, which
+ * programs write to and the next program on the board starts with; one the map hasn't got starts erased.
  */
 export function useCircuit(
   program: Program | null,
   parts: readonly PartConfig[],
   breakpoints: ReadonlySet<string>,
   lineBreakpoints: ReadonlySet<number>,
+  eeproms: Map<BoardId, Uint8Array>,
 ) {
   const [frame, setFrame] = useState<Frame>(STOPPED);
   const [serial, setSerial] = useState<readonly SerialOutput[]>([]);
@@ -112,8 +115,11 @@ export function useCircuit(
 
   useEffect(() => {
     if (!program) return;
+    const model = BOARDS[program.board];
+    let eeprom = eeproms.get(program.board);
+    if (!eeprom && model.eepromBytes) eeproms.set(program.board, (eeprom = erasedEeprom(model.eepromBytes)));
     // Floating pins read differently each run, as on a real chip.
-    const running = new Circuit(BOARDS[program.board].create(program.hex, Math.random), latest.current.parts);
+    const running = new Circuit(model.create(program.hex, Math.random, eeprom), latest.current.parts);
     const debug = program.debug
       ? new FlowchartDebugger(running.board, program.debug)
       : program.code
@@ -187,7 +193,7 @@ export function useCircuit(
       debuggerRef.current = null;
       setFrame(STOPPED);
     };
-  }, [program]);
+  }, [program, eeproms]);
 
   // Knob turns don't rewire: they go through setInput.
   const wiring = parts.map((part) => `${part.id}=${wiringKey(part)}`).join(' ');

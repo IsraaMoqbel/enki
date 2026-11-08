@@ -54,11 +54,17 @@ export interface BoardModel {
    */
   chip?: { package: string; pins: string[] };
   /**
+   * Bytes of data EEPROM, on chips where it's simulated (the PICs), which `create` can be given to keep what programs
+   * write to it.
+   */
+  eepromBytes?: number;
+  /**
    * Starts a simulated board running a compiled program, given as a HEX file: on the Pico, the file system MicroPython
    * runs main.py from (fileSystemHex in src/sim/pico/flash.ts). Its input pins with nothing connected and no pull-up float,
-   * reading HIGH or LOW at random; `random` gives their voltages, the same ones each time unless the caller says.
+   * reading HIGH or LOW at random; `random` gives their voltages, the same ones each time unless the caller says. Its
+   * data EEPROM, where it has one, is `eeprom` (eepromBytes long), which the program writes to, or else erased.
    */
-  create(hex: string, random?: () => number): Board;
+  create(hex: string, random?: () => number, eeprom?: Uint8Array): Board;
 }
 
 // Pin codes follow the Arduino core's variants/*/pins_arduino.h (see avrPins for the format).
@@ -246,9 +252,10 @@ export const BOARDS: Record<BoardId, BoardModel> = {
         'VSS', 'VDD', 'RB0 INT', 'RB1', 'RB2', 'RB3', 'RB4', 'RB5', 'RB6', 'RB7',
       ],
     },
-    create: (hex, random = seededRandom(1)) => {
+    eepromBytes: PIC16F877A.eeprom.bytes,
+    create: (hex, random = seededRandom(1), eeprom) => {
       const spec = { chip: PIC16F877A, clockHz: PIC_CLOCK_HZ.pic16f877a };
-      return new PicBoard(spec, loadPicHex(hex, PIC16F877A), random);
+      return new PicBoard(spec, loadPicHex(hex, PIC16F877A), random, eeprom);
     },
   },
   // The classic 18-pin PIC on a 4 MHz crystal: two ports and Timer0, no A/D, PWM or I2C.
@@ -266,9 +273,10 @@ export const BOARDS: Record<BoardId, BoardModel> = {
         'RB4', 'RB5', 'RB6', 'RB7', 'VDD', 'OSC2', 'OSC1', 'RA0', 'RA1',
       ],
     },
-    create: (hex, random = seededRandom(1)) => {
+    eepromBytes: PIC16F84A.eeprom.bytes,
+    create: (hex, random = seededRandom(1), eeprom) => {
       const spec = { chip: PIC16F84A, clockHz: PIC_CLOCK_HZ.pic16f84a };
-      return new PicBoard(spec, loadPicHex(hex, PIC16F84A), random);
+      return new PicBoard(spec, loadPicHex(hex, PIC16F84A), random, eeprom);
     },
   },
   // The PIC16F877A's pinout and parts with a PIC18's CPU, on a 4 MHz crystal. Its I2C is on RB0 (SDA) and RB1 (SCL).
@@ -288,8 +296,9 @@ export const BOARDS: Record<BoardId, BoardModel> = {
         'VSS', 'VDD', 'RB0 SDA', 'RB1 SCL', 'RB2 INT2', 'RB3', 'RB4', 'RB5', 'RB6', 'RB7',
       ],
     },
-    create: (hex, random = seededRandom(1)) =>
-      new Pic18Board(PIC_CLOCK_HZ.pic18f4550, loadPic18Hex(hex, PIC18F4550), random),
+    eepromBytes: PIC18F4550.eeprom.bytes,
+    create: (hex, random = seededRandom(1), eeprom) =>
+      new Pic18Board(PIC_CLOCK_HZ.pic18f4550, loadPic18Hex(hex, PIC18F4550), random, eeprom),
   },
   // MicroPython's release on a Raspberry Pi Pico, at 3.3 V. Its 40 pins are numbered as a DIP-40 chip's, so it's drawn
   // as one, with its LED on GP25. Its REPL and print() go over USB. Its firmware must have loaded (setPicoFirmware).

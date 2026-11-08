@@ -185,7 +185,12 @@ export class PicCpu implements PicCore {
         this.advance(1);
         return;
       }
+      // Waking up takes an instruction cycle before the next instruction runs, and an interrupt is answered as if its
+      // flag were set in that cycle, as in MPLAB X. (The datasheet's Figure 14-17 has the oscillator start-up timer's
+      // 1024 TOSC there with a crystal, which isn't simulated.)
       this.sleeping = false;
+      this.requestedAt = null;
+      this.advance(1);
     }
     const requested = this.interruptRequested();
     if (!requested) this.requestedAt = null;
@@ -540,6 +545,9 @@ export class PicCpu implements PicCore {
     const intcon = this.data[INTCON];
     // TMR0IE, INTE and RBIE sit three bits above their flags TMR0IF, INTF and RBIF.
     if (intcon & (intcon >> 3) & 0x07) return true;
+    for (const { flags, flag, enables, enable } of this.chip.otherInterrupts ?? []) {
+      if (this.data[flags] & flag && this.data[enables] & enable) return true;
+    }
     if (!(intcon & PEIE)) return false;
     for (const { flags, enables } of this.chip.peripheralInterrupts) {
       if (this.data[flags] & this.data[enables]) return true;
