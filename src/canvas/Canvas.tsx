@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { PART_TYPES, aPart } from '../parts/partTypes';
-import type { PartConfig, PartKind, Point } from '../parts/types';
+import type { PartConfig, PartKind, Point, WireLook } from '../parts/types';
 import type { PinName } from '../sim/board';
 import type { BoardModel } from '../sim/boards';
 import { FRAME, GRID, contentBounds, frameSize, pictureSize, snap, type Size } from './layout';
@@ -41,6 +41,8 @@ interface Props {
   checkPin: (part: PartConfig, pinId: string, to: PinName) => PinCheck;
   /** A part's pin was wired to a board pin, or unplugged (null). */
   onWire: (partId: string, pinId: string, to: PinName | null) => void;
+  /** A wire was bent or given a colour, or had them taken away (null). */
+  onShape: (partId: string, pinId: string, look: WireLook | null) => void;
   /** The part's picture (see PartVisual), its reading under it, and the board pins it uses, after its name. */
   picture: (part: PartConfig) => ReactNode;
   reading: (part: PartConfig) => string;
@@ -79,7 +81,7 @@ const ARROWS: Record<string, Point> = {
 /**
  * The board and parts on a canvas that pans (drag the background or the board) and zooms (the buttons, or pinch or
  * Ctrl and the scroll wheel). Parts drag around it, and come from the palette above it, dragged or clicked. A part
- * with focus moves with the arrow keys and goes with Delete. Wires run from parts' pins to the board's (see Wires).
+ * with focus moves with the arrow keys and goes with Delete. Wires run between parts' pins and the board's (see Wires).
  */
 export function Canvas(props: Props) {
   const { board, boardSize, boardSpots, parts, selected, onSelect, onMove, onRemove, onAdd, cantAdd, warnings } = props;
@@ -377,6 +379,7 @@ export function Canvas(props: Props) {
             toCanvas={(x, y) => toCanvas(x, y, latest.current)}
             check={props.checkPin}
             onWire={props.onWire}
+            onShape={props.onShape}
             selectedPart={selected}
             onSelectPart={onSelect}
             selected={selectedWire}

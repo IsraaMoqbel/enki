@@ -56,7 +56,10 @@ test('bare chips are as big as ChipView draws them', () => {
   expect(boardSize(BOARDS.attiny85)).toEqual({ width: 332, height: 162 });
 });
 
-test('the content is the board and every part', () => {
+test('the content is the board, every part and their wires’ bends', () => {
   const parts = [part('a', 'led', { x: -100, y: 300 })];
   expect(contentBounds(parts, uno)).toEqual({ x: -100, y: 0, width: 375, height: 300 + frameSize('led').height });
+  // Roadmap week 54.
+  parts[0].wires = { pin: { bends: [{ x: 500, y: -50 }] } };
+  expect(contentBounds(parts, uno)).toEqual({ x: -100, y: -50, width: 600, height: 350 + frameSize('led').height });
 });

@@ -25,7 +25,14 @@ const project: Project = {
     ],
   },
   parts: [
-    { id: 'led', kind: 'led', name: 'lamp', pins: { pin: 'RC2' }, at: { x: 360, y: -40 } },
+    {
+      id: 'led',
+      kind: 'led',
+      name: 'lamp',
+      pins: { pin: 'RC2' },
+      at: { x: 360, y: -40 },
+      wires: { pin: { bends: [{ x: 300, y: -60 }], colour: 'blue' } },
+    },
     { id: 'b', kind: 'button', name: 'button1', pins: { pin: 'RB0' } },
     { id: 'k', kind: 'potentiometer', name: 'knob1', pins: { pin: 'RA0' }, value: 300 },
     { id: 'd', kind: 'sevenSegment', name: 'digit', pins: { a: 'RD0', b: 'RD1', c: 'RD2', d: 'RD3', e: 'RD4', f: 'RD5', g: 'RD6', dp: 'RD7' }, variant: 'anode' },
@@ -129,6 +136,27 @@ test('a part’s position on the canvas is kept in whole pixels, and left out if
   expect(opened.parts[0].at).toEqual({ x: 13, y: -100_000 });
   expect(opened.parts[1]).not.toHaveProperty('at');
   expect(opened.parts[2]).not.toHaveProperty('at');
+});
+
+// Roadmap week 54.
+test('a wire’s bends and colour are kept, and those that aren’t a wired pin’s, a position or a colour are left out', () => {
+  const wires = {
+    a: { bends: [{ x: 10, y: -20.4 }, { x: 30, y: -20 }], colour: 'blue' },
+    b: { colour: 'blue' },
+  };
+  const opened = projectFromJson(
+    changed((json) => {
+      json.parts[3].wires = wires;
+      // Not wired, then a bend that isn't a position and a colour Enki doesn't know, then nothing left.
+      json.parts[0].wires = { cathode: { colour: 'red' }, pin: { bends: [{ x: 1, y: 2 }, 'here'], colour: 'pink' } };
+      json.parts[1].wires = { pin: { bends: Array.from({ length: 60 }, (_, x) => ({ x, y: 0 })) } };
+      json.parts[2].wires = 'bent';
+    }),
+  );
+  expect(opened.parts[3].wires).toEqual({ a: { bends: [{ x: 10, y: -20 }, { x: 30, y: -20 }], colour: 'blue' }, b: { colour: 'blue' } });
+  expect(opened.parts[0]).not.toHaveProperty('wires');
+  expect(opened.parts[1].wires?.pin.bends).toHaveLength(50);
+  expect(opened.parts[2]).not.toHaveProperty('wires');
 });
 
 test('an LCD keeps the pins of its wiring: none on I2C, and six wired to pins', () => {

@@ -206,6 +206,15 @@
   --wire-4: #bf3989;
   --wire-5: #9a6700;
   --wire-6: #cf222e;
+  /* The colours the user can give a wire (WIRE_COLOURS). */
+  --wire-red: #cf222e;
+  --wire-orange: #e16f24;
+  --wire-yellow: #bf8700;
+  --wire-green: #2da44e;
+  --wire-blue: #0550ae;
+  --wire-purple: #8250df;
+  --wire-brown: #8a5a2b;
+  --wire-grey: #6e7781;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -219,6 +228,14 @@
     --wire-4: #f778ba;
     --wire-5: #d29922;
     --wire-6: #ff7b72;
+    --wire-red: #ff7b72;
+    --wire-orange: #f0883e;
+    --wire-yellow: #e3b341;
+    --wire-green: #3fb950;
+    --wire-blue: #79c0ff;
+    --wire-purple: #a371f7;
+    --wire-brown: #c69060;
+    --wire-grey: #8b949e;
   }
 }
 
@@ -300,21 +317,60 @@
   stroke: none;
 }
 
-.wire-unplug {
+/* A board pin, to drag a wire from (Wires.tsx). */
+.board-pin-grab {
+  fill: transparent;
   pointer-events: all;
-  cursor: pointer;
+  cursor: crosshair;
 }
 
-.wire-unplug circle {
+.board-pin-grab:hover {
+  fill: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* A bend in the selected wire, to drag. */
+.wire-bend {
   fill: var(--surface);
   stroke: var(--accent);
   stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  pointer-events: all;
+  cursor: move;
 }
 
-.wire-unplug path {
-  stroke: var(--accent);
-  stroke-width: 2;
-  stroke-linecap: round;
+/* The selected wire's colours, Straighten and Unplug, under its middle. */
+.wire-tools {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
+  white-space: nowrap;
+  transform-origin: 0 0;
+}
+
+.wire-tools button {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.wire-tools .wire-swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--wire-colour);
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+.wire-tools .wire-swatch.chosen {
+  box-shadow: 0 0 0 2px var(--text);
 }
 
 .wire-tip {
