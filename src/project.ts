@@ -2,7 +2,9 @@ import { BOARD_IDS, PIC_CLOCK_HZ, type BoardId } from '../shared/compileApi';
 import { MAX_FILES, programFilesProblem, type ProgramFile, type ProgramLanguage } from '../shared/programFiles';
 import type { Block, Flowchart, Variable } from './flowchart/model';
 import { PART_TYPES, partPins } from './parts/partTypes';
-import type { PartConfig, PartKind, Point } from './parts/types';
+import { WIRE_COLOURS } from './parts/types';
+import type { PartConfig, PartKind, Point, WireColour, WireLook } from './parts/types';
+import type { PinName } from './sim/board';
 
 // A project as a file (Save and Open) and as a link (Share). Both hold the same JSON; a link carries it compressed
 // after #project=, and browsers don't send what's after # to any server. Files and links can come from anyone, so
@@ -40,6 +42,8 @@ export function codeLanguage(key: string): ProgramLanguage {
 }
 /** How far from the board a part can be on the canvas, in each direction. */
 const FARTHEST = 100_000;
+/** The most bends a wire keeps: more than anyone shapes by hand. */
+const MAX_BENDS = 50;
 
 export function projectToJson(project: Project): string {
   return JSON.stringify({ enki: VERSION, ...project });
@@ -241,7 +245,27 @@ function readPart(value: unknown): PartConfig {
   if (variant !== undefined) read.variant = variant;
   const at = readPoint(part.at);
   if (at) read.at = at;
+  const wires = readWires(part.wires, read.pins);
+  if (wires) read.wires = wires;
   return read;
+}
+
+/**
+ * The looks of a part's wires, for the pins that are wired (`pins`): bends that are positions, up to MAX_BENDS, and a
+ * colour Enki knows. Anything else is left out, as is a look with nothing left.
+ */
+function readWires(value: unknown, pins: Record<string, PinName>): Record<string, WireLook> | undefined {
+  if (!isRecord(value)) return undefined;
+  const wires: Record<string, WireLook> = {};
+  for (const [pinId, look] of Object.entries(value)) {
+    if (!(pinId in pins) || !isRecord(look)) continue;
+    const bends = Array.isArray(look.bends) ? look.bends.slice(0, MAX_BENDS).map(readPoint) : [];
+    const read: WireLook = {};
+    if (bends.length && bends.every((bend) => bend !== undefined)) read.bends = bends as Point[];
+    if (WIRE_COLOURS.includes(look.colour as WireColour)) read.colour = look.colour as WireColour;
+    if (read.bends || read.colour) wires[pinId] = read;
+  }
+  return Object.keys(wires).length ? wires : undefined;
 }
 
 /** A position on the canvas, in whole pixels no farther than FARTHEST, or undefined if `value` isn't one. */

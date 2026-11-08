@@ -123,9 +123,14 @@ export function clearOfBoard(parts: readonly PartConfig[], board: Size): PartCon
   });
 }
 
-/** The smallest rectangle around the board and the placed parts. */
+/** The smallest rectangle around the board, the placed parts and the bends of their wires. */
 export function contentBounds(parts: readonly PartConfig[], board: Size): Rect {
-  const rects = [{ x: 0, y: 0, ...board }, ...parts.filter((p) => p.at).map((p) => frameAt(p, p.at!))];
+  const bends = parts.flatMap((part) => Object.values(part.wires ?? {}).flatMap((look) => look.bends ?? []));
+  const rects = [
+    { x: 0, y: 0, ...board },
+    ...parts.filter((p) => p.at).map((p) => frameAt(p, p.at!)),
+    ...bends.map((bend) => ({ ...bend, width: 0, height: 0 })),
+  ];
   const left = Math.min(...rects.map((r) => r.x));
   const top = Math.min(...rects.map((r) => r.y));
   const right = Math.max(...rects.map((r) => r.x + r.width));

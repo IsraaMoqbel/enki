@@ -1,6 +1,18 @@
 import { describe, expect, test } from 'vitest';
 import { BOARDS } from '../sim/boards';
-import { PART_TYPES, aPart, fitPartToBoard, fitsOnBoard, isWired, newPart, pinMisfit, unwiredPins } from './partTypes';
+import {
+  PART_TYPES,
+  aPart,
+  fitPartToBoard,
+  fitsOnBoard,
+  isWired,
+  keepWireLooks,
+  newPart,
+  pinMisfit,
+  unwiredPins,
+  withoutBends,
+} from './partTypes';
+import type { PartConfig } from './types';
 
 describe('newPart', () => {
   test('puts each of a part’s pins on a different free pin that fits', () => {
@@ -119,4 +131,19 @@ test('a part’s name reads in a sentence, its capitals kept', () => {
     'an LCD 16×2',
     'an LED matrix (8×8, MAX7219)',
   ]);
+});
+
+// Roadmap week 54.
+test('a wire keeps its colour when its pin moves, and its bends only while it stays; unplugged, it keeps neither', () => {
+  const before: PartConfig = {
+    id: 'd',
+    kind: 'sevenSegment',
+    name: 'digit',
+    pins: { a: '2', b: '3', c: '4' },
+    wires: { a: { bends: [{ x: 1, y: 2 }], colour: 'red' }, b: { bends: [{ x: 3, y: 4 }] }, c: { colour: 'blue' } },
+  };
+  const after = keepWireLooks({ ...before, pins: { a: '5', b: '3' } }, before);
+  expect(after.wires).toEqual({ a: { colour: 'red' }, b: { bends: [{ x: 3, y: 4 }] } });
+  expect(withoutBends(before).wires).toEqual({ a: { colour: 'red' }, c: { colour: 'blue' } });
+  expect(keepWireLooks({ ...before, pins: {} }, before)).not.toHaveProperty('wires');
 });

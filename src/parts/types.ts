@@ -26,6 +26,18 @@ export interface PartConfig {
   variant?: string;
   /** Where the part's top left corner is on the canvas, with the board's at (0, 0). Left out, it goes where there's room (see placeParts). */
   at?: Point;
+  /** How the user has shaped the wires of the part's pins, by part pin id. Without one, Enki routes and colours it. */
+  wires?: Record<string, WireLook>;
+}
+
+/** The colours a wire can be given, as jumper wires come. */
+export const WIRE_COLOURS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'brown', 'grey'] as const;
+export type WireColour = (typeof WIRE_COLOURS)[number];
+
+/** How the user has shaped a wire: where it bends, in order from the board's pin to the part's, and its colour. */
+export interface WireLook {
+  bends?: Point[];
+  colour?: WireColour;
 }
 
 /** A position on the canvas, in CSS pixels at 100% zoom. */

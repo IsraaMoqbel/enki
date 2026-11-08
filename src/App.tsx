@@ -39,11 +39,13 @@ import {
   fitPartToBoard,
   fitsOnBoard,
   isWired,
+  keepWireLooks,
   newPart,
   partPins,
   pinMisfit,
+  withoutBends,
 } from './parts/partTypes';
-import type { PartConfig, PartKind, Point } from './parts/types';
+import type { PartConfig, PartKind, Point, WireLook } from './parts/types';
 import type { PinName } from './sim/board';
 import { SerialMonitor } from './SerialMonitor';
 import { BOARDS, samePin, serialPins, serialPorts, type BoardModel } from './sim/boards';
@@ -213,7 +215,7 @@ export function App() {
   const canvasHint = !placed.length
     ? 'Add a part with the buttons above: drag it here, or click it.'
     : unwired
-      ? `To wire ${unwired.name}, drag from its pin (the dot) to a pin on the board.`
+      ? `To wire ${unwired.name}, drag between its pin (the dot) and a pin on the board.`
       : null;
   const warnings = new Set(
     placed
@@ -428,7 +430,11 @@ export function App() {
       // Parts that would be on a bigger board move off it.
       changeDesign((design) => ({
         board: id,
-        parts: clearOfBoard(design.parts.map((part) => fitPartToBoard(part, to.pins, board.pins, taken)), boardSize(to)),
+        // Bends were made for the other board's pins.
+        parts: clearOfBoard(
+          design.parts.map((part) => withoutBends(fitPartToBoard(part, to.pins, board.pins, taken))),
+          boardSize(to),
+        ),
         flowchart: changePins(design.flowchart, (pin) => samePin(pin, board.pins, to.pins) ?? pin),
         opened: null,
       }));
@@ -564,11 +570,25 @@ export function App() {
     changePart({ ...part, pins });
   }
 
-  /** Saves a part's changed settings. A pin that doesn't fit its new variant (a button wired differently) moves to a free one. */
+  /** Gives a part pin's wire bends and a colour, or takes them away (null). */
+  function shapeWire(id: string, pinId: string, look: WireLook | null) {
+    const part = placed.find((p) => p.id === id)!;
+    const wires = { ...part.wires };
+    if (look) wires[pinId] = look;
+    else delete wires[pinId];
+    const { wires: _, ...rest } = part;
+    setParts(placed.map((p) => (p.id === id ? (Object.keys(wires).length ? { ...rest, wires } : rest) : p)));
+  }
+
+  /**
+   * Saves a part's changed settings. A pin that doesn't fit its new variant (a button wired differently) moves to a
+   * free one, and a wire whose pin moves loses its bends (see keepWireLooks).
+   */
   function changePart(changed: PartConfig) {
     const others = parts.filter((part) => part.id !== changed.id);
     const taken = new Set([...serialPins(board), ...countPinUsers(others, board).keys()]);
-    setParts(placed.map((part) => (part.id === changed.id ? fitPartToBoard(changed, board.pins, [], taken) : part)));
+    const fit = (part: PartConfig) => keepWireLooks(fitPartToBoard(changed, board.pins, [], taken), part);
+    setParts(placed.map((part) => (part.id === changed.id ? fit(part) : part)));
   }
 
   /** Moves a part on the canvas. */
@@ -943,6 +963,7 @@ export function App() {
             cantAdd={cantAdd}
             checkPin={checkPin}
             onWire={wirePart}
+            onShape={shapeWire}
             picture={(part) => (
               <PartVisual
                 part={part}
@@ -979,8 +1000,8 @@ export function App() {
           ) : (
             placed.length > 0 && (
               <p className="bench-hint">
-                Click a part to change its name, pins and settings, and a wire to unplug it. Drag the background to
-                look around.
+                Drag a wire to bend it, and click it to colour, straighten or unplug it. Click a part to change its
+                name, pins and settings; drag the background to look around.
               </p>
             )
           )}

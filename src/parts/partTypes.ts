@@ -5,7 +5,7 @@ import { lcd, usesI2c } from './lcd';
 import { ledMatrix } from './ledMatrix';
 import { servo } from './servo';
 import { sevenSegment } from './sevenSegment';
-import type { PartConfig, PartKind, PartPin, PartType } from './types';
+import type { PartConfig, PartKind, PartPin, PartType, WireLook } from './types';
 import { ultrasonic } from './ultrasonic';
 
 export const PART_TYPES: Record<PartKind, PartType> = {
@@ -115,6 +115,30 @@ export function fitsOnBoard(kind: PartKind, boardPins: readonly PinInfo[], varia
     if (pin) taken.add(pin.name);
     return pin !== undefined;
   });
+}
+
+/**
+ * `part` with its wires' looks (PartConfig.wires) kept where they still fit: a pin that's no longer wired loses its
+ * look, and one wired to another board pin than in `before` keeps its colour but not its bends, which went to the
+ * old pin. A part left with no looks has no `wires`.
+ */
+export function keepWireLooks(part: PartConfig, before: PartConfig): PartConfig {
+  if (!part.wires) return part;
+  const { wires, ...rest } = part;
+  const kept: Record<string, WireLook> = {};
+  for (const [pinId, look] of Object.entries(wires)) {
+    if (part.pins[pinId] === undefined) continue;
+    const moved = part.pins[pinId] !== before.pins[pinId];
+    const { bends, colour } = look;
+    const keep: WireLook = { ...(bends && !moved && { bends }), ...(colour && { colour }) };
+    if (keep.bends || keep.colour) kept[pinId] = keep;
+  }
+  return Object.keys(kept).length ? { ...rest, wires: kept } : rest;
+}
+
+/** `part` without its wires' bends, which belong to another board's pins, keeping their colours. */
+export function withoutBends(part: PartConfig): PartConfig {
+  return keepWireLooks(part, { ...part, pins: {} });
 }
 
 /**
