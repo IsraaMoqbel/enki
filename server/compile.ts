@@ -155,7 +155,7 @@ async function compileArduino(
       symbols ? run(AVR_NM, ['--print-size', '--defined-only', elf]) : null,
       ...(lines ? ['decodedline', 'info', 'loc'].map(dump) : [null, null, null]),
     ]);
-    const sketchLines = table && parseLines(table.output);
+    const sketchLines = table && parseLines(table.output, files.map((file) => file.name));
     return {
       ok: true,
       hex,
@@ -178,16 +178,25 @@ export function parseSymbols(output: string): Record<string, VariableLocation> {
 }
 
 /**
- * Reads where the sketch's lines start from avr-objdump's decoded line table, such as "sketch.ino   7   0x2b8", in
- * bytes there and in words in the result. Where lines start at the same address, as a function's opening line and
- * its first statement do, the last one listed is the one that runs.
+ * Reads where the lines of the sketch, and of the user's own `files` beside it, start from avr-objdump's decoded line
+ * table, such as "sketch.ino   7   0x2b8", in bytes there and in words in the result. The table lists each file under
+ * its path, such as "/tmp/enki-x/sketch/lights.cpp:", which tells the user's files from a library's of the same name.
+ * Where lines start at the same address, as a function's opening line and its first statement do, the last one listed
+ * is the one that runs.
  */
-export function parseLines(output: string): LineAddress[] {
-  const lines = new Map<number, number>();
-  for (const [, line, address] of output.matchAll(/^sketch\.ino\s+(\d+)\s+0x([0-9a-f]+)\s*$/gm)) {
-    lines.set(Number.parseInt(address, 16) / 2, Number(line));
+export function parseLines(output: string, files: readonly string[] = []): LineAddress[] {
+  const own = new Set(['sketch.ino', ...files]);
+  const lines = new Map<number, LineAddress>();
+  let folder = '';
+  for (const text of output.split('\n')) {
+    const path = /^(\/\S*\/)[^/\s]+:$/.exec(text);
+    if (path) folder = path[1];
+    const row = /^(\S+)\s+(\d+)\s+0x([0-9a-f]+)\s*$/.exec(text);
+    if (!row || !own.has(row[1]) || !folder.endsWith('/sketch/')) continue;
+    const address = Number.parseInt(row[3], 16) / 2;
+    lines.set(address, { address, line: Number(row[2]), ...(row[1] !== 'sketch.ino' && { file: row[1] }) });
   }
-  return [...lines].sort(([a], [b]) => a - b).map(([address, line]) => ({ address, line }));
+  return [...lines.values()].sort((a, b) => a.address - b.address);
 }
 
 /** Writes `files` in `folder`, under their own names. */
@@ -215,9 +224,8 @@ async function compilePic(
     await writeFiles(workDir, files);
     const units = ['sketch', ...files.filter((file) => file.name.endsWith('.c')).map((file) => basename(file.name, '.c'))];
     const debug = lines ? picDebugOptions(board) : [];
-    // Only the program itself is stepped through, so only it is compiled for the debugger.
     const compiled = await Promise.all(
-      units.map((unit) => run(SDCC, [...sdccOptions(board), ...(unit === 'sketch' ? debug : []), '-S', `${unit}.c`], workDir)),
+      units.map((unit) => run(SDCC, [...sdccOptions(board), ...debug, '-S', `${unit}.c`], workDir)),
     );
     const output = compiled.map((result) => result.output).join('');
     const diagnostics = parseSdccDiagnostics(output);
@@ -237,23 +245,26 @@ async function compilePic(
     const linked = await run(GPLINK, ['-w', '-m', '-s', lkr, '-I', sdccLibrary, '-o', 'sketch.hex', ...objects], workDir);
     if (linked.failed) return { ok: false, diagnostics, output: explainLinkError(linked.output, board) };
     const read = (file: string) => readFile(join(workDir, file), 'utf8');
-    const [hex, map, assembly, listing, dump] = await Promise.all([
+    const [hex, map, listing, assemblies, dumps] = await Promise.all([
       read('sketch.hex'),
       read('sketch.map'),
-      read('sketch.asm'),
       lines ? read('sketch.lst') : null,
-      lines ? read('sketch.dumprassgn') : null,
+      Promise.all(units.map((unit) => read(`${unit}.asm`))),
+      lines ? Promise.all(units.map((unit) => read(`${unit}.dumprassgn`))) : null,
     ]);
-    const sketchLines = listing !== null ? parsePicLines(listing) : null;
+    const sketchLines = listing !== null ? parsePicLines(listing, files.map((file) => file.name)) : null;
+    // Each C file's functions, from what SDCC wrote for it and its lines.
+    const functions = (lines: LineAddress[]) =>
+      units.flatMap((unit, i) => {
+        const own = lines.filter(({ file }) => (file ?? 'sketch.c') === `${unit}.c`);
+        return parsePicFunctions(dumps![i], assemblies[i], map, own, isPic18(board), unit);
+      });
     return {
       ok: true,
       hex,
       diagnostics,
-      ...(symbols && { symbols: parsePicSymbols(map, assembly) }),
-      ...(sketchLines && {
-        lines: sketchLines,
-        functions: parsePicFunctions(dump!, assembly, map, sketchLines, isPic18(board)),
-      }),
+      ...(symbols && { symbols: parsePicSymbols(map, assemblies.join('\n'), units) }),
+      ...(sketchLines && { lines: sketchLines, functions: functions(sketchLines) }),
     };
   } finally {
     await rm(workDir, { recursive: true, force: true });
@@ -266,22 +277,25 @@ async function compilePic(
  * instruction's address before it, such as '0000d5   1683     bsf     0x03, 0x5'. A line starts at the first instruction
  * after its note; where notes follow each other with no instruction between, the last is the one that runs.
  */
-export function parsePicLines(listing: string): LineAddress[] {
-  const lines = new Map<number, number>();
-  let noted: number | null = null;
+export function parsePicLines(listing: string, files: readonly string[] = []): LineAddress[] {
+  const own = new Set(['sketch.c', ...files]);
+  const lines = new Map<number, LineAddress>();
+  let noted: { line: number; file: string } | null = null;
   for (const text of listing.split('\n')) {
-    const note = /;\s*\.line\s+(\d+);\s*"?sketch\.c"?\s/.exec(text);
+    const note = /;\s*\.line\s+(\d+);\s*"?([^"\s]+)"?\s/.exec(text);
     if (note) {
-      noted = Number(note[1]);
+      // Another file's note, such as Enki's library's, ends the line before it too.
+      noted = own.has(note[2]) ? { line: Number(note[1]), file: note[2] } : null;
       continue;
     }
     const instruction = /^([0-9a-f]{6})\s+[0-9a-f]{4}\s/.exec(text);
     if (instruction && noted !== null) {
-      lines.set(Number.parseInt(instruction[1], 16), noted);
+      const address = Number.parseInt(instruction[1], 16);
+      lines.set(address, { address, line: noted.line, ...(noted.file !== 'sketch.c' && { file: noted.file }) });
       noted = null;
     }
   }
-  return [...lines].sort(([a], [b]) => a - b).map(([address, line]) => ({ address, line }));
+  return [...lines.values()].sort((a, b) => a.address - b.address);
 }
 
 /**
@@ -371,17 +385,18 @@ export function explainLinkError(output: string, board: PicBoardId): string {
  * Reads the program's global variables: addresses from gplink's map, such as
  * "_count   0x000131   data   extern sketch.asm", and sizes from SDCC's assembly, where a variable is followed by
  * "res 4" or, with a start value, by "db" lines of its bytes (on a PIC18 the first is on the variable's own line).
+ * Those of the user's other C files too, given their `units` (names without .c) and their assembly with the program's.
  */
-export function parsePicSymbols(map: string, assembly: string): Record<string, VariableLocation> {
+export function parsePicSymbols(map: string, assembly: string, units: readonly string[] = ['sketch']): Record<string, VariableLocation> {
   const sizes = new Map<string, number>();
   for (const [, name, size] of assembly.matchAll(/^_(\w+)\s+res\s+(\d+)\s*$/gm)) sizes.set(name, Number(size));
   for (const [, name, bytes] of assembly.matchAll(/^_(\w+)[ \t]*\n?((?:[ \t]+db[ \t]+.*(?:\n|$))+)/gm)) {
     sizes.set(name, bytes.split(/[,\n]/).filter((part) => /0x[0-9a-f]+/i.test(part)).length);
   }
   const symbols: Record<string, VariableLocation> = {};
-  for (const [, name, address] of map.matchAll(/^\s*_(\w+)\s+0x([0-9a-f]+)\s+data\s+extern\s+sketch\.asm\s*$/gm)) {
+  for (const [, name, address, unit] of map.matchAll(/^\s*_(\w+)\s+0x([0-9a-f]+)\s+data\s+extern\s+(\w+)\.asm\s*$/gm)) {
     const size = sizes.get(name);
-    if (size) symbols[name] = { address: Number.parseInt(address, 16), size };
+    if (size && units.includes(unit)) symbols[name] = { address: Number.parseInt(address, 16), size };
   }
   return symbols;
 }

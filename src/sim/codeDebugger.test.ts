@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import type { Board } from './board';
 import { CodeDebugger } from './codeDebugger';
 
@@ -129,7 +129,7 @@ test('Step out returns to the line after the call, and only from a function the 
 test('with stopLines, a breakpoint on another line pauses at the next of them, though the program reports it', () => {
   // As MicroPython on the Pico reports its lines: each one's "address" is the line itself.
   const lines = [5, 6, 7, 8].map((line) => ({ address: line, line }));
-  const debug = new CodeDebugger(boardFollowing([5, 6, 7, 8, 5, 6, 7, 8]), { lines, stopLines: [5, 7, 8] });
+  const debug = new CodeDebugger(boardFollowing([5, 6, 7, 8, 5, 6, 7, 8]), { lines, stopLines: [{ line: 5 }, { line: 7 }, { line: 8 }] });
   debug.breakpoints = new Set([6]);
   expect(stepping(debug, 2, () => debug.resume())).toEqual([7, 7]);
 });
@@ -165,4 +165,66 @@ test('Step over from a global object’s constructor, run before main() where th
   const path: [number, number][] = [[40, 2], [10, 4], [12, 4], [20, 4], [22, 4]];
   const debug = new CodeDebugger(boardFollowing(path), { lines, functions });
   expect(stepping(debug, 4, () => debug.stepOver())).toEqual([12, 2, 3, 6]);
+});
+
+// Roadmap week 60: the user's own files step and stop as the program's own does.
+describe('the user’s other files', () => {
+  // loop() is lines 6 and 7 of the program, line 7 calling blink(), lines 3 to 5 of lights.cpp, one deeper.
+  const lines = [
+    { address: 20, line: 6 },
+    { address: 22, line: 7 },
+    { address: 30, line: 3, file: 'lights.cpp' },
+    { address: 32, line: 5, file: 'lights.cpp' },
+    { address: 40, line: 2, file: 'other.cpp' },
+  ];
+  const turn: [number, number][] = [
+    [20, 1],
+    [22, 1],
+    [30, 2],
+    [32, 2],
+  ];
+  const path = [...turn, ...turn, ...turn];
+  const where = (debug: CodeDebugger) => `${debug.currentFile ?? 'sketch'}:${debug.current}`;
+
+  test('Step goes into a function in another file, and says which file each line is in', () => {
+    const debug = new CodeDebugger(boardFollowing(path), { lines });
+    const places = Array.from({ length: 6 }, () => {
+      debug.step();
+      debug.run(1);
+      return where(debug);
+    });
+    expect(places).toEqual(['sketch:6', 'sketch:7', 'lights.cpp:3', 'lights.cpp:5', 'sketch:6', 'sketch:7']);
+  });
+
+  test('Step over runs the call to the other file to its end', () => {
+    const debug = new CodeDebugger(boardFollowing(path), { lines });
+    debug.step();
+    debug.run(1);
+    const places = Array.from({ length: 3 }, () => {
+      debug.stepOver();
+      debug.run(1);
+      return where(debug);
+    });
+    expect(places).toEqual(['sketch:7', 'sketch:6', 'sketch:7']);
+  });
+
+  test('a breakpoint in another file pauses there; one on a line without code, at the next with code in that file only', () => {
+    const debug = new CodeDebugger(boardFollowing(path), { lines });
+    // Line 4 of lights.cpp has no code: it pauses at line 5. Line 3 of other.cpp, after its last code, pauses nowhere.
+    debug.fileBreakpoints = new Map([
+      ['lights.cpp', new Set([4])],
+      ['other.cpp', new Set([3])],
+    ]);
+    const stops = Array.from({ length: 3 }, () => {
+      debug.resume();
+      debug.run(1);
+      return where(debug);
+    });
+    expect(stops).toEqual(['lights.cpp:5', 'lights.cpp:5', 'lights.cpp:5']);
+    // The program's own breakpoints are its own lines, not the other files'.
+    const own = new CodeDebugger(boardFollowing(path), { lines });
+    own.breakpoints = new Set([5]);
+    own.run(1);
+    expect(where(own)).toBe('sketch:6');
+  });
 });

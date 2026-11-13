@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BOARD_IDS, type BoardId, type CompiledBoardId, type Diagnostic, type PicBoardId } from '../shared/compileApi';
+import {
+  BOARD_IDS,
+  type BoardId,
+  type CompiledBoardId,
+  type Diagnostic,
+  type PicBoardId,
+  type VariableLocation,
+} from '../shared/compileApi';
 import { librariesFor } from '../shared/libraries';
 import { MAIN_FILE, fileNameProblem, type ProgramFile } from '../shared/programFiles';
 import { unlockSound } from './audio/sound';
@@ -54,7 +61,7 @@ import { SerialMonitor } from './SerialMonitor';
 import { BOARDS, samePin, serialPins, serialPorts, type BoardModel } from './sim/boards';
 import { globalVariables } from './sim/declarations';
 import { loadPico } from './sim/pico/appAssets';
-import { pythonCodeLines } from './sim/pico/codeLines';
+import { pythonDebugInfo } from './sim/pico/codeLines';
 import { pythonProgramHex } from './sim/pico/flash';
 import { programError } from './sim/pico/traceback';
 import { useCircuit, type Program } from './sim/useCircuit';
@@ -171,18 +178,30 @@ export function App() {
   const mainFile = MAIN_FILE[board.language];
   // The Code tab's editor reopens with each board's program and each file, and when an example, file or link replaces
   // them.
-  const editorId = `${editorKey}:${sourceKey}${shownFile ? `:${shownFile.name}` : ''}`;
+  const programEditorId = `${editorKey}:${sourceKey}`;
+  const editorId = shownFile ? `${programEditorId}:${shownFile.name}` : programEditorId;
   const editorBreakpoints = lineBreakpoints[editorId] ?? NO_LINES;
   // The running program's lines are those of the code it was compiled from; once the code changes, they aren't.
-  const codeRunning = program?.code !== undefined && program.code.source === source;
+  const codeRunning = program?.code !== undefined && program.code.source === source && program.code.files === programFiles;
+  // The breakpoints in the program's own file, and in each of the user's others.
+  const programBreakpoints = lineBreakpoints[programEditorId] ?? NO_LINES;
   const runningBreakpoints = useMemo(
-    () => new Set(codeRunning ? editorBreakpoints : NO_LINES),
-    [codeRunning, editorBreakpoints],
+    () => new Set(codeRunning ? programBreakpoints : NO_LINES),
+    [codeRunning, programBreakpoints],
   );
+  const runningFileBreakpoints = useMemo(() => {
+    if (!codeRunning) return new Map<string, ReadonlySet<number>>();
+    return new Map(programFiles.map((file) => [file.name, new Set(lineBreakpoints[`${programEditorId}:${file.name}`])]));
+  }, [codeRunning, programFiles, lineBreakpoints, programEditorId]);
   // Each board's data EEPROM, which programs write to and the next run starts with, for as long as the project is open.
   const eeproms = useRef(new Map<BoardId, Uint8Array>());
-  const circuit = useCircuit(program, parts, breakpoints, runningBreakpoints, eeproms.current);
+  const circuit = useCircuit(program, parts, breakpoints, runningBreakpoints, runningFileBreakpoints, eeproms.current);
   const paused = circuit.debug?.mode === 'paused';
+  // Paused in one of the program's files, the Code tab shows that file, at the line; then the user can look at others.
+  const pausedAt = paused && codeRunning ? `${circuit.debug!.file ?? ''}:${circuit.debug!.line}` : null;
+  useEffect(() => {
+    if (pausedAt !== null) setOpenFile(circuit.debug!.file);
+  }, [pausedAt]);
   // Paused, no chip time passes; a step runs faster than real time. Either way a buzzer's sound would be wrong.
   const audible = soundOn && (!circuit.debug || circuit.debug.mode === 'running');
   const pausedLine = codeRunning && paused ? circuit.debug?.line : null;
@@ -362,8 +381,9 @@ export function App() {
             !debug && result.lines
               ? {
                   source,
+                  files: programFiles,
                   lines: result.lines,
-                  globals: globalVariables(source, result.symbols),
+                  globals: programGlobals(source, programFiles, result.symbols),
                   functions: result.functions,
                 }
               : undefined,
@@ -403,12 +423,11 @@ export function App() {
       const fromChart = view === 'flowchart' ? debugCode() : null;
       // The program says where it keeps its variables' values as it starts (Board.variablesAt).
       const variables = flowchart.variables.map((v, index) => ({ ...v, location: fromChart?.variableLocations?.[index] }));
-      const lines = source.split('\n').map((_, index) => ({ address: index + 1, line: index + 1 }));
       setProgram({
         board: boardId,
         hex: pythonProgramHex(littlefs, fromChart?.code ?? source, fromChart ? [] : programFiles, !fromChart),
         debug: fromChart ? { blockIds: fromChart.blockIds, variables } : undefined,
-        code: fromChart ? undefined : { source, lines, stopLines: pythonCodeLines(source), python: source },
+        code: fromChart ? undefined : { source, files: programFiles, ...pythonDebugInfo(source, programFiles) },
       });
       setRanChart(fromChart && { chart: flowchart, lineOwners: fromChart.lineOwners });
       setStatus('running');
@@ -956,9 +975,12 @@ export function App() {
               diagnostics={editorDiagnostics}
               initialBreakpoints={editorBreakpoints}
               onBreakpoints={(lines) => setLineBreakpoints((old) => ({ ...old, [editorId]: lines }))}
-              running={codeRunning && !shownFile && circuit.debug ? { line: circuit.debug.line, paused } : null}
+              running={
+                codeRunning && circuit.debug && circuit.debug.file === (shownFile?.name ?? null)
+                  ? { line: circuit.debug.line, paused }
+                  : null
+              }
               language={python ? 'python' : 'cpp'}
-              canPause={!shownFile}
             />
           )}
           {view === 'code' && codeRunning && circuit.debug?.watch && (
@@ -1090,9 +1112,17 @@ function firstLine(text: string): string {
 /** What the Code tab says over a file of the user's own beside the program `main`: how the program uses it. */
 function fileNote(name: string, main: string): string {
   if (name.endsWith('.py')) return `Use it in ${main} with import ${name.slice(0, -'.py'.length)}.`;
-  const steps = ` Stepping and breakpoints are in ${main} only.`;
-  if (name.endsWith('.h')) return `Include it with #include "${name}" in the files that use it.${steps}`;
-  return `It’s compiled with ${main}. Declare its functions in a header ${main} includes, to call them there.${steps}`;
+  if (name.endsWith('.h')) return `Include it with #include "${name}" in the files that use it.`;
+  return `It’s compiled with ${main}. Declare its functions in a header ${main} includes, to call them there.`;
+}
+
+/**
+ * The global variables of a C or C++ program, as the compiler placed them (`symbols`): the program's own file's, then
+ * those of the user's others that it hasn't got already, as a header's `extern` declaration and its definition.
+ */
+function programGlobals(source: string, files: readonly ProgramFile[], symbols?: Record<string, VariableLocation>) {
+  const all = [source, ...files.map((file) => file.text)].flatMap((text) => globalVariables(text, symbols));
+  return all.filter((variable, i) => all.findIndex((other) => other.name === variable.name) === i);
 }
 
 const STATUS_TEXT: Record<Exclude<Status, 'running'>, string> = {

@@ -44,6 +44,8 @@ export interface LineAddress {
   /** In the units of the chip's program counter: words on an AVR or a PIC16, bytes on a PIC18. */
   address: number;
   line: number;
+  /** The file of the user's own it's in (CompileRequest.files); none in the program itself. */
+  file?: string;
 }
 
 /** Where a global variable is in the chip's data memory. */

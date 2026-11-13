@@ -61,7 +61,7 @@ export interface LittleFsModule {
  * prints before the computer has opened the USB serial port, and starts USB only after boot.py, so main.py's first
  * lines would be lost; Enki's starts USB itself, then waits while the simulated computer opens the port (about 10 ms of
  * chip time). lcd.py, the LCD's driver. With `debug`, for the Code tab's program, _enki_debug.py, which boot.py then
- * imports to trace main.py's lines for the debugger (debugPort.ts). The user's files can't have their names
+ * imports to trace the lines of main.py and the user's files for the debugger (debugPort.ts). The user's files can't have their names
  * (fileNameProblem).
  */
 export function pythonProgramHex(
@@ -71,8 +71,10 @@ export function pythonProgramHex(
   debug = false,
 ): string {
   const own = Object.fromEntries(files.map((file) => [file.name, file.text]));
+  // The debugger numbers the program's files as they're listed here (pythonLineAddress).
+  const traced = ['main.py', ...files.map((file) => file.name)].map((name) => JSON.stringify(name)).join(', ');
   const enki: Record<string, string> = debug
-    ? { 'boot.py': `${BOOT_PY}import _enki_debug\n`, '_enki_debug.py': DEBUG_PY }
+    ? { 'boot.py': `${BOOT_PY}import _enki_debug\n_enki_debug.files([${traced}])\n`, '_enki_debug.py': DEBUG_PY }
     : { 'boot.py': BOOT_PY };
   return fileSystemHex(littlefs, { ...own, ...enki, 'lcd.py': LCD_PY, 'main.py': main });
 }

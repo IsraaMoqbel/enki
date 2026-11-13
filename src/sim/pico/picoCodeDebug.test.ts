@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, test } from 'vitest';
+import type { ProgramFile } from '../../../shared/programFiles';
 import { BOARDS } from '../boards';
 import { CodeDebugger } from '../codeDebugger';
-import { pythonCodeLines } from './codeLines';
+import { pythonDebugInfo } from './codeLines';
 import { LINE_DEPTH, REPORT_LINE, WATCH_ASK, WATCH_AT, WATCH_BYTES, WATCH_READY } from './debugPort';
 import { pythonProgramHex, type LittleFsModule } from './flash';
 import DEBUG_PY from './python/_enki_debug.py?raw';
@@ -15,11 +16,10 @@ beforeAll(async () => {
   littlefs = await loadPicoForTests();
 });
 
-/** `source` running on a Pico with Enki's debugger, as the Code tab runs it, and what it prints. */
-function debugging(source: string) {
-  const board = BOARDS.pico.create(pythonProgramHex(littlefs, source, [], true));
-  const lines = source.split('\n').map((_, index) => ({ address: index + 1, line: index + 1 }));
-  const debug = new CodeDebugger(board, { lines, stopLines: pythonCodeLines(source), python: source });
+/** `source` running on a Pico with Enki's debugger, as the Code tab runs it, with `files`, and what it prints. */
+function debugging(source: string, files: ProgramFile[] = []) {
+  const board = BOARDS.pico.create(pythonProgramHex(littlefs, source, files, true));
+  const debug = new CodeDebugger(board, pythonDebugInfo(source, files));
   const output = { text: '' };
   board.onSerialOutput((byte) => (output.text += String.fromCharCode(byte)));
   return { board, debug, output };
@@ -31,12 +31,15 @@ function untilPaused(debug: CodeDebugger, seconds = 2) {
   expect(debug.mode).toBe('paused');
 }
 
-/** Where `count` steps (or Step overs, or Step outs) pause: each line, and how deep in main.py's calls it is. */
+/**
+ * Where `count` steps (or Step overs, or Step outs) pause: each line, and how deep in the program's calls it is; in
+ * another file than main.py, its name too.
+ */
 function stepping(debug: CodeDebugger, board: { callDepth: number }, count: number, how = () => debug.step()) {
   return Array.from({ length: count }, () => {
     how();
     untilPaused(debug);
-    return `${debug.current}@${board.callDepth}`;
+    return `${debug.currentFile ? `${debug.currentFile}:` : ''}${debug.current}@${board.callDepth}`;
   });
 }
 
@@ -184,6 +187,62 @@ for batch in range(5):
     const times = output.text.split('\r\n').filter((line) => /^\d+$/.test(line)).map(Number);
     expect(times).toHaveLength(5);
     expect(Math.max(...times)).toBeLessThan(1.2 * Math.min(...times));
+  });
+});
+
+// Roadmap week 60.
+describe('stepping into the user’s own files', () => {
+  const MAIN = `import lights
+import time
+count = 0
+while True:
+    count = lights.blink(count)
+    time.sleep(0.05)
+`;
+  const LIGHTS = [
+    {
+      name: 'lights.py',
+      text: `from machine import Pin
+led = Pin(25, Pin.OUT)
+blinks = 0
+
+def blink(times):
+    global blinks
+    led.toggle()
+    blinks += 1
+    return times + 1
+`,
+    },
+  ];
+
+  test('Step goes into a function in another file, and back', () => {
+    const { board, debug } = debugging(MAIN, LIGHTS);
+    debug.breakpoints = new Set([5]);
+    untilPaused(debug);
+    expect([debug.currentFile, debug.current, board.callDepth]).toEqual([null, 5, 1]);
+    expect(stepping(debug, board, 7)).toEqual([
+      'lights.py:7@2', 'lights.py:8@2', 'lights.py:9@2', '6@1', '4@1', '5@1', 'lights.py:7@2',
+    ]);
+    expect(stepping(debug, board, 1, () => debug.stepOut())).toEqual(['6@1']);
+  });
+
+  test('a breakpoint in another file pauses there, and the watch shows its globals by its name', () => {
+    const { debug } = debugging(MAIN, LIGHTS);
+    debug.fileBreakpoints = new Map([['lights.py', new Set([8])]]);
+    untilPaused(debug);
+    expect([debug.currentFile, debug.current]).toEqual(['lights.py', 8]);
+    expect(debug.readWatch().globals).toEqual([
+      { name: 'count', value: '0' },
+      { name: 'lights.led', value: 'Pin(GPIO25, mode=OUT)' },
+      { name: 'lights.blinks', value: '0' },
+    ]);
+    debug.resume();
+    untilPaused(debug);
+    expect(debug.readWatch().globals).toEqual([
+      { name: 'count', value: '1' },
+      { name: 'lights.led', value: 'Pin(GPIO25, mode=OUT)' },
+      { name: 'lights.blinks', value: '1' },
+    ]);
   });
 });
 

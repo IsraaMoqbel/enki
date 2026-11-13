@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BoardId } from '../../shared/compileApi';
+import type { ProgramFile } from '../../shared/programFiles';
 import { wiringKey } from '../parts/partTypes';
 import type { PartConfig, PartOutput } from '../parts/types';
 import type { PinLevel } from './board';
@@ -24,8 +25,8 @@ export interface Program {
   hex: string;
   /** For programs made from a flowchart in debug mode. */
   debug?: DebugInfo;
-  /** For typed code compiled for the debugger: the code, where its lines are, and its variables. */
-  code?: CodeDebugInfo & { source: string };
+  /** For typed code compiled for the debugger: the code and the user's files, where its lines are, and its variables. */
+  code?: CodeDebugInfo & { source: string; files: readonly ProgramFile[] };
   /** Typed code that only fits the chip compiled as usual, so it runs without the debugger. */
   tooBigToDebug?: boolean;
 }
@@ -36,6 +37,8 @@ export interface DebugState {
   current: string | null;
   /** The line running now, or about to run when paused, in typed code. */
   line: number | null;
+  /** The file of the user's own that `line` is in, or null for the program's own. */
+  file: string | null;
   /** Whether typed code is in a function its own code called, which Step out can return from. */
   canStepOut: boolean;
   /** Typed code's variables. */
@@ -84,8 +87,8 @@ export interface MouseView {
  * Runs `program` in real time with `parts` connected, from reset each time a new program object is passed. Null stops it.
  * Adding, removing or moving parts rewires them without restarting the program. Programs with debug info can be
  * paused, stepped block by block or line by line (a step runs at the browser's full speed), and stopped at
- * `breakpoints` (block ids) or `lineBreakpoints`. What
- * the program sends from each serial port collects in `serial`, by the port's number (serialPorts), which stays after
+ * `breakpoints` (block ids), or at `lineBreakpoints` in the program's own file and `fileBreakpoints` in the user's
+ * others. What the program sends from each serial port collects in `serial`, by the port's number (serialPorts), which stays after
  * it stops and empties when the next program starts. Likewise `keyboard` and `mouse`: what a board that's a USB keyboard or mouse has typed, and where it
  * put the pointer, or null if it isn't one. A board with a data EEPROM gets its own from `eeproms`, by board, which
  * programs write to and the next program on the board starts with; one the map hasn't got starts erased.
@@ -95,6 +98,7 @@ export function useCircuit(
   parts: readonly PartConfig[],
   breakpoints: ReadonlySet<string>,
   lineBreakpoints: ReadonlySet<number>,
+  fileBreakpoints: ReadonlyMap<string, ReadonlySet<number>>,
   eeproms: Map<BoardId, Uint8Array>,
 ) {
   const [frame, setFrame] = useState<Frame>(STOPPED);
@@ -106,10 +110,10 @@ export function useCircuit(
   const serialChanged = useRef(false);
   const circuit = useRef<Circuit | null>(null);
   const debuggerRef = useRef<FlowchartDebugger | CodeDebugger | null>(null);
-  const latest = useRef({ parts, breakpoints, lineBreakpoints });
+  const latest = useRef({ parts, breakpoints, lineBreakpoints, fileBreakpoints });
 
   useEffect(() => {
-    latest.current = { parts, breakpoints, lineBreakpoints };
+    latest.current = { parts, breakpoints, lineBreakpoints, fileBreakpoints };
     if (debuggerRef.current) setBreakpoints(debuggerRef.current, latest.current);
   });
 
@@ -177,6 +181,7 @@ export function useCircuit(
           mode: debug.mode,
           current: debug instanceof FlowchartDebugger ? debug.current : null,
           line: debug instanceof CodeDebugger ? debug.current : null,
+          file: debug instanceof CodeDebugger ? debug.currentFile : null,
           canStepOut: debug instanceof CodeDebugger && debug.canStepOut,
           watch: debug instanceof CodeDebugger ? debug.readWatch() : null,
           variables: debug instanceof FlowchartDebugger ? debug.readVariables() : {},
@@ -233,8 +238,15 @@ export function useCircuit(
 
 function setBreakpoints(
   debug: FlowchartDebugger | CodeDebugger,
-  { breakpoints, lineBreakpoints }: { breakpoints: ReadonlySet<string>; lineBreakpoints: ReadonlySet<number> },
+  { breakpoints, lineBreakpoints, fileBreakpoints }: {
+    breakpoints: ReadonlySet<string>;
+    lineBreakpoints: ReadonlySet<number>;
+    fileBreakpoints: ReadonlyMap<string, ReadonlySet<number>>;
+  },
 ) {
   if (debug instanceof FlowchartDebugger) debug.breakpoints = breakpoints;
-  else debug.breakpoints = lineBreakpoints;
+  else {
+    debug.breakpoints = lineBreakpoints;
+    debug.fileBreakpoints = fileBreakpoints;
+  }
 }

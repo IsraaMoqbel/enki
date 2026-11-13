@@ -37,6 +37,47 @@ test('parseLines reads the sketch’s lines, in words, the last of those at one 
   ]);
 });
 
+// Roadmap week 60.
+test('parseLines reads the user’s own files’ lines too, by their folder, not a library’s file of the same name', () => {
+  const output = [
+    '/tmp/enki-x/sketch/sketch.ino:',
+    'sketch.ino                                     7               0x2b0',
+    '/tmp/enki-x/sketch/lights.cpp:',
+    'lights.cpp                                     4               0x2c0',
+    'lights.cpp                                     5               0x2c8',
+    '/tmp/enki-x/sketch/lights.h:',
+    'lights.h                                       2               0x2d0',
+    '/opt/arduino/data/packages/arduino/hardware/avr/1.8.8/libraries/Lights/lights.cpp:',
+    'lights.cpp                                    12               0x400',
+    '/tmp/enki-x/sketch/other.cpp:',
+    'other.cpp                                      1               0x500',
+  ].join('\n');
+  expect(parseLines(output, ['lights.cpp', 'lights.h'])).toEqual([
+    { address: 0x158, line: 7 },
+    { address: 0x160, line: 4, file: 'lights.cpp' },
+    { address: 0x164, line: 5, file: 'lights.cpp' },
+    { address: 0x168, line: 2, file: 'lights.h' },
+  ]);
+});
+
+test('parsePicLines reads the user’s own C files’ lines too, but not Enki’s library’s', () => {
+  const listing = [
+    '                                           ;	.line	13; "sketch.c"	blink(2);',
+    '0000d5   1683     bsf     0x03, 0x5        ',
+    '                                           ;	.line	4; "lights.c"	PORTB = times;',
+    '0000f1   01af     clrf    0x2f             ',
+    '                                           ;	.line	9; "delay.c"	while (--count);',
+    '000120   0b8c     decfsz  0x0c, 0x1        ',
+    '                                           ;	.line	5; lights.c	return times + 1;',
+    '000130   0b8c     decfsz  0x0c, 0x1        ',
+  ].join('\n');
+  expect(parsePicLines(listing, ['lights.c', 'lights.h'])).toEqual([
+    { address: 0xd5, line: 13 },
+    { address: 0xf1, line: 4, file: 'lights.c' },
+    { address: 0x130, line: 5, file: 'lights.c' },
+  ]);
+});
+
 test('parsePicLines gives each line the first instruction after its note, on both of SDCC’s PIC ports', () => {
   // A PIC16's listing, with word addresses: line 4 has no instruction before line 6's note.
   const pic16 = [

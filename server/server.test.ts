@@ -1612,13 +1612,23 @@ void main(void) {
       ]);
     });
 
-    test('debugging steps through the program itself, and runs a function in a file of its own as it runs a library’s', async () => {
-      const { debug, lines, untilPaused, step } = await debugCode(boardId, source, [], 5, files());
-      expect(Math.max(...lines.map(({ line }) => line))).toBeLessThanOrEqual(source.split('\n').length);
+    // Roadmap week 60.
+    test('debugging steps into a function in a file of its own, out of it, and stops at a breakpoint there', async () => {
+      const { debug, lines, untilPaused, step, stepOut } = await debugCode(boardId, source, [], 5, files());
+      const [file, text] = [files()[1].name, files()[1].text];
+      expect(new Set(lines.map((line) => line.file))).toEqual(new Set([undefined, file]));
       debug.breakpoints = new Set([lineWith(source, 'flash(')]);
       expect(untilPaused()).toBe(lineWith(source, 'flash('));
-      expect(step()).toBe(lineWith(source, 'flashes++'));
+      // Into flash(): at its opening line, or its first statement.
+      const into = step();
+      expect(debug.currentFile).toBe(file);
+      expect([lineWith(text, 'void flash'), lineWith(text, on)]).toContain(into);
+      expect([stepOut(), debug.currentFile]).toEqual([lineWith(source, 'flashes++'), null]);
       expect(watched(debug).globals.flashes).toBe('0');
+      debug.breakpoints = new Set();
+      debug.fileBreakpoints = new Map([[file, new Set([lineWith(text, off)])]]);
+      debug.resume();
+      expect([untilPaused(), debug.currentFile]).toEqual([lineWith(text, off), file]);
     });
   });
 

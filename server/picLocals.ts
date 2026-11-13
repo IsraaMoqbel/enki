@@ -27,7 +27,8 @@ interface Noted {
  * A local's value is readable where the program pauses, at the start of one of its lines (`lines`), when it was put in
  * its registers before the instructions there and is used from them on, so a function's parameters aren't at its
  * opening line, which receives them. Addresses are in the units of the chip's program counter, as `lines`: words on a
- * PIC16, bytes on a PIC18.
+ * PIC16, bytes on a PIC18. Those are the program's own file's, sketch.c; for another of its C files, `unit` is its
+ * name without .c, which SDCC's files and gplink's map name it by, as `lights.dumprassgn` and `S_lights__blink`.
  */
 export function parsePicFunctions(
   dump: string,
@@ -35,9 +36,11 @@ export function parsePicFunctions(
   map: string,
   lines: readonly LineAddress[],
   pic18: boolean,
+  unit = 'sketch',
 ): SketchFunction[] {
   const addresses = new Map<string, number>();
-  for (const [, name, address] of map.matchAll(/^\s*(\S+)\s+0x([0-9a-f]+)\s+data\s+(?:static|extern)\s+sketch\.asm\s*$/gm)) {
+  const data = new RegExp(`^\\s*(\\S+)\\s+0x([0-9a-f]+)\\s+data\\s+(?:static|extern)\\s+${unit}\\.asm\\s*$`, 'gm');
+  for (const [, name, address] of map.matchAll(data)) {
     addresses.set(name, Number.parseInt(address, 16));
   }
   const named = new Map<string, string>();
@@ -46,14 +49,17 @@ export function parsePicFunctions(
   }
   const registerAddress = (register: string) => addresses.get(pic18 ? register : (named.get(register) ?? ''));
 
-  const instructions = [...dump.matchAll(/^sketch\.c\(l(\d+):s(\d+):[^)]*\)\t(.*)$/gm)].map(([, line, seq, text]) => ({
+  const lineNotes = new RegExp(`^${unit}\\.c\\(l(\\d+):s(\\d+):[^)]*\\)\\t(.*)$`, 'gm');
+  const instructions = [...dump.matchAll(lineNotes)].map(([, line, seq, text]) => ({
     line: Number(line),
     seq: Number(seq),
     text,
   }));
 
   const functions: SketchFunction[] = [];
-  const sections = map.matchAll(/^\s*S_sketch__(\w+)\s+code\s+0x([0-9a-f]+)\s+program\s+0x([0-9a-f]+)\s*$/gm);
+  const sections = map.matchAll(
+    new RegExp(`^\\s*S_${unit}__(\\w+)\\s+code\\s+0x([0-9a-f]+)\\s+program\\s+0x([0-9a-f]+)\\s*$`, 'gm'),
+  );
   for (const [, name, start, size] of new Map([...sections].map((section) => [section[1], section])).values()) {
     const from = Number.parseInt(start, 16);
     const to = from + Number.parseInt(size, 16) / (pic18 ? 1 : 2);
