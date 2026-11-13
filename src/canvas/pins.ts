@@ -4,7 +4,7 @@ import { partPins } from '../parts/partTypes';
 import type { PartConfig, PartKind, Point } from '../parts/types';
 import type { PinName } from '../sim/board';
 import type { BoardModel } from '../sim/boards';
-import { boardSize, frameSize, pictureOffset } from './layout';
+import { boardSize, frameSize, pictureOffset, type Rect } from './layout';
 import type { WireEnds } from './routing';
 
 // Where wires meet pins on the canvas. A pin's spot is where its wire ends, and the way the wire leaves it.
@@ -153,8 +153,9 @@ export interface CanvasWire {
   pin: PinName;
   /** An LCD's wire to SDA or SCL, which comes with it being on I2C, so it can't be unplugged. */
   fixed: boolean;
-  /** Its place among the part's pins facing the same way (see WireEnds.step). */
+  /** Its place among the part's pins facing the same way, and how many they are (see WireEnds.step). */
   step: number;
+  steps: number;
 }
 
 /**
@@ -177,7 +178,7 @@ export function wiresOf(
       const name = `${part.name}’s ${partPin.label === 'Pin' ? 'pin' : partPin.label}`;
       const key = `${part.id} ${partPin.id}`;
       const from = spots.get(partPin.id)!;
-      wires.push({ key, part, pinId: partPin.id, name, from, to, pin, fixed: false, step: steps.get(partPin.id)! });
+      wires.push({ key, part, pinId: partPin.id, name, from, to, pin, fixed: false, ...steps.get(partPin.id)! });
     }
     if (usesI2c(part) && i2c) {
       const spots = i2cPinSpots(part);
@@ -185,7 +186,8 @@ export function wiresOf(
         const to = boardSpots.get(i2c[id]);
         const name = `${part.name}’s ${id.toUpperCase()}`;
         const key = `${part.id} ${id}`;
-        if (to) wires.push({ key, part, pinId: id, name, from: spots[id], to, pin: i2c[id], fixed: true, step });
+        if (!to) return;
+        wires.push({ key, part, pinId: id, name, from: spots[id], to, pin: i2c[id], fixed: true, step, steps: 2 });
       });
     }
   }
@@ -194,20 +196,28 @@ export function wiresOf(
 
 /** What routeWires needs of a wire. */
 export function wireEnds(wire: CanvasWire): WireEnds {
-  return { board: wire.to, part: wire.from, frame: { ...wire.part.at!, ...frameSize(wire.part.kind) }, step: wire.step };
+  const { to, from, part, step, steps } = wire;
+  return { board: to, part: from, frame: partFrame(part), step, steps };
+}
+
+/** The part's frame on the canvas, at its position. */
+export function partFrame(part: PartConfig): Rect {
+  return { ...(part.at ?? { x: 0, y: 0 }), ...frameSize(part.kind) };
 }
 
 /**
- * Each pin's place among the part's pins that face the same way, by pin id: from the left for pins facing up or down,
- * from the top for the others. Wires to pins further along turn further from the part, so they don't cross on the
- * way in.
+ * Each pin's place among the part's pins that face the same way, and how many they are, by pin id: from the left for
+ * pins facing up or down, from the top for the others. Wires to pins further along turn further from the part, so
+ * they don't cross on the way in.
  */
-function stepsOf(spots: ReadonlyMap<string, PinSpot>): Map<string, number> {
-  const steps = new Map<string, number>();
+function stepsOf(spots: ReadonlyMap<string, PinSpot>): Map<string, { step: number; steps: number }> {
+  const steps = new Map<string, { step: number; steps: number }>();
   for (const side of ['up', 'down', 'left', 'right'] as const) {
     const facing = [...spots].filter(([, spot]) => spot.side === side);
     const along = (spot: PinSpot) => (side === 'up' || side === 'down' ? spot.x : spot.y);
-    facing.sort(([, a], [, b]) => along(a) - along(b)).forEach(([id], step) => steps.set(id, step));
+    facing
+      .sort(([, a], [, b]) => along(a) - along(b))
+      .forEach(([id], step) => steps.set(id, { step, steps: facing.length }));
   }
   return steps;
 }

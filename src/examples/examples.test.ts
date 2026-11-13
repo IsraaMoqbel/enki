@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import { BOARD_IDS } from '../../shared/compileApi';
 import { boardSize, placeParts } from '../canvas/layout';
-import { boardPinSpots, wireEnds, wiresOf } from '../canvas/pins';
-import { aroundBoard, routeWires } from '../canvas/routing';
+import { boardPinSpots } from '../canvas/pins';
+import { aroundBoard } from '../canvas/routing';
+import { behind, routed } from '../canvas/testRoutes';
 import { validateChart } from '../flowchart/validate';
 import { usesI2c } from '../parts/lcd';
 import { boardPinsUsed, isWired, partPins } from '../parts/partTypes';
@@ -40,16 +41,19 @@ describe.each(onBoards)('%s on the %s', (_name, id, example) => {
     expect(code).toContain({ c: 'void main(void)', arduino: 'void setup()', python: 'from machine import' }[board.language]);
   });
 
-  // Roadmap week 31.
-  test('it opens wired, its parts placed round the board in the order of their pins, and no wire crosses the board', () => {
+  // Roadmap weeks 31 and 55.
+  test('it opens wired, its parts placed round the board in the order of their pins, its wires round the parts', () => {
     const spots = boardPinSpots(board);
     const size = boardSize(board);
     const rank = (part: (typeof parts)[number]) => aroundBoard(spots.get(boardPinsUsed(part, board)[0])!, size);
     const placed = placeParts(parts, size, rank);
-    const wires = wiresOf(placed, spots, board.i2c);
+    const wires = routed(board, placed);
     const count = parts.reduce((sum, part) => sum + (usesI2c(part) ? 2 : partPins(part).length), 0);
     expect(parts.every(isWired)).toBe(true);
     expect(wires).toHaveLength(count);
-    expect(routeWires(wires.map(wireEnds), size).filter((route) => !route)).toEqual([]);
+    for (const { wire, route } of wires) {
+      expect(route, wire.key).not.toBeNull();
+      expect(behind(route!, placed, wire.part), wire.key).toEqual([]);
+    }
   });
 });

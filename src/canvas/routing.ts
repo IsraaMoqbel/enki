@@ -1,17 +1,38 @@
 import type { Point } from '../parts/types';
 import type { Rect, Size } from './layout';
+import { cheapestPath } from './paths';
 import type { PinSpot, Side } from './pins';
 
-// How wires run on the canvas: out of the board pin to a lane around the board, along the lane to the side the part
-// is on, then across to the part and into its pin, in straight lines with rounded bends. Each wire has a lane of its
-// own, so wires side by side don't overlap, and wires from pins nearer the side they go to run nearer the board.
+// How wires run on the canvas: out of the board pin to a lane around the board, then by the cheapest way to the
+// part's pin that keeps out of the board's lane and every part, in straight lines with rounded bends. Each wire has a
+// lane of its own, so wires side by side don't overlap, and wires from pins nearer the side they go to run nearer the
+// board. The cheapest way is the shortest, with each bend costing as much as some length of wire, and wire on top of
+// another's costing more; of ways that cost the same, the one nearest the board wins, so a wire keeps to its lane
+// until it turns to the part, as a wire laid by hand would.
 
-/** How far out from the board the first lane is, and how far apart lanes are. */
+/** How far out from the board the first lane is, and how far apart lanes are, and wires going round a part. */
 const LANE_START = 10;
 const LANE_GAP = 6;
 /** How far out from a part's frame a wire turns to its pin, and how much farther for each of the part's next pins. */
 const PART_CLEARANCE = 8;
 const PART_STEP = 5;
+/**
+ * How far wires keep from the frames of parts other than their own, and from their own, which a wire may have to go
+ * round to reach its pin. Where there's no way that far from the parts, they keep just off them (TIGHT).
+ */
+const CLEARANCE = 5;
+const OWN_CLEARANCE = 4;
+const TIGHT = 1;
+/** What a bend costs, as a length of wire; and each pixel of wire on top of another's, besides its length. */
+const BEND_COST = 20;
+const OVERLAP_COST = 2;
+/**
+ * How near two wires along the same line are on top of each other. Wires apart on purpose, in lanes or turning to a
+ * part's pins, can be nearer than their lines are wide where there's little room, but never as near as this.
+ */
+const OVERLAP = 1;
+/** What each pixel of wire costs for each pixel it is from the board: too little to matter, but for breaking a tie. */
+const NEAR_BOARD = 1e-6;
 
 export interface WireEnds {
   /** The board pin's spot, on the board's picture, whose top left corner is at (0, 0). */
@@ -22,6 +43,8 @@ export interface WireEnds {
   frame: Rect;
   /** The pin's place among the part's pins facing the same way, from the left or the top (0 for the first). */
   step: number;
+  /** How many of the part's pins face that way. */
+  steps: number;
 }
 
 type Walk = 'clockwise' | 'anticlockwise' | 'none';
@@ -45,9 +68,38 @@ function exitPoint(spot: PinSpot, lane: Rect): Point {
   }
 }
 
+/** How far `rect` is in front of `frame`'s side that faces `side` (beyond it, and across from it), or Infinity. */
+function inFront(frame: Rect, rect: Rect, side: Side): number {
+  const facing =
+    side === 'up' || side === 'down'
+      ? rect.x < frame.x + frame.width && rect.x + rect.width > frame.x
+      : rect.y < frame.y + frame.height && rect.y + rect.height > frame.y;
+  if (!facing) return Infinity;
+  const gap = {
+    up: frame.y - (rect.y + rect.height),
+    down: rect.y - (frame.y + frame.height),
+    left: frame.x - (rect.x + rect.width),
+    right: rect.x - (frame.x + frame.width),
+  }[side];
+  return gap >= 0 ? gap : Infinity;
+}
+
+/**
+ * How far out from the part's frame the wire turns to its pin: farther for each of the part's next pins, so their
+ * wires don't cross on the way in, but nearer together where another part is too near for them all, so they turn
+ * before they reach it (`clearance` from it).
+ */
+function approachDistance({ part, frame, step, steps }: WireEnds, others: readonly Rect[], clearance: number): number {
+  const room = Math.min(...others.map((rect) => inFront(frame, rect, part.side))) - clearance - 1;
+  const fits = PART_CLEARANCE + (steps - 1) * PART_STEP <= room;
+  if (fits || room <= OWN_CLEARANCE) return PART_CLEARANCE + step * PART_STEP;
+  return OWN_CLEARANCE + ((room - OWN_CLEARANCE) * (step + 1)) / steps;
+}
+
 /** Where a wire turns towards the part's pin: out from its frame, the way the pin faces. */
-function approachPoint({ part, frame, step }: WireEnds): Point {
-  const out = PART_CLEARANCE + step * PART_STEP;
+function approachPoint(wire: WireEnds, others: readonly Rect[], clearance: number): Point {
+  const { part, frame } = wire;
+  const out = approachDistance(wire, others, clearance);
   switch (part.side) {
     case 'up':
       return { x: part.x, y: frame.y - out };
@@ -109,35 +161,75 @@ function walkRound(from: Point, fromSide: Side, to: Point, toSide: Side, lane: R
   return { walk: goClockwise ? 'clockwise' : 'anticlockwise', corners: corners.map((corner) => corner.point) };
 }
 
-/** Whether the line from `a` to `b` (across or up and down) passes through the inside of `rect`. */
-function crosses(a: Point, b: Point, rect: Rect): boolean {
-  const [left, right] = [Math.min(a.x, b.x), Math.max(a.x, b.x)];
-  const [top, bottom] = [Math.min(a.y, b.y), Math.max(a.y, b.y)];
-  return left < rect.x + rect.width && right > rect.x && top < rect.y + rect.height && bottom > rect.y;
+const OPPOSITE: Record<Side, Side> = { up: 'down', down: 'up', left: 'right', right: 'left' };
+
+/** `rect` grown by `by` on every side. */
+function grow(rect: Rect, by: number): Rect {
+  return { x: rect.x - by, y: rect.y - by, width: rect.width + 2 * by, height: rect.height + 2 * by };
 }
 
-/** The points a wire `out` from the board passes, from the board pin to the part pin, or null if it can't be routed. */
-function route(wire: WireEnds, board: Size, out: number): Point[] | null {
+/** How far `point` is from the board. */
+function fromBoard(point: Point, board: Size): number {
+  const dx = Math.max(-point.x, 0, point.x - board.width);
+  const dy = Math.max(-point.y, 0, point.y - board.height);
+  return Math.hypot(dx, dy);
+}
+
+/**
+ * The points a wire `out` from the board passes, from the board pin to the part pin, keeping out of the lanes nearer
+ * the board and `clearance` from the `others` parts' frames; or null if there's no way.
+ */
+function route(wire: WireEnds, board: Size, out: number, others: readonly Rect[], taken: Taken, clearance: number) {
   const lane = around(board, out);
-  const exit = exitPoint(wire.board, lane);
-  const approach = approachPoint(wire);
-  const side = facingSide(approach, lane);
-  if (!side) return null;
-  const turn = edgePoint(approach, side, lane);
-  const { corners } = walkRound(exit, wire.board.side, turn, side, lane);
-  // From the lane to the part: straight out from the board, then across to the approach point, unless that goes
-  // through the part.
-  const away = side === 'left' || side === 'right' ? { x: approach.x, y: turn.y } : { x: turn.x, y: approach.y };
-  const across = side === 'left' || side === 'right' ? { x: turn.x, y: approach.y } : { x: approach.x, y: turn.y };
-  const { x, y, width, height } = wire.frame;
-  const inner = { x: x + 1, y: y + 1, width: width - 2, height: height - 2 };
-  const bend = crosses(turn, away, inner) || crosses(away, approach, inner) ? across : away;
+  const goal = approachPoint(wire, [...others, around(board, LANE_START)], clearance);
+  const keepOut = [lane, grow(wire.frame, OWN_CLEARANCE), ...others.map((rect) => grow(rect, clearance))];
+  // Lines a lane's width out from each, so a wire can run beside another round them.
+  const beside = (from: number, to: number) => [from - LANE_GAP, from - 2 * LANE_GAP, to + LANE_GAP, to + 2 * LANE_GAP];
+  const path = cheapestPath({
+    start: exitPoint(wire.board, lane),
+    startSide: wire.board.side,
+    goal,
+    goalSide: OPPOSITE[wire.part.side],
+    keepOut,
+    xs: keepOut.flatMap((rect) => beside(rect.x, rect.x + rect.width)),
+    ys: keepOut.flatMap((rect) => beside(rect.y, rect.y + rect.height)),
+    bend: BEND_COST,
+    extra: (vertical, at, from, to) => {
+      const middle = vertical ? { x: at, y: (from + to) / 2 } : { x: (from + to) / 2, y: at };
+      return taken.along(vertical, at, from, to) * OVERLAP_COST + (to - from) * fromBoard(middle, board) * NEAR_BOARD;
+    },
+  });
+  if (!path) return null;
   const ends = [wire.board, wire.part].map(({ x, y }) => ({ x, y }));
-  const points = simplify([ends[0], exit, ...corners, turn, bend, approach, ends[1]]);
-  // Only the ends may be on the board: its pin's, out to the lane.
-  const onBoard = { x: 0, y: 0, ...board };
-  for (let i = 1; i < points.length - 1; i++) if (crosses(points[i], points[i + 1], onBoard)) return null;
-  return points;
+  return simplify([ends[0], ...path, ends[1]]);
+}
+
+/** The lines wires already run along, so the next ones keep off them. */
+class Taken {
+  /** Each line's start and end along it, by which way it runs and where it is across, to the pixel. */
+  private readonly lines = new Map<string, [at: number, from: number, to: number][]>();
+
+  add(points: readonly Point[]): void {
+    for (let i = 1; i < points.length; i++) {
+      const [a, b] = [points[i - 1], points[i]];
+      const vertical = a.x === b.x;
+      if (!vertical && a.y !== b.y) continue;
+      const [at, from, to] = vertical ? [a.x, a.y, b.y] : [a.y, a.x, b.x];
+      const id = `${vertical} ${Math.round(at)}`;
+      this.lines.set(id, [...(this.lines.get(id) ?? []), [at, Math.min(from, to), Math.max(from, to)]]);
+    }
+  }
+
+  /** How much of the line at `at`, from `from` to `to`, runs on top of lines already taken. */
+  along(vertical: boolean, at: number, from: number, to: number): number {
+    let length = 0;
+    for (let near = Math.round(at) - OVERLAP; near <= Math.round(at) + OVERLAP; near++) {
+      for (const line of this.lines.get(`${vertical} ${near}`) ?? []) {
+        if (Math.abs(line[0] - at) < OVERLAP) length += Math.max(0, Math.min(to, line[2]) - Math.max(from, line[1]));
+      }
+    }
+    return length;
+  }
 }
 
 /** The points without repeats, and without those in the middle of a straight line. */
@@ -165,17 +257,22 @@ function roomTo(point: Point, side: Side, board: Size): number {
 }
 
 /**
- * The points each wire passes, in order, or null for a wire that can't go round the board (a part on the board, or
- * too near it), which is drawn straight instead. Wires leaving the same side of the board for the same way round get
- * lanes in order: the one whose pin is nearest the corner they turn at runs nearest the board. Lanes are closer
- * together where a part is too near the board for them all.
+ * The points each wire passes, in order, or null for a wire that can't go round the board (from a part on the board,
+ * or too near it), which is drawn straight instead. Wires keep out of the frames of `parts` (all of them, wired or
+ * not), their own included but for the last line into the pin, unless a part is in the way of the pin, too near it
+ * for a wire to pass: then the wire goes round the board alone, behind that part. Wires leaving the same side of the
+ * board for the same way round get lanes in order: the one whose pin is nearest the corner they turn at runs nearest
+ * the board. Lanes are closer together where a part is too near the board for them all. Wires are routed in order,
+ * each keeping off the ones before it where it can.
  */
-export function routeWires(wires: readonly WireEnds[], board: Size): (Point[] | null)[] {
+export function routeWires(wires: readonly WireEnds[], board: Size, parts: readonly Rect[] = []): (Point[] | null)[] {
   const first = around(board, LANE_START);
+  const same = (a: Rect, b: Rect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+  const others = wires.map((wire) => parts.filter((rect) => !same(rect, wire.frame)));
   const groups = new Map<string, { index: number; distance: number; room: number }[]>();
   wires.forEach((wire, index) => {
     const exit = exitPoint(wire.board, first);
-    const approach = approachPoint(wire);
+    const approach = approachPoint(wire, [...others[index], first], CLEARANCE);
     const side = facingSide(approach, first);
     if (!side) return;
     const turn = edgePoint(approach, side, first);
@@ -185,13 +282,29 @@ export function routeWires(wires: readonly WireEnds[], board: Size): (Point[] | 
     const distance = Math.abs(towards.x - exit.x) + Math.abs(towards.y - exit.y);
     groups.set(key, [...(groups.get(key) ?? []), { index, distance, room: roomTo(approach, side, board) - 1 }]);
   });
+  // Lanes stay clear of the parts across from the board's sides, as well as turning before their own parts.
+  const onBoard = { x: 0, y: 0, ...board };
+  const sides = ['up', 'down', 'left', 'right'] as const;
+  const clear = Math.min(...parts.flatMap((rect) => sides.map((side) => inFront(onBoard, rect, side)))) - CLEARANCE - 1;
   const outs = new Map<number, number>();
   for (const group of groups.values()) {
-    const room = Math.min(...group.map((wire) => wire.room));
-    const gap = group.length > 1 ? Math.min(LANE_GAP, (room - LANE_START) / (group.length - 1)) : LANE_GAP;
-    group.sort((a, b) => a.distance - b.distance).forEach(({ index }, lane) => outs.set(index, LANE_START + lane * gap));
+    const room = Math.min(clear, ...group.map((wire) => wire.room));
+    const gap = group.length > 1 ? Math.max(0, Math.min(LANE_GAP, (room - LANE_START) / (group.length - 1))) : 0;
+    group.sort((a, b) => a.distance - b.distance);
+    group.forEach(({ index }, lane) => outs.set(index, LANE_START + lane * gap));
   }
-  return wires.map((wire, index) => (outs.has(index) ? route(wire, board, outs.get(index)!) : null));
+  const taken = new Taken();
+  return wires.map((wire, index) => {
+    const out = outs.get(index);
+    if (out === undefined) return null;
+    // Failing a way round the parts, it goes round the board alone, behind the part in its way.
+    const points =
+      route(wire, board, out, others[index], taken, CLEARANCE) ??
+      route(wire, board, out, others[index], taken, TIGHT) ??
+      route(wire, board, out, [], taken, TIGHT);
+    if (points) taken.add(points);
+    return points;
+  });
 }
 
 /** The points as an SVG path of straight lines, with each bend rounded. */

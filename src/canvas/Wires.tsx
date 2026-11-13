@@ -13,8 +13,9 @@ import { WIRE_COLOURS, type PartConfig, type Point, type WireColour, type WireLo
 import type { PinName } from '../sim/board';
 import type { BoardModel } from '../sim/boards';
 import { bendAt, closestPair } from './bends';
-import { snap, type Size } from './layout';
-import { partPinSpots, wireEnds, wireMiddle, wirePath, wiresOf, type CanvasWire, type PinSpot } from './pins';
+import { snap, type Rect, type Size } from './layout';
+import { partFrame, partPinSpots, wireEnds, wireMiddle, wirePath, wiresOf } from './pins';
+import type { CanvasWire, PinSpot } from './pins';
 import { halfway, roundedPath, routeWires } from './routing';
 import { toolbarPlace } from './view';
 
@@ -27,7 +28,7 @@ export interface PinCheck {
 interface Props {
   /** Every part, at the position it's drawn at. */
   parts: readonly PartConfig[];
-  /** The parts' frames, drawn between the wires and the pins' dots, so wires run behind parts. */
+  /** The parts' frames, drawn between the wires and the pins' dots, so a wire bent across a part runs behind it. */
   children: ReactNode;
   boardSize: Size;
   /** The board's pins that parts can be wired to, by name. */
@@ -92,10 +93,11 @@ interface Bending {
 }
 
 /**
- * The wires between parts' pins and the board's, routed round the board (see routeWires) unless the user has bent
- * them. Each part pin has a dot to drag a wire from; it snaps to a board pin near the pointer, which says why if the
- * part's pin can't go there. A wire is dragged from a board pin the same way, to a part's pin. A wire is selected by
- * clicking it (or with Tab): its tools then give it a colour, straighten it, or unplug it, as Delete does too.
+ * The wires between parts' pins and the board's, routed round the board and the parts (see routeWires) unless the
+ * user has bent them. Each part pin has a dot to drag a wire from; it snaps to a board pin near the pointer, which
+ * says why if the part's pin can't go there. A wire is dragged from a board pin the same way, to a part's pin. A wire
+ * is selected by clicking it (or with Tab): its tools then give it a colour, straighten it, or unplug it, as Delete
+ * does too.
  * Dragging a wire bends it there, and its bends drag too; double-clicking one takes it away. A board pin that more
  * than one part uses has a ring round it.
  */
@@ -266,7 +268,7 @@ export function Wires(props: Props) {
   const draggedKey = dragging?.from === 'part' ? `${dragging.end.part.id} ${dragging.end.pinId}` : null;
   const drawn = useMemo(() => {
     const wires = wiresOf(parts, boardSpots, props.i2c).filter((wire) => wire.key !== draggedKey);
-    return drawWires(wires, props.boardSize, bending);
+    return drawWires(wires, props.boardSize, parts.filter((part) => part.at).map(partFrame), bending);
   }, [parts, boardSpots, props.i2c, props.boardSize, draggedKey, bending]);
   // Board pins to drag wires from: as big as they can be without reaching the next pin.
   const boardGrab = useMemo(() => Math.min(closestPair([...boardSpots.values()]) / 2, 8), [boardSpots]);
@@ -525,14 +527,14 @@ interface DrawnWire extends CanvasWire {
 }
 
 /**
- * Draws each wire through its bends, or else round the board (see routeWires), or straight where it can't go round,
- * as from a part on the board. The wire being bent goes through the bends being dragged.
+ * Draws each wire through its bends, or else round the board and the parts (see routeWires), or straight where it
+ * can't go round, as from a part on the board. The wire being bent goes through the bends being dragged.
  */
-function drawWires(wires: CanvasWire[], board: Size, bending: Bending | null): DrawnWire[] {
+function drawWires(wires: CanvasWire[], board: Size, frames: Rect[], bending: Bending | null): DrawnWire[] {
   const bendsOf = (wire: CanvasWire) =>
     bending?.key === wire.key ? bending.bends : wire.fixed ? undefined : wire.part.wires?.[wire.pinId]?.bends;
   const routed = wires.filter((wire) => !bendsOf(wire)?.length);
-  const routes = new Map(routeWires(routed.map(wireEnds), board).map((route, i) => [routed[i].key, route]));
+  const routes = new Map(routeWires(routed.map(wireEnds), board, frames).map((route, i) => [routed[i].key, route]));
   return wires.map((wire) => {
     const look = wire.fixed ? undefined : wire.part.wires?.[wire.pinId];
     const bends = bendsOf(wire);
