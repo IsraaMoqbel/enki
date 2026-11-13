@@ -5,7 +5,7 @@ import { Pic18Board } from '../pic18/pic18Board';
 import { emptyProgram } from '../pic18/pic18Hex';
 import { assemble as assemble18 } from '../pic18/testAssembler';
 import { PIC16F84A, PIC16F877A } from './chips';
-import { erasedEeprom } from './eeprom';
+import { erasedEeprom } from '../eeprom';
 import { PicBoard } from './picBoard';
 import { writePicHex } from './picHex';
 import { assemble } from './testAssembler';

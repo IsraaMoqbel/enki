@@ -44,9 +44,9 @@ import { BOARDS, samePin, serialPins, serialPorts } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { CodeDebugger } from '../src/sim/codeDebugger.ts';
 import { globalVariables } from '../src/sim/declarations.ts';
+import { erasedEeprom } from '../src/sim/eeprom.ts';
 import { FlowchartDebugger } from '../src/sim/flowchartDebugger.ts';
 import { pinToggleTimes } from '../src/sim/measure.ts';
-import { erasedEeprom } from '../src/sim/pic/eeprom.ts';
 import { PIC18F4550 } from '../src/sim/pic18/chips.ts';
 import { pythonProgramHex } from '../src/sim/pico/flash.ts';
 import { loadPicoForTests } from '../src/sim/pico/testAssets.ts';
@@ -1688,6 +1688,55 @@ void main(void) {
   describe.each(COMPILED_BOARD_IDS.filter((id) => BOARDS[id].language === 'arduino'))('on the %s', (boardId) => {
     const { pin, tiny } = onBoardOf(boardId);
     const ledBuiltin = tiny ? 'PB1' : pin('13');
+
+    // Roadmap week 57.
+    test('Arduino’s EEPROM library keeps what the sketch saved for its next run, and each write takes 3.4 ms', async () => {
+      const led = BOARDS[boardId].pins.find((info) => info.name === ledBuiltin)!.code;
+      const source = `#include <EEPROM.h>
+
+struct Saved {
+  int count;
+  float level;
+};
+
+void setup() {
+  Saved saved;
+  EEPROM.get(20, saved);
+  if (saved.count < 0) saved = {0, 0.5};
+  saved.count++;
+  saved.level *= 2;
+  EEPROM.put(20, saved);
+  int last = EEPROM.length() - 1;
+  EEPROM.update(last, EEPROM.read(last) - 1);
+  pinMode(${led}, OUTPUT);
+  while (!eeprom_is_ready());
+  digitalWrite(${led}, HIGH);
+  for (int i = 0; i < 10; i++) EEPROM.write(i, saved.count);
+  while (!eeprom_is_ready());
+  digitalWrite(${led}, LOW);
+}
+
+void loop() {}
+`;
+      const hex = await compile(boardId, source);
+      const eeprom = erasedEeprom(BOARDS[boardId].eepromBytes!);
+      const writing = [1, 2, 3].map(() => {
+        // Stop and Run: a new board, with the EEPROM of the last.
+        const board = BOARDS[boardId].create(hex, undefined, eeprom);
+        let [from, to] = [0, 0];
+        board.watch(ledBuiltin, (level) => {
+          if (level === 'high') from = board.timeSeconds;
+          else if (level === 'low') to = board.timeSeconds;
+        });
+        board.run(0.2);
+        return to - from;
+      });
+      const saved = new DataView(eeprom.buffer);
+      expect([saved.getInt16(20, true), saved.getFloat32(22, true)]).toEqual([3, 4]);
+      expect([...eeprom.subarray(0, 10)]).toEqual(Array(10).fill(3));
+      expect(eeprom.at(-1)).toBe(0xfc);
+      for (const seconds of writing) expect(seconds).toBeCloseTo(10 * 3.4e-3, 4);
+    });
 
     test.runIf(STARTER.boards.includes(boardId))('the starter project: the knob dims the LED and the button plays 440 Hz', async () => {
       const circuit = await runExample(boardId, STARTER);

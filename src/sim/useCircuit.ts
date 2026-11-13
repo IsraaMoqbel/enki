@@ -8,7 +8,7 @@ import { Circuit } from './circuit';
 import { CodeDebugger, type CodeDebugInfo, type CodeWatch } from './codeDebugger';
 import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue } from './flowchartDebugger';
 import type { Click } from './hid';
-import { erasedEeprom } from './pic/eeprom';
+import { erasedEeprom } from './eeprom';
 
 // After the tab was hidden, catch up at most this much chip time in one frame so the page doesn't freeze.
 const MAX_FRAME_SECONDS = 0.05;

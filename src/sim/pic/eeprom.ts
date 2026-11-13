@@ -1,3 +1,4 @@
+import { erasedEeprom } from '../eeprom';
 import type { PicCore, PicPeripheral } from './picCpu';
 
 // Section 3.0 of the PIC16F87XA datasheet (DS39582B), section 3.0 of the PIC16F84A's (DS35007) and section 7.0 of the
@@ -12,8 +13,6 @@ const WRERR = 0x08;
 const OTHER_MEMORY = 0xc0;
 /** One instruction cycle, in oscillator cycles. */
 const CYCLE = 4;
-/** What an erased byte of EEPROM reads. */
-export const ERASED = 0xff;
 
 /** Where a chip's data EEPROM is. */
 export interface EepromConfig {
@@ -36,11 +35,6 @@ export interface EepromConfig {
    * without reading. The datasheets don't say.
    */
   readsWhileWr: boolean;
-}
-
-/** A data EEPROM of `bytes` as it comes: every byte erased. */
-export function erasedEeprom(bytes: number): Uint8Array {
-  return new Uint8Array(bytes).fill(ERASED);
 }
 
 /**

@@ -17,6 +17,7 @@ import { I2cPinBus } from '../i2cPins';
 import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inputs';
 import { loadIntelHex } from '../intelHex';
 import type { AvrChip } from './chips';
+import { AvrEeprom } from './eeprom';
 import { AvrPll } from './pll';
 import { AvrSpi } from './spi';
 import { AvrTimer4 } from './timer4';
@@ -124,8 +125,11 @@ export class AvrBoard implements Board {
   /** GPIOR0, where the program reports blocks and its Waits look for SKIP_WAIT (see codegen.ts). */
   private readonly reportRegister: number;
 
-  /** `random` makes pins with nothing holding them float (see BoardModel.create); without it, they're at 0 V. */
-  constructor(spec: AvrBoardSpec, hex: string, random: (() => number) | null = null) {
+  /**
+   * `random` makes pins with nothing holding them float (see BoardModel.create); without it, they're at 0 V. The data
+   * EEPROM is `eeprom`, which the program writes to, or else erased.
+   */
+  constructor(spec: AvrBoardSpec, hex: string, random: (() => number) | null = null, eeprom?: Uint8Array) {
     const { chip } = spec;
     const flash = new Uint16Array(chip.flashBytes / 2);
     loadIntelHex(hex, new Uint8Array(flash.buffer));
@@ -144,6 +148,7 @@ export class AvrBoard implements Board {
     if (chip.attinyTimer1) new ATtinyTimer1(this.cpu, chip.attinyTimer1);
     if (chip.timer4) new AvrTimer4(this.cpu, chip.timer4);
     if (chip.pll) new AvrPll(this.cpu, chip.pll);
+    new AvrEeprom(this.cpu, spec.clockHz, chip.eeprom, eeprom);
     this.adc = new AVRADC(this.cpu, chip.adc);
     if (chip.adcMux5Bit !== undefined) moveMux5(this.cpu, chip.adc, chip.adcMux5Bit);
     if (chip.twi) {

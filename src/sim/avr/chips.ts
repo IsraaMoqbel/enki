@@ -34,6 +34,7 @@ import {
   type TWIConfig,
 } from 'avr8js';
 
+import type { AvrEepromConfig } from './eeprom';
 import type { PllConfig } from './pll';
 import type { Timer4Config } from './timer4';
 import type { UsbConfig } from './usb';
@@ -96,7 +97,12 @@ export interface AvrChip {
   usb?: UsbConfig;
   /** Data addresses of GPIOR0, GPIOR1 and GPIOR2, which the flowchart debugger uses (see avrBoard.ts). */
   gpior: [number, number, number];
+  /** The data EEPROM (see eeprom.ts). */
+  eeprom: AvrEepromConfig;
 }
+
+/** The ATmegas' EEPROM registers, from EECR at I/O address 0x1F. */
+const ATMEGA_EEPROM_REGISTERS = { EECR: 0x3f, EEDR: 0x40, EEARL: 0x41, EEARH: 0x42 };
 
 /** avr8js's built-in configurations are for the ATmega328P. */
 export const ATMEGA328P: AvrChip = {
@@ -111,6 +117,8 @@ export const ATMEGA328P: AvrChip = {
   spiPins: { sck: 5, mosi: 3, miso: 4 },
   usarts: { 0: usart0Config },
   gpior: [0x3e, 0x4a, 0x4b],
+  // EE READY is vector 22, two words each.
+  eeprom: { bytes: 1024, ...ATMEGA_EEPROM_REGISTERS, readyInterrupt: 22 * 2 },
 };
 
 // ATtiny85 values come from avr-libc's iotnx5.h and the datasheet. Its I/O registers sit at I/O address + 0x20 in
@@ -196,6 +204,8 @@ export const ATTINY85: AvrChip = {
     pins: { input: 0, output: 1, clock: 2 },
   },
   gpior: [0x31, 0x32, 0x33],
+  // EECR is at I/O address 0x1C; EE READY is vector 6.
+  eeprom: { bytes: 512, EECR: 0x3c, EEDR: 0x3d, EEARL: 0x3e, EEARH: 0x3f, readyInterrupt: 6 },
 };
 
 // ATmega2560 values come from avr-libc's iomxx0_1.h and the datasheet.
@@ -330,6 +340,7 @@ export const ATMEGA2560: AvrChip = {
   // USART0 has the ATmega328P's registers. Serial1, Serial2 and Serial3 are on pins 18 and 19, 16 and 17, and 14 and 15.
   usarts: { 0: usart(0xc0, 25), 1: usart(0xc8, 36), 2: usart(0xd0, 51), 3: usart(0x130, 54) },
   gpior: [0x3e, 0x4a, 0x4b],
+  eeprom: { bytes: 4096, ...ATMEGA_EEPROM_REGISTERS, readyInterrupt: vector(30) },
 };
 
 // ATmega32U4 values come from avr-libc's iom32u4.h and the datasheet. Its vectors are numbered as the ATmega2560's up
@@ -449,4 +460,5 @@ export const ATMEGA32U4: AvrChip = {
     endpointInterrupt: vector(11),
   },
   gpior: [0x3e, 0x4a, 0x4b],
+  eeprom: { bytes: 1024, ...ATMEGA_EEPROM_REGISTERS, readyInterrupt: vector(30) },
 };

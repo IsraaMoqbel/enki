@@ -141,7 +141,7 @@ export const LIBRARIES: readonly Library[] = [
     includes: ['EEPROM.h'],
     about: 'Keeps bytes in the chip’s EEPROM, which holds them without power.',
     docs: `${DOCS}/learn/built-in-libraries/eeprom/`,
-    note: 'Enki doesn’t simulate the EEPROM of the AVR chips yet.',
+    note: 'Enki keeps what’s written while the project is open, through Stop and Run, but not after a reload.',
   },
 ];
 

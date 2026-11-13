@@ -54,7 +54,7 @@ export interface BoardModel {
    */
   chip?: { package: string; pins: string[] };
   /**
-   * Bytes of data EEPROM, on chips where it's simulated (the PICs), which `create` can be given to keep what programs
+   * Bytes of data EEPROM, on chips that have it (all but the Pico's), which `create` can be given to keep what programs
    * write to it.
    */
   eepromBytes?: number;
@@ -113,7 +113,13 @@ function chipPin(name: string, code: string, extra: { pwm?: boolean; adc?: [numb
 }
 
 function avrBoard(model: Omit<BoardModel, 'language' | 'pins' | 'create'>, spec: AvrBoardSpec): BoardModel {
-  return { ...model, language: 'arduino', pins: spec.pins.map(pinInfo), create: (hex, random = seededRandom(1)) => new AvrBoard(spec, hex, random) };
+  return {
+    ...model,
+    language: 'arduino',
+    pins: spec.pins.map(pinInfo),
+    eepromBytes: spec.chip.eeprom.bytes,
+    create: (hex, random = seededRandom(1), eeprom) => new AvrBoard(spec, hex, random, eeprom),
+  };
 }
 
 /** A bare ATmega328P on a breadboard, with a 16 MHz crystal on PB6 and PB7 or on its internal 8 MHz oscillator. */
