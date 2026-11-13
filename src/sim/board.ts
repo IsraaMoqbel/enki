@@ -87,9 +87,15 @@ export interface Board {
   /** Bytes of the chip's data memory, for reading variables. */
   readMemory(address: number, length: number): Uint8Array;
   /**
+   * On the Pico, asks the Code tab's program to write its variables out at its next line, where variablesAt says
+   * (src/sim/pico/debugPort.ts). Left out on boards whose variables the debugger reads where the compiler put them.
+   */
+  requestWatch?(): void;
+  /**
    * Where code made from a flowchart in debug mode keeps its variables' values, on a board where that's known only as
    * the program runs: the Pico's reports it as it starts (null until then), and DebugInfo's locations count from it.
-   * Left out on boards whose compiler places the variables.
+   * There too, the Code tab's program writes its variables out when asked (requestWatch). Left out on boards whose
+   * compiler places the variables.
    */
   readonly variablesAt?: number | null;
   level(pin: PinName): PinLevel;

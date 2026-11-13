@@ -25,6 +25,7 @@ test('the program’s own file, and Enki’s and MicroPython’s modules, keep t
   expect(fileNameProblem('Sketch.c', 'c')).toBe('sketch.c is the program’s own file.');
   expect(fileNameProblem('main.py', 'python')).toBe('main.py is the program’s own file.');
   expect(fileNameProblem('lcd.py', 'python')).toBe('MicroPython or Enki has a module called lcd. Choose another name.');
+  expect(fileNameProblem('_enki_debug.py', 'python')).toMatch(/^MicroPython or Enki has a module called _enki_debug\./);
   expect(fileNameProblem('machine.py', 'python')).toBe('MicroPython or Enki has a module called machine. Choose another name.');
   expect(fileNameProblem('class.py', 'python')).toBe('class is a Python word, so a module can’t be called that.');
   // A header of the user's own is found before a library's only where it's included with quotes.

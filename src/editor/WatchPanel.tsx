@@ -5,14 +5,17 @@ interface Props {
   paused: boolean;
   /** Whether the debugger knows the program's local variables, which it shows while paused. */
   hasLocals: boolean;
+  /** What's worth knowing about what the watch shows on this board. */
+  note?: string;
 }
 
 /** The variables of the Code tab's program while it runs: its globals, and while paused, the locals where it is. */
-export function WatchPanel({ watch, paused, hasLocals }: Props) {
+export function WatchPanel({ watch, paused, hasLocals, note }: Props) {
   return (
     <section className="code-watch" aria-label="Variables">
       <h3>Global variables</h3>
       {watch.globals.length ? <Values variables={watch.globals} /> : <p className="code-watch-note">None.</p>}
+      {note && <p className="code-watch-note">{note}</p>}
       {watch.locals ? (
         <>
           <h3>

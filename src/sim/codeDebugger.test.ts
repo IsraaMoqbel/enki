@@ -126,6 +126,14 @@ test('Step out returns to the line after the call, and only from a function the 
   expect(debug.mode).toBe('paused');
 });
 
+test('with stopLines, a breakpoint on another line pauses at the next of them, though the program reports it', () => {
+  // As MicroPython on the Pico reports its lines: each one's "address" is the line itself.
+  const lines = [5, 6, 7, 8].map((line) => ({ address: line, line }));
+  const debug = new CodeDebugger(boardFollowing([5, 6, 7, 8, 5, 6, 7, 8]), { lines, stopLines: [5, 7, 8] });
+  debug.breakpoints = new Set([6]);
+  expect(stepping(debug, 2, () => debug.resume())).toEqual([7, 7]);
+});
+
 test('a breakpoint on a line that calls a function pauses there once a turn', () => {
   const debug = new CodeDebugger(boardFollowing([...TURN, ...TURN]), { lines: CALLING });
   debug.breakpoints = new Set([7]);

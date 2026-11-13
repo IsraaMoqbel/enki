@@ -26,12 +26,13 @@ export const MAX_FILES = 16;
 const MAX_NAME_LENGTH = 40;
 
 /**
- * Modules a file on the Pico can't be named after: Enki's own beside main.py (boot.py, and lcd.py, the LCD's driver),
- * and MicroPython's, built in or frozen into the RPI_PICO release, which help('modules') lists. A built-in one is
- * found before a file of the same name, and a file would hide a frozen one from Enki's code that imports it.
+ * Modules a file on the Pico can't be named after: Enki's own beside main.py (boot.py, lcd.py, the LCD's driver, and
+ * _enki_debug.py, the debugger's), and MicroPython's, built in or frozen into the RPI_PICO release, which
+ * help('modules') lists. A built-in one is found before a file of the same name, and a file would hide a frozen one
+ * from Enki's code that imports it.
  */
 const PICO_MODULES = new Set([
-  'main', 'boot', 'lcd',
+  'main', 'boot', 'lcd', '_enki_debug',
   '__main__', '_asyncio', '_boot', '_boot_fat', '_onewire', '_rp2', '_thread', 'array', 'asyncio', 'binascii',
   'builtins', 'cmath', 'collections', 'cryptolib', 'deflate', 'dht', 'ds18x20', 'errno', 'framebuf', 'gc', 'hashlib',
   'heapq', 'io', 'json', 'machine', 'math', 'micropython', 'neopixel', 'onewire', 'os', 'platform', 'random', 're',

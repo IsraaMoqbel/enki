@@ -300,7 +300,7 @@ export const BOARDS: Record<BoardId, BoardModel> = {
     create: (hex, random = seededRandom(1), eeprom) =>
       new Pic18Board(PIC_CLOCK_HZ.pic18f4550, loadPic18Hex(hex, PIC18F4550), random, eeprom),
   },
-  // MicroPython's release on a Raspberry Pi Pico, at 3.3 V. Its 40 pins are numbered as a DIP-40 chip's, so it's drawn
+  // MicroPython 1.29.0 on a Raspberry Pi Pico, at 3.3 V. Its 40 pins are numbered as a DIP-40 chip's, so it's drawn
   // as one, with its LED on GP25. Its REPL and print() go over USB. Its firmware must have loaded (setPicoFirmware).
   pico: {
     id: 'pico',

@@ -52,6 +52,7 @@ import { SerialMonitor } from './SerialMonitor';
 import { BOARDS, samePin, serialPins, serialPorts, type BoardModel } from './sim/boards';
 import { globalVariables } from './sim/declarations';
 import { loadPico } from './sim/pico/appAssets';
+import { pythonCodeLines } from './sim/pico/codeLines';
 import { pythonProgramHex } from './sim/pico/flash';
 import { programError } from './sim/pico/traceback';
 import { useCircuit, type Program } from './sim/useCircuit';
@@ -387,7 +388,8 @@ export function App() {
 
   /**
    * Runs the Code tab's program on the Pico, or the code made from the flowchart, which MicroPython runs as it is:
-   * nothing to compile, only the file system to write it to, once the Pico's firmware has loaded.
+   * nothing to compile, only the file system to write it to, once the Pico's firmware has loaded. The Code tab's
+   * program reports its lines as it runs, for the debugger (src/sim/pico/debugPort.ts).
    */
   async function runPython() {
     setDiagnostics([]);
@@ -397,10 +399,12 @@ export function App() {
       const fromChart = view === 'flowchart' ? debugCode() : null;
       // The program says where it keeps its variables' values as it starts (Board.variablesAt).
       const variables = flowchart.variables.map((v, index) => ({ ...v, location: fromChart?.variableLocations?.[index] }));
+      const lines = source.split('\n').map((_, index) => ({ address: index + 1, line: index + 1 }));
       setProgram({
         board: boardId,
-        hex: pythonProgramHex(littlefs, fromChart?.code ?? source, fromChart ? [] : programFiles),
+        hex: pythonProgramHex(littlefs, fromChart?.code ?? source, fromChart ? [] : programFiles, !fromChart),
         debug: fromChart ? { blockIds: fromChart.blockIds, variables } : undefined,
+        code: fromChart ? undefined : { source, lines, stopLines: pythonCodeLines(source), python: source },
       });
       setRanChart(fromChart && { chart: flowchart, lineOwners: fromChart.lineOwners });
       setStatus('running');
@@ -655,8 +659,7 @@ export function App() {
           ? `Compiled for the debugger, this ${arduino ? 'sketch' : 'C program'} doesn’t fit the ${board.name}, so ` +
             'it runs without pausing or stepping.'
           : '',
-    // Stepping through typed MicroPython is under Later in docs/ROADMAP.md.
-    !shownFile && !program?.tooBigToDebug && !python && 'Click left of a line’s number, or press F9, to pause there.',
+    !shownFile && !program?.tooBigToDebug && 'Click left of a line’s number, or press F9, to pause there.',
   ]
     .filter(Boolean)
     .join(' ');
@@ -946,7 +949,12 @@ export function App() {
             />
           )}
           {view === 'code' && codeRunning && circuit.debug?.watch && (
-            <WatchPanel watch={circuit.debug.watch} paused={paused} hasLocals={program?.code?.functions !== undefined} />
+            <WatchPanel
+              watch={circuit.debug.watch}
+              paused={paused}
+              hasLocals={program?.code?.functions !== undefined}
+              note={python ? 'MicroPython keeps no names for local variables, so only main.py’s globals show.' : undefined}
+            />
           )}
           {problemsShown && (
             <div className="problems" role="alert">

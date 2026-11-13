@@ -1,7 +1,7 @@
 import { ConsoleLogger, GPIOPinState, I2CMode, LogLevel, Simulator, type GPIOPin, type RP2040, type RPI2C } from 'rp2040js';
 import { SKIP_WAIT, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
 import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS } from '../inputs';
-import { REPORT_BLOCK, SKIP_WAIT_AT, VARIABLES_AT } from './debugPort';
+import { LINE_DEPTH, REPORT_BLOCK, SKIP_WAIT_AT, VARIABLES_AT, WATCH_ASK, WATCH_READY } from './debugPort';
 import { FLASH_START, loadFlashHex, loadUf2 } from './flash';
 import { I2cPinBus } from '../i2cPins';
 import { UsbSerial } from './usbSerial';
@@ -10,7 +10,7 @@ import { UsbSerial } from './usbSerial';
 export interface PicoFirmware {
   /** The boot ROM, as 32-bit words. */
   bootrom: Uint32Array;
-  /** MicroPython's release for the Pico, as a UF2 file. */
+  /** MicroPython for the Pico, as a UF2 file: Enki's own build of it, with sys.settrace (firmware/README.md). */
   micropython: Uint8Array;
 }
 
@@ -101,7 +101,13 @@ export class PicoBoard implements Board {
   private readonly i2cDevices = new Map<number, I2cDevice>();
   private readonly i2cWires = new I2cPinBus(this.i2cDevices);
   private blockListener: ((index: number) => boolean) | null = null;
-  /** Whether a block listener has stopped run(). */
+  /** For the Code tab's program: called with each line of main.py it comes to (see onAddress). */
+  private lineListener: ((line: number) => boolean) | null = null;
+  /** How deep in main.py's calls the program was at the last line it reported. */
+  private depth = 0;
+  /** Whether the line listener wants run() to stop, once the program has written its variables. */
+  private pausing = false;
+  /** Whether a block or line listener has stopped run(). */
   private stopped = false;
   /** Writes one of the watchdog's registers, by its address, as the chip does. */
   private readonly writeWatchdog: (address: number, value: number) => void;
@@ -124,13 +130,15 @@ export class PicoBoard implements Board {
     loadFlashHex(hex, mcu.flash);
     this.usb = new UsbSerial(mcu.usbCtrl);
     mcu.i2c.forEach((controller, index) => this.connectI2c(controller, index));
-    // The debug port (debugPort.ts): a report ends a Wait the debugger stepped over, and may pause the run.
+    // The debug port (debugPort.ts): a block's report ends a Wait the debugger stepped over, and may pause the run; a
+    // line's may too, once the program has written its variables.
     const watchdog = mcu.findPeripheral(REPORT_BLOCK);
     const write = watchdog.writeUint32.bind(watchdog);
     this.writeWatchdog = (address, value) => write(address & 0xfff, value);
     watchdog.writeUint32 = (offset, value) => {
       write(offset, value);
       if (offset !== (REPORT_BLOCK & 0xfff)) return;
+      if (this.lineListener) return this.reportLine(value >>> 0);
       this.writeWatchdog(SKIP_WAIT_AT, 0);
       if (this.blockListener?.(value)) this.stopped = true;
     };
@@ -152,8 +160,9 @@ export class PicoBoard implements Board {
     return this.simulator.clock.nanos / 1e9;
   }
 
+  /** How deep the Code tab's program is in main.py's calls: 1 in the program itself, 2 in a function it calls. */
   get callDepth(): number {
-    return 0;
+    return this.depth;
   }
 
   run(seconds: number): boolean {
@@ -181,8 +190,31 @@ export class PicoBoard implements Board {
     return this.mcu.readUint32(VARIABLES_AT) || null;
   }
 
-  // Stepping through typed MicroPython by line isn't done yet (docs/ROADMAP.md, Known gaps).
-  onAddress(): void {}
+  /**
+   * On the Pico, the Code tab's program reports its lines itself (debugPort.ts), so `listener` is called with each line
+   * of main.py it comes to, as its "address": all of them, whatever `addresses` says. When it returns true, the program
+   * writes its variables for the watch first, then run() stops, before the line runs.
+   */
+  onAddress(listener: ((line: number) => boolean) | null): void {
+    this.lineListener = listener;
+  }
+
+  /** Asks the Code tab's program for its variables at its next line (Board.requestWatch). */
+  requestWatch(): void {
+    this.writeWatchdog(WATCH_ASK, 1);
+  }
+
+  private reportLine(value: number): void {
+    if (value === WATCH_READY) {
+      if (this.pausing) [this.pausing, this.stopped] = [false, true];
+      return;
+    }
+    this.depth = Math.floor(value / LINE_DEPTH);
+    if (this.lineListener!(value % LINE_DEPTH)) {
+      this.pausing = true;
+      this.requestWatch();
+    }
+  }
 
   readMemory(address: number, length: number): Uint8Array {
     return Uint8Array.from({ length }, (_, offset) => this.mcu.readUint8(address + offset));

@@ -2,15 +2,27 @@ import type { LineAddress, SketchFunction } from '../../shared/compileApi';
 import type { Board } from './board';
 import type { GlobalVariable } from './declarations';
 import type { DebugMode } from './flowchartDebugger';
+import { WATCH_BYTES } from './pico/debugPort';
 import { evaluate, evaluateAddress, formatBytes, formatNumber, locatedAt, sizeOf } from './values';
+
+/** How often, in chip time, the watch asks typed MicroPython for its variables while it runs. */
+const PYTHON_WATCH_SECONDS = 0.1;
 
 /** What the debugger needs to know about typed code compiled for it. */
 export interface CodeDebugInfo {
   /** Where each of the program's lines starts (CompileResponse.lines). */
   lines: readonly LineAddress[];
+  /** The lines a breakpoint pauses at, if not all of `lines`: one on another line pauses at the next of these. */
+  stopLines?: readonly number[];
   globals?: readonly GlobalVariable[];
   /** The program's functions, with their local variables (CompileResponse.functions). */
   functions?: readonly SketchFunction[];
+  /**
+   * For MicroPython on the Pico, the program's text. It reports its lines itself, by number (each LineAddress's
+   * address is its line), and writes its global variables out for the watch when asked (board.requestWatch), in no
+   * order, so the watch lists them as they first come in the text.
+   */
+  python?: string;
 }
 
 /** A variable in the watch: its value as text, or null where the debugger can't read it. */
@@ -59,16 +71,19 @@ export class CodeDebugger {
   private readonly frames: Frame[] = [];
   /** While stepping, the program pauses at the next line it comes to in this many calls or fewer. */
   private stepFrames = Infinity;
+  /** When the watch last asked MicroPython for its variables, in chip time. */
+  private asked = -Infinity;
 
   constructor(board: Board, info: CodeDebugInfo) {
     const { lines } = info;
     this.board = board;
     this.info = info;
-    this.codeLines = [...new Set(lines.map(({ line }) => line))].sort((a, b) => a - b);
+    this.codeLines = [...new Set(info.stopLines ?? lines.map(({ line }) => line))].sort((a, b) => a - b);
     const lineAt = new Map(lines.map(({ address, line }) => [address, line]));
     const starts = new Map((info.functions ?? []).map((function_) => [function_.from, function_]));
     board.onAddress((address) => {
-      const line = lineAt.get(address)!;
+      const line = lineAt.get(address);
+      if (line === undefined) return false;
       const depth = board.callDepth;
       const started = starts.get(address);
       // Calls that have returned since, and at a function's start, the call before it from the same depth, as
@@ -116,8 +131,13 @@ export class CodeDebugger {
     if (this.mode !== 'paused') this.board.run(seconds);
   }
 
+  /**
+   * Pauses where the program is. MicroPython is somewhere in a line, with its variables last written out a moment ago,
+   * so it runs on to its next line, where it writes them, and pauses there, as a step would.
+   */
   pause(): void {
-    this.mode = 'paused';
+    if (this.info.python === undefined) this.mode = 'paused';
+    else this.stepTo(Infinity);
   }
 
   resume(): void {
@@ -154,6 +174,7 @@ export class CodeDebugger {
    * are in registers and on the stack, which change as the program runs on into code the debugger knows nothing of.
    */
   readWatch(): CodeWatch {
+    if (this.info.python !== undefined) return this.readPythonWatch(this.info.python);
     const globals = (this.info.globals ?? []).map(({ name, type, location }) => ({
       name,
       value: location ? formatBytes(type, this.board.readMemory(location.address, location.size)) : null,
@@ -176,5 +197,30 @@ export class CodeDebugger {
         return { name, value };
       });
     return { globals, locals: { function: inside.name, variables } };
+  }
+
+  /**
+   * MicroPython's global variables, as it last wrote them out, in the order they first come in `source`. While it runs,
+   * the watch asks for them again from time to time; when it pauses, it has just written them.
+   */
+  private readPythonWatch(source: string): CodeWatch {
+    const { board } = this;
+    if (this.mode !== 'paused' && board.timeSeconds - this.asked >= PYTHON_WATCH_SECONDS) {
+      board.requestWatch?.();
+      this.asked = board.timeSeconds;
+    }
+    const at = board.variablesAt;
+    if (!at) return { globals: [], locals: null };
+    const bytes = board.readMemory(at, WATCH_BYTES);
+    const end = bytes.indexOf(0);
+    const text = new TextDecoder().decode(end < 0 ? bytes : bytes.subarray(0, end));
+    const firstIn = (name: string) => source.search(new RegExp(`\\b${name}\\b`)) >>> 0;
+    const globals = text
+      .split('\n')
+      .filter((line) => line.includes('\t'))
+      .map((line) => ({ name: line.slice(0, line.indexOf('\t')), value: line.slice(line.indexOf('\t') + 1) }))
+      .filter(({ name }) => name)
+      .sort((a, b) => firstIn(a.name) - firstIn(b.name) || a.name.localeCompare(b.name));
+    return { globals, locals: null };
   }
 }

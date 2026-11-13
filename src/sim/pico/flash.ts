@@ -1,5 +1,6 @@
 import type { ProgramFile } from '../../../shared/programFiles';
 import { loadIntelHex, writeIntelHex } from '../intelHex';
+import DEBUG_PY from './python/_enki_debug.py?raw';
 import BOOT_PY from './python/boot.py?raw';
 import LCD_PY from './python/lcd.py?raw';
 
@@ -59,11 +60,21 @@ export interface LittleFsModule {
  * `files` (modules it imports) and Enki's beside it. boot.py, which MicroPython runs first: MicroPython drops what it
  * prints before the computer has opened the USB serial port, and starts USB only after boot.py, so main.py's first
  * lines would be lost; Enki's starts USB itself, then waits while the simulated computer opens the port (about 10 ms of
- * chip time). lcd.py, the LCD's driver. The user's files can't have their names (fileNameProblem).
+ * chip time). lcd.py, the LCD's driver. With `debug`, for the Code tab's program, _enki_debug.py, which boot.py then
+ * imports to trace main.py's lines for the debugger (debugPort.ts). The user's files can't have their names
+ * (fileNameProblem).
  */
-export function pythonProgramHex(littlefs: LittleFsModule, main: string, files: readonly ProgramFile[] = []): string {
+export function pythonProgramHex(
+  littlefs: LittleFsModule,
+  main: string,
+  files: readonly ProgramFile[] = [],
+  debug = false,
+): string {
   const own = Object.fromEntries(files.map((file) => [file.name, file.text]));
-  return fileSystemHex(littlefs, { ...own, 'boot.py': BOOT_PY, 'lcd.py': LCD_PY, 'main.py': main });
+  const enki: Record<string, string> = debug
+    ? { 'boot.py': `${BOOT_PY}import _enki_debug\n`, '_enki_debug.py': DEBUG_PY }
+    : { 'boot.py': BOOT_PY };
+  return fileSystemHex(littlefs, { ...own, ...enki, 'lcd.py': LCD_PY, 'main.py': main });
 }
 
 /** The image littlefs works on, and the callbacks it uses to: once per module, as the module can't remove them. */

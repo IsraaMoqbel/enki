@@ -10,6 +10,7 @@
     "typecheck": "tsc && tsc -p tsconfig.node.json",
     "test": "vitest run",
     "firmware": "sh scripts/build-firmware.sh",
+    "pico-firmware": "sh scripts/build-pico-firmware.sh",
     "pic-comparison": "node scripts/pic-comparison.ts",
     "pic-registers": "node scripts/pic-registers.ts"
   },
