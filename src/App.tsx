@@ -16,6 +16,7 @@ import { FileTabs } from './editor/FileTabs';
 import { takeChartCode } from './editor/fromFlowchart';
 import { LibraryList } from './editor/LibraryList';
 import { newFileText } from './editor/newFile';
+import { timerClashes } from './editor/timerClashes';
 import { WatchPanel } from './editor/WatchPanel';
 import { EXAMPLES, PICO_BLINK, exampleOn, examplesFor, picStarter, type Example } from './examples/examples';
 import { generateArduino, type LineOwner } from './flowchart/codegen';
@@ -238,10 +239,12 @@ export function App() {
     [pythonErrorKey, ranChart, diagnostics],
   );
   const errors = shownDiagnostics.filter((d) => d.severity === 'error');
+  // What's worth knowing about the sketch as it's typed: analogWrite on a pin whose timer tone() or a servo takes.
+  const codeWarnings = useMemo(() => timerClashes(source, programFiles, board), [source, programFiles, board]);
   // The editor shows the messages about its own file.
   const editorDiagnostics = useMemo(
-    () => shownDiagnostics.filter((d) => (d.file ?? null) === (shownFile?.name ?? null)),
-    [shownDiagnostics, shownFile?.name],
+    () => [...shownDiagnostics, ...codeWarnings].filter((d) => (d.file ?? null) === (shownFile?.name ?? null)),
+    [shownDiagnostics, codeWarnings, shownFile?.name],
   );
   const chartError = useMemo(
     () => (pythonErrorKey && ranChart ? { chart: ranChart.chart, problems: placeProgramError(pythonError!, ranChart.lineOwners) } : null),
