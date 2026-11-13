@@ -11,8 +11,9 @@ import { PART_TYPES, aPart } from '../parts/partTypes';
 import type { PartConfig, PartKind, Point, WireLook } from '../parts/types';
 import type { PinName } from '../sim/board';
 import type { BoardModel } from '../sim/boards';
+import { movedTo } from './bends';
 import { FRAME, GRID, contentBounds, frameSize, pictureSize, snap, type Size } from './layout';
-import type { PinSpot } from './pins';
+import { partFrame, type PinSpot } from './pins';
 import { MAX_ZOOM, MIN_ZOOM, clampZoom, pinched, zoomedAt, type View } from './view';
 import { Wires, type PinCheck } from './Wires';
 import './canvas.css';
@@ -30,8 +31,11 @@ interface Props {
   /** The part whose settings show, by id. */
   selected: string | null;
   onSelect: (id: string | null) => void;
-  /** A part was moved to `at`. Moves made with the arrow keys pass the same `group` while the part keeps focus. */
-  onMove: (id: string, at: Point, group?: object) => void;
+  /**
+   * A part was moved to `at`. Moves made with the arrow keys pass the same `group` while the part keeps focus, and the
+   * `way` they went.
+   */
+  onMove: (id: string, at: Point, group?: object, way?: Point) => void;
   onRemove: (id: string) => void;
   /** A part was dragged from the palette to `at`, or its button clicked (no `at`: wherever there's room). */
   onAdd: (kind: PartKind, at?: Point) => void;
@@ -310,7 +314,8 @@ export function Canvas(props: Props) {
     const arrow = ARROWS[event.key];
     if (arrow) {
       event.preventDefault();
-      onMove(part.id, { x: part.at!.x + arrow.x * GRID, y: part.at!.y + arrow.y * GRID }, keyGroup.current);
+      const way = { x: arrow.x * GRID, y: arrow.y * GRID };
+      onMove(part.id, { x: part.at!.x + way.x, y: part.at!.y + way.y }, keyGroup.current, way);
     } else if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
       onRemove(part.id);
@@ -355,7 +360,11 @@ export function Canvas(props: Props) {
 
   const grid = GRID * 2 * view.zoom;
   // The parts as they're drawn: one being dragged where it is now.
-  const drawn = moving ? parts.map((part) => (part.id === moving.id ? { ...part, at: moving.at } : part)) : parts;
+  const around = moving && {
+    boardPins: boardSpots,
+    keepOff: [{ x: 0, y: 0, ...boardSize }, ...parts.filter((part) => part.id !== moving.id).map(partFrame)],
+  };
+  const drawn = moving ? parts.map((part) => (part.id === moving.id ? movedTo(part, moving.at, around!) : part)) : parts;
   const ghost = adding && frameSize(adding.kind);
 
   return (

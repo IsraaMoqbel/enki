@@ -5,8 +5,9 @@ import { MAIN_FILE, fileNameProblem, type ProgramFile } from '../shared/programF
 import { unlockSound } from './audio/sound';
 import { BoardView } from './BoardView';
 import { Canvas } from './canvas/Canvas';
-import { boardSize, clearOfBoard, placeParts } from './canvas/layout';
-import { boardPinSpots } from './canvas/pins';
+import { movedTo } from './canvas/bends';
+import { boardSize, clearOfBoard, dropSpot, placeParts } from './canvas/layout';
+import { boardPinSpots, partFrame } from './canvas/pins';
 import { aroundBoard } from './canvas/routing';
 import { ProjectMenu } from './ProjectMenu';
 import { compileSketch } from './compiler';
@@ -555,7 +556,8 @@ export function App() {
   /** Adds a part of `kind`, not wired yet, at `at` on the canvas or else where there's room, and selects it. */
   function addPart(kind: PartKind, at?: Point) {
     const names = new Set(parts.map((part) => part.name));
-    const part = { ...newPart(kind, board.pins, new Set(), names, newVariant(kind)), pins: {}, ...(at && { at }) };
+    const spot = at && dropSpot(kind, at, placed.map(partFrame), size);
+    const part = { ...newPart(kind, board.pins, new Set(), names, newVariant(kind)), pins: {}, ...(spot && { at: spot }) };
     setParts(placeParts([...placed, part], size, rankByPin));
     setSelectedId(part.id);
   }
@@ -614,10 +616,18 @@ export function App() {
     setParts(placed.map((part) => (part.id === changed.id ? fit(part) : part)));
   }
 
-  /** Moves a part on the canvas. */
-  function movePart(id: string, at: Point, group?: object) {
-    const move = (design: Design) =>
-      placeParts(design.parts, size, rankByPin).map((part) => (part.id === id ? { ...part, at } : part));
+  /**
+   * Moves a part on the canvas, and its wires' bends with it, to `at`, or else where it's clear of the others (see
+   * dropSpot): with an arrow key, on the `way` it went.
+   */
+  function movePart(id: string, at: Point, group?: object, way?: Point) {
+    const move = (design: Design) => {
+      const parts = placeParts(design.parts, size, rankByPin);
+      const others = parts.filter((part) => part.id !== id).map(partFrame);
+      const around = { boardPins: boardSpots, keepOff: [{ x: 0, y: 0, ...size }, ...others] };
+      const spot = (part: PartConfig) => dropSpot(part.kind, at, others, size, way);
+      return parts.map((part) => (part.id === id ? movedTo(part, spot(part), around) : part));
+    };
     changeDesign((design) => ({ parts: move(design) }), group);
   }
 

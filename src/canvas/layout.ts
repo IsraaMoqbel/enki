@@ -93,6 +93,41 @@ function freeSpot(size: Size, taken: readonly Rect[], board: Size): Point {
 }
 
 /**
+ * Where a part of `kind` dropped at `at` goes: there, unless its frame would overlap another's (`others`' frames), when
+ * it goes to the nearest spot on the grid that's GRID clear of them, and of the board unless it was dropped on that.
+ * With `way` (an arrow key's step), it goes on that way instead, to the first such spot past what's in its way.
+ */
+export function dropSpot(kind: PartKind, at: Point, others: readonly Rect[], board: Size, way?: Point): Point {
+  const size = frameSize(kind);
+  const boardRect = { x: 0, y: 0, ...board };
+  if (!others.some((rect) => near(rect, { ...at, ...size }, 0))) return at;
+  const onBoard = near(boardRect, { ...at, ...size }, 0);
+  const clear = (spot: Point) => {
+    const rect = { ...spot, ...size };
+    return !others.some((other) => near(other, rect, GRID)) && (onBoard || !near(boardRect, rect, GRID));
+  };
+  if (way) {
+    for (let step = 1; ; step++) {
+      const spot = { x: at.x + way.x * step, y: at.y + way.y * step };
+      if (clear(spot)) return spot;
+    }
+  }
+  // Rings of spots round `at`, each a step farther out: a spot on ring n is at least n steps away.
+  let best = at;
+  let distance = Infinity;
+  for (let ring = 1; ring * GRID <= distance; ring++) {
+    for (let i = -ring; i <= ring; i++) {
+      for (const [x, y] of [[i, -ring], [i, ring], [-ring, i], [ring, i]]) {
+        const spot = { x: at.x + x * GRID, y: at.y + y * GRID };
+        const far = Math.hypot(x, y) * GRID;
+        if (far < distance && clear(spot)) [best, distance] = [spot, far];
+      }
+    }
+  }
+  return best;
+}
+
+/**
  * The parts, each with a position: those without one (from an example, or a project saved before the canvas) get a
  * spot clear of the board and the other parts, in the order of `rank` (lowest first), else as they're listed. The
  * same array if every part has one.

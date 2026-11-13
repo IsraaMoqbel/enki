@@ -14,8 +14,8 @@ import type { PinSpot, Side } from './pins';
 const LANE_START = 10;
 const LANE_GAP = 6;
 /** How far out from a part's frame a wire turns to its pin, and how much farther for each of the part's next pins. */
-const PART_CLEARANCE = 8;
-const PART_STEP = 5;
+export const PART_CLEARANCE = 8;
+export const PART_STEP = 5;
 /**
  * How far wires keep from the frames of parts other than their own, and from their own, which a wire may have to go
  * round to reach its pin. Where there's no way that far from the parts, they keep just off them (TIGHT).
