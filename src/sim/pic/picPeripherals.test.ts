@@ -125,7 +125,9 @@ describe('a potentiometer reading over serial', () => {
     board.onSerialOutput(() => times.push(board.timeSeconds));
     board.run(0.02);
     expect(times.length).toBeGreaterThan(10);
-    for (const interval of intervals(times)) expect(interval).toBeCloseTo((10 * 16 * 26) / 4_000_000, 6);
+    // To the instruction: the monitor reads each byte at its stop bit's middle, timed from a start bit it sees at the
+    // end of an instruction.
+    for (const interval of intervals(times)) expect(Math.abs(interval - (10 * 16 * 26) / 4_000_000)).toBeLessThanOrEqual(2e-6);
   });
 });
 

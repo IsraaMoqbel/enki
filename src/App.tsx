@@ -149,6 +149,8 @@ export function App() {
   const [soundOn, setSoundOn] = useState(true);
   // What the serial monitor ends each line it sends with; a newline, as Arduino's monitor does at first.
   const [lineEnding, setLineEnding] = useState('\n');
+  // The rate the serial monitor reads and sends at, as Arduino's starts at.
+  const [monitorBaud, setMonitorBaud] = useState(9600);
   // The serial port the monitor shows, by its number (serialPorts): 0 for Serial, 1 for Serial1.
   const [serialPort, setSerialPort] = useState(0);
   // Flowchart blocks to pause before, by block id.
@@ -195,7 +197,7 @@ export function App() {
   }, [codeRunning, programFiles, lineBreakpoints, programEditorId]);
   // Each board's data EEPROM, which programs write to and the next run starts with, for as long as the project is open.
   const eeproms = useRef(new Map<BoardId, Uint8Array>());
-  const circuit = useCircuit(program, parts, breakpoints, runningBreakpoints, runningFileBreakpoints, eeproms.current);
+  const circuit = useCircuit(program, parts, breakpoints, runningBreakpoints, runningFileBreakpoints, eeproms.current, monitorBaud);
   const paused = circuit.debug?.mode === 'paused';
   // Paused in one of the program's files, the Code tab shows that file, at the line; then the user can look at others.
   const pausedAt = paused && codeRunning ? `${circuit.debug!.file ?? ''}:${circuit.debug!.line}` : null;
@@ -1079,6 +1081,9 @@ export function App() {
               running={status === 'running'}
               lineEnding={lineEnding}
               onLineEnding={setLineEnding}
+              baud={monitorBaud}
+              onBaud={setMonitorBaud}
+              programBaud={circuit.serial[shownPort]?.baud ?? null}
               onSend={(text) => circuit.sendSerial(text, shownPort)}
               sendHint={python ? 'A line for input(), or Python at the >>> prompt' : undefined}
               onClear={() => circuit.clearSerial(shownPort)}

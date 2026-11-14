@@ -39,7 +39,7 @@ import type { LcdScreen } from '../src/parts/hd44780.ts';
 import { fitPartToBoard, newPart } from '../src/parts/partTypes.ts';
 import type { PartConfig } from '../src/parts/types.ts';
 import type { AvrBoard } from '../src/sim/avr/avrBoard.ts';
-import type { Board } from '../src/sim/board.ts';
+import type { Board, PinLevel, PinName } from '../src/sim/board.ts';
 import { BOARDS, samePin, serialPins, serialPorts } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { CodeDebugger } from '../src/sim/codeDebugger.ts';
@@ -1329,6 +1329,41 @@ void main(void) {
       board.run(0.1);
       expect(text()).toBe('Ready\r\nHELLO, PIC!\n');
     });
+
+    // Roadmap week 61.
+    test.runIf(BOARDS[boardId].serial !== 'usb')(
+      'the serial port takes its pins: TX idles high and shows each bit, and the monitor reads and sends at its rate',
+      async () => {
+        const source = BOARDS[boardId].language === 'c' ? `${picHeader(boardId as PicBoardId)}${PIC_ECHO}` : ARDUINO_ECHO;
+        const board = BOARDS[boardId].create(await compile(boardId, source));
+        const { tx } = BOARDS[boardId].serial as { tx: PinName };
+        const changes: [number, PinLevel][] = [];
+        board.watch(tx, (level) => changes.push([board.timeSeconds, level]));
+        const text = serialText(board);
+        board.run(0.2);
+        expect(text()).toBe('Ready\r\n');
+        // 9600 baud, as near as the chip's clock makes it: 9615.
+        const baud = board.serialBaud!(0)!;
+        expect(baud).toBeCloseTo(9615, -1);
+        expect(changes[0][1]).toBe('high');
+        expect(board.level(tx)).toBe('high');
+        // From the first start bit on: the first change is the port turning on.
+        const bits = changes.slice(1);
+        const shortest = Math.min(...bits.slice(1).map(([time], i) => time - bits[i][0]));
+        expect(shortest).toBeCloseTo(1 / baud, 5);
+
+        // At twice the rate, what goes each way comes out as other bytes; at the program's, as it was.
+        board.setMonitorBaud!(19200);
+        board.sendSerial('abc');
+        board.run(0.1);
+        board.setMonitorBaud!(9600);
+        board.sendSerial('ok');
+        board.run(0.1);
+        expect(text().startsWith('Ready\r\n')).toBe(true);
+        expect(text().endsWith('OK')).toBe(true);
+        expect(text()).not.toBe('Ready\r\nABCOK');
+      },
+    );
 
     // Roadmap week 50: the Mega's Serial1–3 and the Leonardo's Serial1, each at a speed of its own.
     test.runIf(BOARDS[boardId].moreSerial)('Serial1 and on get what’s typed to them, and send on their own', async () => {

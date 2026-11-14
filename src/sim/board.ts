@@ -129,6 +129,14 @@ export interface Board {
    */
   sendSerial(text: string, port?: number): void;
   /**
+   * The rate the serial monitor reads and sends at, as the computer at the other end of a USART's pins: bytes sent at
+   * another rate come out as other bytes, as on a real board. Null, as it starts, matches the program's rate. Ports on
+   * USB take any rate.
+   */
+  setMonitorBaud?(baud: number | null): void;
+  /** The rate serial port `port`'s USART is set to while it's on, else null: null for a port on USB. */
+  serialBaud?(port?: number): number | null;
+  /**
    * On a board that can be a USB keyboard (the Leonardo, with Arduino's Keyboard library), what the computer at the
    * other end of its cable has seen it type. Null until the computer finds the keyboard.
    */

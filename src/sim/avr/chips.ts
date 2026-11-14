@@ -91,6 +91,8 @@ export interface AvrChip {
    * and USART1 is Serial1. On a chip with USB, Serial is the USB port.
    */
   usarts?: Record<number, USARTConfig>;
+  /** Each USART's pins, by its number: TXD and RXD's bits on `port`, which the USART takes while it's on. */
+  usartPins?: Record<number, { port: string; tx: number; rx: number }>;
   /** The PLL that clocks USB, on chips with USB (see pll.ts). */
   pll?: PllConfig;
   /** The USB controller, whose serial port (CDC) is Arduino's Serial on chips that have it (see usb.ts). */
@@ -116,6 +118,7 @@ export const ATMEGA328P: AvrChip = {
   // SCK, MOSI and MISO are PB5, PB3 and PB4: the Uno's pins 13, 11 and 12.
   spiPins: { sck: 5, mosi: 3, miso: 4 },
   usarts: { 0: usart0Config },
+  usartPins: { 0: { port: 'D', tx: 1, rx: 0 } },
   gpior: [0x3e, 0x4a, 0x4b],
   // EE READY is vector 22, two words each.
   eeprom: { bytes: 1024, ...ATMEGA_EEPROM_REGISTERS, readyInterrupt: 22 * 2 },
@@ -339,6 +342,12 @@ export const ATMEGA2560: AvrChip = {
   spiPins: { sck: 1, mosi: 2, miso: 3 },
   // USART0 has the ATmega328P's registers. Serial1, Serial2 and Serial3 are on pins 18 and 19, 16 and 17, and 14 and 15.
   usarts: { 0: usart(0xc0, 25), 1: usart(0xc8, 36), 2: usart(0xd0, 51), 3: usart(0x130, 54) },
+  usartPins: {
+    0: { port: 'E', tx: 1, rx: 0 },
+    1: { port: 'D', tx: 3, rx: 2 },
+    2: { port: 'H', tx: 1, rx: 0 },
+    3: { port: 'J', tx: 1, rx: 0 },
+  },
   gpior: [0x3e, 0x4a, 0x4b],
   eeprom: { bytes: 4096, ...ATMEGA_EEPROM_REGISTERS, readyInterrupt: vector(30) },
 };
@@ -432,6 +441,7 @@ export const ATMEGA32U4: AvrChip = {
   spiPins: { sck: 1, mosi: 2, miso: 3 },
   // USART1, Serial1 on pins 0 and 1, has the Mega's USART1's registers at the vectors of its USART0. There's no USART0.
   usarts: { 1: usart(0xc8, 25) },
+  usartPins: { 1: { port: 'D', tx: 3, rx: 2 } },
   pll: { PLLCSR: 0x49 },
   usb: {
     USBCON: 0xd8,

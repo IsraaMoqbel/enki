@@ -16,6 +16,7 @@ import type { HidKeyboard, HidMouse } from '../hid';
 import { I2cPinBus } from '../i2cPins';
 import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inputs';
 import { loadIntelHex } from '../intelHex';
+import { EIGHT_N_ONE, UartReceiver, UartTransmitter, frameBits, type UartFormat } from '../uart';
 import type { AvrChip } from './chips';
 import { AvrEeprom } from './eeprom';
 import { AvrPll } from './pll';
@@ -86,6 +87,7 @@ export function pinInfo(pin: AvrPin): PinInfo {
 /** A board with an AVR chip, simulated by avr8js. */
 export class AvrBoard implements Board {
   readonly pins: readonly PinInfo[];
+  private readonly chip: AvrChip;
   private readonly cpu: CPU;
   private readonly clockHz: number;
   /** Program memory's size in words, which the program counter wraps round. */
@@ -117,6 +119,15 @@ export class AvrBoard implements Board {
   private readonly applied = new Map<PinName, number>();
   /** What each pin floats at while nothing holds it (see BoardModel.create). */
   private readonly floating = new Map<PinName, number>();
+  /**
+   * Pins a USART has taken from their port, by port letter and bit (`D1`): driven high or low whatever DDR says (TXD),
+   * or an input whatever it says (RXD, null).
+   */
+  private readonly taken = new Map<string, boolean | null>();
+  /** The watch listeners on each port, by its letter, which a taken pin's change calls as the port's own do. */
+  private readonly watchers = new Map<string, Set<() => void>>();
+  /** The rate the serial monitor reads and sends at, or null for the program's own (setMonitorBaud). */
+  private monitorBaud: number | null = null;
   private blockListener: ((index: number) => boolean) | null = null;
   private addressListener: ((address: number) => boolean) | null = null;
   /** 1 at each program memory word the address listener is called at, or null without one (see onAddress). */
@@ -131,6 +142,7 @@ export class AvrBoard implements Board {
    */
   constructor(spec: AvrBoardSpec, hex: string, random: (() => number) | null = null, eeprom?: Uint8Array) {
     const { chip } = spec;
+    this.chip = chip;
     const flash = new Uint16Array(chip.flashBytes / 2);
     loadIntelHex(hex, new Uint8Array(flash.buffer));
     this.cpu = new CPU(flash, chip.sramBytes);
@@ -156,7 +168,13 @@ export class AvrBoard implements Board {
       twi.eventHandler = new AvrI2cBus(twi, this.i2cDevices);
     }
     for (const [number, config] of Object.entries(chip.usarts ?? {})) {
-      this.serialPorts.set(Number(number), new UsartPort(new AVRUSART(this.cpu, config, spec.clockHz)));
+      const pins = chip.usartPins?.[Number(number)];
+      const take = pins && {
+        tx: (high: boolean | undefined) => this.takePin(pins.port, pins.tx, high),
+        rx: (input: boolean) => this.takePin(pins.port, pins.rx, input ? null : undefined),
+      };
+      const usart = new UsartPort(this.cpu, config, spec.clockHz, () => this.monitorBaud, take ?? null);
+      this.serialPorts.set(Number(number), usart);
     }
     if (chip.usb) {
       const usbHost = new UsbHost(this.cpu, new AvrUsb(this.cpu, chip.usb), spec.clockHz);
@@ -267,8 +285,8 @@ export class AvrBoard implements Board {
   }
 
   level(name: PinName): PinLevel {
-    const { port, bit } = this.digitalPin(name);
-    return LEVELS[port.pinState(bit)];
+    const { port, letter, bit } = this.digitalPin(name);
+    return this.pinLevel(port, letter, bit);
   }
 
   isHigh(name: PinName): boolean {
@@ -276,16 +294,21 @@ export class AvrBoard implements Board {
   }
 
   watch(name: PinName, listener: (level: PinLevel) => void): () => void {
-    const { port, bit } = this.digitalPin(name);
-    let level = LEVELS[port.pinState(bit)];
+    const { port, letter, bit } = this.digitalPin(name);
+    let level = this.pinLevel(port, letter, bit);
     const onPortChange = () => {
-      const now = LEVELS[port.pinState(bit)];
+      const now = this.pinLevel(port, letter, bit);
       if (now === level) return;
       level = now;
       listener(now);
     };
     port.addListener(onPortChange);
-    return () => port.removeListener(onPortChange);
+    const watchers = this.watchers.get(letter) ?? new Set();
+    this.watchers.set(letter, watchers.add(onPortChange));
+    return () => {
+      port.removeListener(onPortChange);
+      watchers.delete(onPortChange);
+    };
   }
 
   drive(name: PinName, level: boolean | null): void {
@@ -331,6 +354,33 @@ export class AvrBoard implements Board {
     this.serialPorts.get(port)?.send([...new TextEncoder().encode(text)]);
   }
 
+  setMonitorBaud(baud: number | null): void {
+    this.monitorBaud = baud;
+  }
+
+  serialBaud(port = 0): number | null {
+    return this.serialPorts.get(port)?.baud?.() ?? null;
+  }
+
+  /** A pin's level: a USART's while it has taken the pin, else its port's. */
+  private pinLevel(port: AVRIOPort, letter: string, bit: number): PinLevel {
+    const taken = this.taken.get(`${letter}${bit}`);
+    if (taken === undefined) return LEVELS[port.pinState(bit)];
+    return taken === null ? 'input' : taken ? 'high' : 'low';
+  }
+
+  /** A USART takes a pin, drives it (true or false), makes it an input (null) or gives it back (undefined). */
+  private takePin(letter: string, bit: number, state: boolean | null | undefined): void {
+    const key = `${letter}${bit}`;
+    if (this.taken.get(key) === state) return;
+    if (state === undefined) this.taken.delete(key);
+    else this.taken.set(key, state);
+    // The ports are made after the USARTs, which take nothing until the program turns them on.
+    if (!this.ports.has(letter)) return;
+    this.updateInputs(letter);
+    this.watchers.get(letter)?.forEach((watcher) => watcher());
+  }
+
   /**
    * Works out the voltage at each pin of a port (null: the analog-only pins), for what it reads as an input and what
    * the A/D measures: what the program drives it to, else what's connected to it (see inputVolts).
@@ -341,7 +391,13 @@ export class AvrBoard implements Board {
     const wires = port && this.i2cDevices.size && this.i2cWires?.sda.port === letter ? this.i2cWires : null;
     if (wires) this.updateI2cWires(port!, wires);
     for (const pin of pins) {
-      const state = port ? port.pinState(pin.bit!) : PinState.Input;
+      const taken = letter === null ? undefined : this.taken.get(`${letter}${pin.bit}`);
+      let state = port ? port.pinState(pin.bit!) : PinState.Input;
+      // A USART's TXD reads as it drives it; its RXD is an input, with the pull-up PORT gives it.
+      if (taken !== undefined) {
+        const pulled = (this.cpu.data[this.chip.ports[letter!].PORT] >> pin.bit!) & 1;
+        state = taken === null ? (pulled ? PinState.InputPullUp : PinState.Input) : taken ? PinState.High : PinState.Low;
+      }
       const pullUp = state === PinState.InputPullUp;
       let volts = inputVolts(this.driven.get(pin.name), this.applied.get(pin.name), pullUp, this.floating.get(pin.name));
       if (state === PinState.High) volts = SUPPLY_VOLTS;
@@ -390,37 +446,125 @@ function moveMux5(cpu: CPU, { ADCSRA, ADCSRB }: ADCConfig, bit: number) {
   };
 }
 
-/** A serial port as the serial monitor sees it: what it sends, and what's sent to it. */
+/** A serial port as the serial monitor sees it: what it sends, and what's sent to it, and at what rate (null: any). */
 interface SerialConnection {
   readonly listeners: Set<(byte: number) => void>;
   send(bytes: readonly number[]): void;
+  baud?(): number | null;
 }
 
-/** A USART with the serial monitor at its pins, sending it bytes one a frame's time after another. */
+// avr8js doesn't export the type of its USART configurations.
+type USARTConfig = ConstructorParameters<typeof AVRUSART>[1];
+
+/** What a USART does with its pins: drives TXD (or gives it back, undefined), and makes RXD an input or not. */
+interface UsartPins {
+  tx(high: boolean | undefined): void;
+  rx(input: boolean): void;
+}
+
+// UCSRA's U2X, which doubles the baud rate.
+const U2X = 0x02;
+
+/**
+ * A USART with the serial monitor at its pins. While its transmitter is on, it takes TXD, which idles high, and sends
+ * each byte the program writes as a frame of bits at its baud rate (UBRR and U2X) in the format UCSRC sets, which the
+ * serial monitor reads at its own rate (`monitorBaud`, or else the program's). While its receiver is on, it takes RXD
+ * as an input, and reads what the serial monitor sends, at the monitor's rate, at its own; while it's off, those bytes
+ * are lost, as on a real chip.
+ */
 class UsartPort implements SerialConnection {
   readonly listeners = new Set<(byte: number) => void>();
+  private readonly cpu: CPU;
+  private readonly config: USARTConfig;
   private readonly usart: AVRUSART;
-  /** Bytes from the serial monitor still to arrive, after the one on its way. */
-  private readonly input: number[] = [];
+  private readonly clockHz: number;
+  private readonly pins: UsartPins | null;
+  /** The serial monitor's end of the line: what it reads from TXD, and what it sends to RXD. */
+  private readonly monitorReads: UartReceiver;
+  private readonly monitorSends: UartTransmitter;
+  /** The USART's receiver, reading what the serial monitor sends. */
+  private readonly usartReads: UartReceiver;
+  /** Whether the USART has TXD, and the clock cycle its last frame ends at. */
+  private sending = false;
+  private sentUntil = 0;
 
-  constructor(usart: AVRUSART) {
-    this.usart = usart;
-    usart.onByteTransmit = (byte) => this.listeners.forEach((listener) => listener(byte));
-    usart.onRxComplete = () => this.receiveNextByte();
+  constructor(cpu: CPU, config: USARTConfig, clockHz: number, monitorBaud: () => number | null, pins: UsartPins | null) {
+    this.cpu = cpu;
+    this.config = config;
+    this.clockHz = clockHz;
+    this.pins = pins;
+    this.usart = new AVRUSART(cpu, config, clockHz);
+    const schedule = (seconds: number, callback: () => void) => cpu.addClockEvent(callback, Math.round(seconds * clockHz));
+    const monitorRate = () => monitorBaud() ?? this.rate;
+    // Set to the program's rate, the monitor reads its format too.
+    const monitorFormat = () => (monitorBaud() === null ? this.format : EIGHT_N_ONE);
+    const deliver = (byte: number) => this.listeners.forEach((listener) => listener(byte));
+    this.monitorReads = new UartReceiver(schedule, monitorRate, deliver, monitorFormat);
+    const receive = (byte: number) => this.usart.rxEnable && this.usart.writeByte(byte, true);
+    this.usartReads = new UartReceiver(schedule, () => this.rate, receive, () => this.format);
+    this.monitorSends = new UartTransmitter(schedule, monitorRate, (high) => this.usartReads.change(this.now, high));
+    this.usart.onByteTransmit = (byte) => this.transmit(byte);
+    this.usart.onConfigurationChange = () => this.takePins();
   }
 
-  send(bytes: readonly number[]) {
-    this.input.push(...bytes);
-    if (!this.usart.rxBusy) this.receiveNextByte();
+  send(bytes: readonly number[]): void {
+    this.monitorSends.send(bytes);
   }
 
-  /**
-   * Starts the next byte on its way in; avr8js delivers it a frame's time later and then asks for the next. While the
-   * program has the receiver off, the bytes are lost, as on a real chip.
-   */
-  private receiveNextByte() {
-    const byte = this.input.shift();
-    if (byte !== undefined && !this.usart.writeByte(byte)) this.input.length = 0;
+  baud(): number | null {
+    return this.usart.txEnable || this.usart.rxEnable ? this.rate : null;
+  }
+
+  private get now(): number {
+    return this.cpu.cycles / this.clockHz;
+  }
+
+  /** Clock cycles a bit takes: 16 for each count of UBRR, or 8 with U2X. */
+  private get bitCycles(): number {
+    const { data } = this.cpu;
+    const { UBRRH, UBRRL, UCSRA } = this.config;
+    return (((data[UBRRH] << 8) | data[UBRRL]) + 1) * (data[UCSRA] & U2X ? 8 : 16);
+  }
+
+  private get rate(): number {
+    return this.clockHz / this.bitCycles;
+  }
+
+  private get format(): UartFormat {
+    const { usart } = this;
+    const parity = !usart.parityEnabled ? 'none' : usart.parityOdd ? 'odd' : 'even';
+    return { dataBits: usart.bitsPerChar, parity, stopBits: usart.stopBits };
+  }
+
+  /** The program wrote `byte` to UDR: with the transmitter on, it goes out after the frame before it. */
+  private transmit(byte: number): void {
+    if (!this.usart.txEnable) return;
+    const { cpu } = this;
+    const cycles = this.bitCycles;
+    const bits = frameBits(byte, this.format);
+    const start = Math.max(cpu.cycles, this.sentUntil);
+    bits.forEach((high, i) => {
+      if (i === 0 || high !== bits[i - 1]) cpu.addClockEvent(() => this.line(high), start + i * cycles - cpu.cycles);
+    });
+    this.sentUntil = start + bits.length * cycles;
+  }
+
+  private line(high: boolean): void {
+    if (!this.sending) return;
+    this.pins?.tx(high);
+    this.monitorReads.change(this.now, high);
+  }
+
+  /** The program turned the transmitter or the receiver on or off: TXD idles high while it's on. */
+  private takePins(): void {
+    const { txEnable, rxEnable } = this.usart;
+    if (txEnable !== this.sending) {
+      this.sending = txEnable;
+      this.pins?.tx(txEnable ? true : undefined);
+      this.monitorReads.change(this.now, true);
+      this.sentUntil = this.cpu.cycles;
+    }
+    this.pins?.rx(rxEnable);
   }
 }
 

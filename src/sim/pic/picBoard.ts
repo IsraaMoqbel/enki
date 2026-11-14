@@ -1,5 +1,6 @@
 import { SKIP_WAIT, addressMarks, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
 import { FLOAT_SECONDS } from '../inputs';
+import { EIGHT_N_ONE, UartReceiver, UartTransmitter } from '../uart';
 import { Adc } from './adc';
 import { Ccp } from './ccp';
 import type { PicChip } from './chips';
@@ -91,6 +92,11 @@ export class PicBoardBase implements Board {
   private addressMarks: Uint8Array | null = null;
   private pauseRequested = false;
   private skippingWait = false;
+  /** The rate the serial monitor reads and sends at, or null for the program's own (setMonitorBaud). */
+  private monitorBaud: number | null = null;
+  private readonly serialListeners = new Set<(byte: number) => void>();
+  /** The serial monitor's end of the serial port's line: what it sends to RX. */
+  private readonly monitorSends: UartTransmitter | null = null;
 
   constructor({ cpu, clockHz, pins, ports, usart, mssp, debugPort, random }: PicBoardParts) {
     this.core = cpu;
@@ -112,6 +118,19 @@ export class PicBoardBase implements Board {
     };
     // A debug build's Waits read the third to see whether to skip (see skipWait). A real chip reads it as 0.
     cpu.readHooks[debugPort + 2] = () => (this.skippingWait ? SKIP_WAIT : 0);
+
+    // The serial monitor reads the TX pin at its rate, and sends to the RX pin at it, which the USART reads at its own.
+    if (usart) {
+      const schedule = (seconds: number, callback: () => void) => this.after(seconds, callback);
+      const rate = () => clockHz / usart.bitClocks();
+      const monitorRate = () => this.monitorBaud ?? rate();
+      const monitorFormat = () => (this.monitorBaud === null ? usart.format() : EIGHT_N_ONE);
+      const deliver = (byte: number) => this.serialListeners.forEach((listener) => listener(byte));
+      const monitorReads = new UartReceiver(schedule, monitorRate, deliver, monitorFormat);
+      usart.onLine((high) => monitorReads.change(this.timeSeconds, high));
+      const usartReads = new UartReceiver(schedule, rate, (byte) => usart.arrive(byte), () => usart.format());
+      this.monitorSends = new UartTransmitter(schedule, monitorRate, (high) => usartReads.change(this.timeSeconds, high));
+    }
 
     if (random) {
       const float = () => {
@@ -199,12 +218,21 @@ export class PicBoardBase implements Board {
 
   // A PIC has one serial port.
   onSerialOutput(listener: (byte: number) => void, port = 0): () => void {
-    return (port === 0 && this.usart?.onTransmit(listener)) || (() => {});
+    if (port !== 0 || !this.usart) return () => {};
+    this.serialListeners.add(listener);
+    return () => this.serialListeners.delete(listener);
   }
 
   sendSerial(text: string, port = 0): void {
-    if (port !== 0) return;
-    for (const byte of new TextEncoder().encode(text)) this.usart?.receive(byte);
+    if (port === 0) this.monitorSends?.send([...new TextEncoder().encode(text)]);
+  }
+
+  setMonitorBaud(baud: number | null): void {
+    this.monitorBaud = baud;
+  }
+
+  serialBaud(port = 0): number | null {
+    return port === 0 && this.usart?.on ? this.clockHz / this.usart.bitClocks() : null;
   }
 }
 

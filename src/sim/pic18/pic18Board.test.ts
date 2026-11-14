@@ -202,7 +202,8 @@ describe('the A/D converter (section 21.0)', () => {
 
 describe('the EUSART (section 20.0)', () => {
   test('sends at the baud rate BRG16 and SPBRGH:SPBRG set, and receives what the serial monitor sends', () => {
-    // BRG16 and BRGH: 4 MHz / (4 × (103 + 1)) is 9615 baud, so a 10-bit frame takes 1040 µs.
+    // BRG16 and BRGH: 4 MHz / (4 × (103 + 1)) is 9615 baud, so a 10-bit frame takes 1040 µs, and the serial monitor
+    // has the byte at its stop bit's middle, 988 µs after it starts, about 10 µs after the program starts.
     const board = pic18(' bsf rcsta, 7\n bsf baudcon, 3\n movlw 103\n movwf spbrg\n movlw 0x24\n movwf txsta\n bsf rcsta, 4\n movlw 0x41\n movwf txreg\nwait:\n btfss pir1, rcif\n bra wait\n movff rcreg, 0x20');
     const sent: [number, number][] = [];
     board.onSerialOutput((byte) => sent.push([byte, Math.round(board.timeSeconds * 1e6)]));
@@ -211,7 +212,7 @@ describe('the EUSART (section 20.0)', () => {
     board.run(0.002);
     expect(sent).toHaveLength(1);
     expect(sent[0][0]).toBe(0x41);
-    expect(Math.abs(sent[0][1] - 1050)).toBeLessThanOrEqual(10);
+    expect(Math.abs(sent[0][1] - 998)).toBeLessThanOrEqual(10);
     expect(board.cpu.read(0x20)).toBe(0x5a);
   });
 });

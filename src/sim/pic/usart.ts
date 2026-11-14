@@ -1,3 +1,4 @@
+import { frameBits, type UartFormat } from '../uart';
 import type { PicChip } from './chips';
 import type { PicCore, PicPeripheral } from './picCpu';
 import type { PicPorts } from './picPorts';
@@ -62,22 +63,27 @@ const BRG16 = 0x08;
 const RECEIVE_FIFO = 2;
 
 /**
- * The USART in asynchronous mode: 8 or 9 data bits at the baud rate SPBRG and BRGH set. Bytes written to TXREG go out
- * to the serial listeners a frame's time later; bytes from outside arrive in RCREG. The TX pin is driven high while
- * the port is on, without showing the bits. Synchronous mode isn't simulated.
+ * The USART in asynchronous mode: 8 or 9 data bits at the baud rate SPBRG and BRGH set. While the port is on, it drives
+ * the TX pin, whatever TRISC says: high while idle, and each byte written to TXREG as a frame of bits, which the line
+ * listeners see (onLine). Bytes from outside arrive in RCREG (arrive). Synchronous mode isn't simulated.
  */
 export class Usart implements PicPeripheral {
   private readonly cpu: PicCore;
   private readonly registers: UsartRegisters;
   private readonly ports: PicPorts;
   private readonly pins: NonNullable<PicChip['usart']>;
-  private readonly listeners = new Set<(byte: number) => void>();
-  /** The byte waiting in TXREG, and the one in the transmit shift register with the oscillator cycles it has left. */
+  private readonly lineListeners = new Set<(high: boolean) => void>();
+  /**
+   * The byte waiting in TXREG, and the one in the transmit shift register: its frame's bits, with the oscillator
+   * cycles the frame takes and has left.
+   */
   private transmitBuffer: number | null = null;
-  private shifting: number | null = null;
+  private shifting: boolean[] | null = null;
+  private frameLength = 0;
   private shiftCycles = 0;
-  /** Bytes on their way in, with the oscillator cycles each has left, and received bytes waiting in RCREG. */
-  private incoming: { byte: number; cycles: number }[] = [];
+  /** The TX pin's level while the port is on. */
+  private txHigh = true;
+  /** Received bytes waiting in RCREG. */
   private received: number[] = [];
 
   constructor(cpu: PicCore, ports: PicPorts, pins: NonNullable<PicChip['usart']>, registers = PIC16_USART) {
@@ -125,42 +131,58 @@ export class Usart implements PicPeripheral {
     this.reset();
   }
 
-  /** Calls `listener` with each byte the program sends. Returns a function that stops it. */
-  onTransmit(listener: (byte: number) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+  /** Calls `listener` each time the TX pin's level changes while the port is on. Returns a function that stops it. */
+  onLine(listener: (high: boolean) => void): () => void {
+    this.lineListeners.add(listener);
+    return () => this.lineListeners.delete(listener);
   }
 
-  /** Sends `byte` to the chip's RX pin. It arrives a frame's time later, if the receiver is on then. */
-  receive(byte: number): void {
-    const last = this.incoming.at(-1);
-    this.incoming.push({ byte, cycles: (last?.cycles ?? 0) + this.frameCycles() });
+  /** Oscillator cycles a bit takes at the baud rate the program set. */
+  bitClocks(): number {
+    return this.frameCycles() / this.frameBitCount();
+  }
+
+  /** How the program frames its bytes: 8 or 9 data bits (TX9, RX9), no parity, one stop bit. */
+  format(): UartFormat {
+    return { dataBits: this.frameBitCount() - 2, parity: 'none', stopBits: 1 };
+  }
+
+  /** Whether the serial port is on (SPEN), in asynchronous mode. */
+  get on(): boolean {
+    const { data } = this.cpu;
+    return (data[this.registers.rcsta] & SPEN) !== 0 && !(data[this.registers.txsta] & SYNC);
+  }
+
+  /** A byte the receiver has read from the RX pin, which goes to RCREG if the receiver is on (CREN). */
+  arrive(byte: number): void {
+    const { data } = this.cpu;
+    const { rcsta } = this.registers;
+    if (!(data[rcsta] & SPEN) || !(data[rcsta] & CREN) || data[rcsta] & OERR) return;
+    // A byte that finds the buffer full is lost, and OERR stops the receiver until CREN is cleared.
+    if (this.received.length >= RECEIVE_FIFO) data[rcsta] |= OERR;
+    else this.received.push(byte);
+    this.updateFlags();
   }
 
   tick(cycles: number): void {
     // An idle USART has nothing to do; the register hooks keep its flags up to date.
-    if (this.shifting === null && this.transmitBuffer === null && !this.incoming.length) return;
+    if (this.shifting === null && this.transmitBuffer === null) return;
     const { data } = this.cpu;
-    const { rcsta, txsta } = this.registers;
-    const on = (data[rcsta] & SPEN) !== 0 && !(data[txsta] & SYNC);
-    const clocks = cycles * 4;
+    const { txsta } = this.registers;
     if (this.shifting !== null) {
-      this.shiftCycles -= clocks;
-      if (this.shiftCycles <= 0) {
-        const byte = this.shifting;
-        this.shifting = null;
-        this.listeners.forEach((listener) => listener(byte));
-      }
+      this.shiftCycles -= cycles * 4;
+      if (this.shiftCycles <= 0) this.shifting = null;
     }
     // TXREG moves to the empty shift register within an instruction cycle (section 10.2.1).
-    if (this.shifting === null && this.transmitBuffer !== null && on && data[txsta] & TXEN) {
-      this.shifting = this.transmitBuffer;
+    if (this.shifting === null && this.transmitBuffer !== null && this.on && data[txsta] & TXEN) {
+      this.shifting = frameBits(this.transmitBuffer, this.format());
       this.transmitBuffer = null;
-      this.shiftCycles = this.frameCycles();
+      this.frameLength = this.shiftCycles = this.frameCycles();
     }
-    for (const incoming of this.incoming) incoming.cycles -= clocks;
-    while (this.incoming.length && this.incoming[0].cycles <= 0) this.arrive(this.incoming.shift()!.byte);
-    this.updateFlags();
+    // The bit going out now, or high between frames.
+    const bits = this.shifting;
+    const bit = bits && Math.floor(((this.frameLength - this.shiftCycles) * bits.length) / this.frameLength);
+    this.updateFlags(bits ? bits[Math.min(bit!, bits.length - 1)] : true);
   }
 
   /**
@@ -183,6 +205,7 @@ export class Usart implements PicPeripheral {
   private stopTransmitter(): void {
     this.transmitBuffer = null;
     this.shifting = null;
+    this.txHigh = true;
   }
 
   /**
@@ -191,8 +214,8 @@ export class Usart implements PicPeripheral {
    */
   private frameCycles(): number {
     const { data } = this.cpu;
-    const { txsta, rcsta, spbrg, spbrgh, baudcon } = this.registers;
-    const bits = data[txsta] & TX9 || data[rcsta] & RX9 ? 11 : 10;
+    const { txsta, spbrg, spbrgh, baudcon } = this.registers;
+    const bits = this.frameBitCount();
     const high = data[txsta] & BRGH;
     if (baudcon !== undefined && spbrgh !== undefined && data[baudcon] & BRG16) {
       return bits * (high ? 4 : 16) * (((data[spbrgh] << 8) | data[spbrg]) + 1);
@@ -200,16 +223,14 @@ export class Usart implements PicPeripheral {
     return bits * (high ? 16 : 64) * (data[spbrg] + 1);
   }
 
-  private arrive(byte: number): void {
+  /** Bits in a frame: start, 8 or 9 data bits, stop. */
+  private frameBitCount(): number {
     const { data } = this.cpu;
-    const { rcsta } = this.registers;
-    if (!(data[rcsta] & SPEN) || !(data[rcsta] & CREN) || data[rcsta] & OERR) return;
-    // A byte that finds the buffer full is lost, and OERR stops the receiver until CREN is cleared.
-    if (this.received.length >= RECEIVE_FIFO) data[rcsta] |= OERR;
-    else this.received.push(byte);
+    return data[this.registers.txsta] & TX9 || data[this.registers.rcsta] & RX9 ? 11 : 10;
   }
 
-  private updateFlags(): void {
+  /** Updates the flags, and the TX pin, at `txHigh` while the port is on. */
+  private updateFlags(txHigh = this.txHigh): void {
     const { data } = this.cpu;
     const { rcsta, txsta, pir1 } = this.registers;
     const on = (data[rcsta] & SPEN) !== 0;
@@ -217,7 +238,11 @@ export class Usart implements PicPeripheral {
     const txif = data[txsta] & TXEN && this.transmitBuffer === null;
     const rcif = this.received.length > 0;
     data[pir1] = (data[pir1] & ~(TXIF | RCIF)) | (txif ? TXIF : 0) | (rcif ? RCIF : 0);
-    // While the port is on, TX idles high whatever TRISC says; RX stays an input.
-    this.ports.setPeripheralOutput(this.pins.tx, on ? true : null, true);
+    // While the port is on, TX is the USART's whatever TRISC says; RX stays an input.
+    this.ports.setPeripheralOutput(this.pins.tx, on ? txHigh : null, true);
+    if (on && txHigh !== this.txHigh) {
+      this.txHigh = txHigh;
+      this.lineListeners.forEach((listener) => listener(txHigh));
+    }
   }
 }

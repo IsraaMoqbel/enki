@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SerialPort } from './sim/boards';
+import { BAUD_RATES } from './sim/uart';
 
 /** What the monitor can end each line it sends with, as in Arduino's serial monitor. */
 export const LINE_ENDINGS = [
@@ -31,6 +32,14 @@ interface Props {
   /** What each line sent ends with (see LINE_ENDINGS). */
   lineEnding: string;
   onLineEnding: (ending: string) => void;
+  /**
+   * The rate the monitor reads and sends at (BAUD_RATES), and the one the program's serial port is set to, while it's
+   * on: where they differ, what's sent each way comes out as other bytes, as on a real board, and the monitor says so.
+   * A port on USB takes any rate.
+   */
+  baud: number;
+  onBaud: (baud: number) => void;
+  programBaud: number | null;
   onSend: (text: string) => void;
   onClear: () => void;
   /** What the box to send text says while a program runs, if not that it sends text to the program. */
@@ -43,6 +52,7 @@ interface Props {
  */
 export function SerialMonitor(props: Props) {
   const { text, ports, sent, port, onPort, running, lineEnding, onLineEnding, onSend, onClear, sendHint } = props;
+  const { baud, onBaud, programBaud } = props;
   const [line, setLine] = useState('');
   const output = useRef<HTMLPreElement>(null);
   // Follows new output while scrolled to the bottom; scrolling up to read stops that until scrolled back down.
@@ -52,6 +62,8 @@ export function SerialMonitor(props: Props) {
   const shown = ports.find(({ number }) => number === port) ?? ports[0];
   const choosing = ports.length > 1;
   const unread = ports.filter(({ number }) => number !== port && (sent[number] ?? 0) > (seen.current.get(number) ?? 0));
+  const usb = shown?.pins === 'usb';
+  const mismatch = !usb && programBaud !== null && rateMismatch(programBaud, baud);
 
   useLayoutEffect(() => {
     const element = output.current;
@@ -103,6 +115,11 @@ export function SerialMonitor(props: Props) {
           </span>
         )}
       </pre>
+      {mismatch && (
+        <p className="serial-baud-note" role="status">
+          {mismatch}
+        </p>
+      )}
       <form
         className="serial-send"
         onSubmit={(event) => {
@@ -131,10 +148,35 @@ export function SerialMonitor(props: Props) {
             </option>
           ))}
         </select>
+        {!usb && (
+          <select aria-label="Baud rate" value={baud} onChange={(event) => onBaud(Number(event.target.value))}>
+            {BAUD_RATES.map((rate) => (
+              <option key={rate} value={rate}>
+                {rate} baud
+              </option>
+            ))}
+          </select>
+        )}
         <button type="submit" disabled={!running}>
           Send
         </button>
       </form>
     </section>
   );
+}
+
+/** How far a UART's rate can be from another's and still read it: about 2 % each way, as real ones are made. */
+const RATE_TOLERANCE = 0.025;
+
+/**
+ * What the monitor says when the program's port runs at `program` baud and it reads at `monitor`, or null if they
+ * match: the standard rate nearest the program's, which a chip's clock can make only roughly (9615 for 9600).
+ */
+export function rateMismatch(program: number, monitor: number): string | null {
+  if (Math.abs(program / monitor - 1) <= RATE_TOLERANCE) return null;
+  const nearest = BAUD_RATES.reduce((best, rate) => (Math.abs(rate / program - 1) < Math.abs(best / program - 1) ? rate : best));
+  const close = Math.abs(nearest / program - 1) <= RATE_TOLERANCE;
+  const rate = close ? `${nearest} baud` : `about ${Math.round(program)} baud`;
+  const choose = close ? ` Choose ${nearest} baud here.` : '';
+  return `The program’s serial port runs at ${rate}, and the monitor at ${monitor}, so what goes each way comes out garbled, as on a real board.${choose}`;
 }

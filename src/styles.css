@@ -772,6 +772,14 @@ select {
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
+.serial-baud-note {
+  margin: 0;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--warning);
+  font-size: 13px;
+}
+
 .serial-send {
   display: flex;
   flex-wrap: wrap;

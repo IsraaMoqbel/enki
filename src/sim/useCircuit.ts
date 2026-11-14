@@ -62,10 +62,14 @@ interface Frame {
 
 const STOPPED: Frame = { simSeconds: 0, led: false, outputs: new Map(), levels: {}, debug: null };
 
-/** What the program has sent from a serial port: the newest of it, and how many bytes in all. */
+/**
+ * What the program has sent from a serial port: the newest of it, and how many bytes in all; and the rate its USART is
+ * set to while it's on (Board.serialBaud), else null.
+ */
 export interface SerialOutput {
   text: string;
   bytes: number;
+  baud: number | null;
 }
 
 /** What the board has typed as a USB keyboard (see HidKeyboard). */
@@ -100,6 +104,7 @@ export function useCircuit(
   lineBreakpoints: ReadonlySet<number>,
   fileBreakpoints: ReadonlyMap<string, ReadonlySet<number>>,
   eeproms: Map<BoardId, Uint8Array>,
+  monitorBaud: number,
 ) {
   const [frame, setFrame] = useState<Frame>(STOPPED);
   const [serial, setSerial] = useState<readonly SerialOutput[]>([]);
@@ -110,12 +115,16 @@ export function useCircuit(
   const serialChanged = useRef(false);
   const circuit = useRef<Circuit | null>(null);
   const debuggerRef = useRef<FlowchartDebugger | CodeDebugger | null>(null);
-  const latest = useRef({ parts, breakpoints, lineBreakpoints, fileBreakpoints });
+  const latest = useRef({ parts, breakpoints, lineBreakpoints, fileBreakpoints, monitorBaud });
 
   useEffect(() => {
-    latest.current = { parts, breakpoints, lineBreakpoints, fileBreakpoints };
+    latest.current = { parts, breakpoints, lineBreakpoints, fileBreakpoints, monitorBaud };
     if (debuggerRef.current) setBreakpoints(debuggerRef.current, latest.current);
   });
+
+  useEffect(() => {
+    circuit.current?.board.setMonitorBaud?.(monitorBaud);
+  }, [monitorBaud]);
 
   useEffect(() => {
     if (!program) return;
@@ -124,6 +133,7 @@ export function useCircuit(
     if (!eeprom && model.eepromBytes) eeproms.set(program.board, (eeprom = erasedEeprom(model.eepromBytes)));
     // Floating pins read differently each run, as on a real chip.
     const running = new Circuit(model.create(program.hex, Math.random, eeprom), latest.current.parts);
+    running.board.setMonitorBaud?.(latest.current.monitorBaud);
     const debug = program.debug
       ? new FlowchartDebugger(running.board, program.debug)
       : program.code
@@ -134,7 +144,7 @@ export function useCircuit(
     debuggerRef.current = debug;
 
     const ports = serialPorts(BOARDS[program.board]);
-    serialOutput.current = ports.map(() => ({ text: '', bytes: 0 }));
+    serialOutput.current = ports.map(() => ({ text: '', bytes: 0, baud: null }));
     setSerial(serialOutput.current);
     setKeyboard(null);
     setMouse(null);
@@ -142,9 +152,9 @@ export function useCircuit(
       // Arduino's println ends lines with \r\n; the monitor needs only the \n.
       const decoder = new TextDecoder();
       return running.board.onSerialOutput((byte) => {
-        const { text, bytes } = serialOutput.current[number];
+        const { text, bytes, baud } = serialOutput.current[number];
         const more = decoder.decode(Uint8Array.of(byte), { stream: true }).replace('\r', '');
-        serialOutput.current[number] = { text: (text + more).slice(-SERIAL_KEEP), bytes: bytes + 1 };
+        serialOutput.current[number] = { text: (text + more).slice(-SERIAL_KEEP), bytes: bytes + 1, baud };
         serialChanged.current = true;
       }, number);
     });
@@ -166,6 +176,12 @@ export function useCircuit(
       // While paused no chip time passes, so a dimmed LED would show only its level at that instant. Keep the last
       // measurement instead.
       if (running.board.timeSeconds > before) outputs = running.readOutputs();
+      for (const { number } of ports) {
+        const baud = running.board.serialBaud?.(number) ?? null;
+        if (baud === serialOutput.current[number].baud) continue;
+        serialOutput.current[number] = { ...serialOutput.current[number], baud };
+        serialChanged.current = true;
+      }
       if (serialChanged.current) setSerial([...serialOutput.current]);
       serialChanged.current = false;
       // The computer finds a keyboard or mouse as it enumerates the board, a moment after it starts.
