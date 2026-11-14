@@ -58,7 +58,7 @@ import {
 import type { PartConfig, PartKind, Point, WireLook } from './parts/types';
 import type { PinName } from './sim/board';
 import { SerialMonitor } from './SerialMonitor';
-import { BOARDS, samePin, serialPins, serialPorts, type BoardModel } from './sim/boards';
+import { BOARDS, samePin, serialPins, serialPinsKeptFree, serialPorts, type BoardModel } from './sim/boards';
 import { globalVariables } from './sim/declarations';
 import { loadPico } from './sim/pico/appAssets';
 import { pythonDebugInfo } from './sim/pico/codeLines';
@@ -457,7 +457,7 @@ export function App() {
     } else {
       // Parts and Set pin blocks keep their Arduino pin number where the new board has it: 2 on an Uno is PB2 on an
       // ATtiny85. Parts with no such pin (moving to or from a PIC) spread over free pins, away from the serial port's.
-      const taken = new Set(serialPins(to));
+      const taken = new Set(serialPinsKeptFree(to));
       // Parts that would be on a bigger board move off it.
       changeDesign((design) => ({
         board: id,
@@ -635,7 +635,7 @@ export function App() {
    */
   function changePart(changed: PartConfig) {
     const others = parts.filter((part) => part.id !== changed.id);
-    const taken = new Set([...serialPins(board), ...countPinUsers(others, board).keys()]);
+    const taken = new Set([...serialPinsKeptFree(board), ...countPinUsers(others, board).keys()]);
     const fit = (part: PartConfig) => keepWireLooks(fitPartToBoard(changed, board.pins, [], taken), part);
     setParts(placed.map((part) => (part.id === changed.id ? fit(part) : part)));
   }

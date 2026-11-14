@@ -40,7 +40,7 @@ import { fitPartToBoard, newPart } from '../src/parts/partTypes.ts';
 import type { PartConfig } from '../src/parts/types.ts';
 import type { AvrBoard } from '../src/sim/avr/avrBoard.ts';
 import type { Board, PinLevel, PinName } from '../src/sim/board.ts';
-import { BOARDS, samePin, serialPins, serialPorts } from '../src/sim/boards.ts';
+import { BOARDS, samePin, serialPinsKeptFree, serialPorts } from '../src/sim/boards.ts';
 import { Circuit } from '../src/sim/circuit.ts';
 import { CodeDebugger } from '../src/sim/codeDebugger.ts';
 import { globalVariables } from '../src/sim/declarations.ts';
@@ -170,13 +170,13 @@ function onBoardOf(boardId: BoardId) {
   return {
     pin: (name: string) => samePin(name, uno, pins) ?? name,
     onBoard: (parts: PartConfig[]) => {
-      const taken = new Set(serialPins(BOARDS[boardId]));
+      const taken = new Set(serialPinsKeptFree(BOARDS[boardId]));
       return parts.map((part) => fitPartToBoard(part, pins, uno, taken));
     },
     chartOnBoard: (chart: Flowchart) => changePins(chart, (name) => samePin(name, uno, pins) ?? name),
     /** `parts` with the LCD `id` wired to pins: the first free ones that fit, as newPart picks them. */
     wiredToPins: (parts: PartConfig[], id: string) => {
-      const taken = new Set([...serialPins(BOARDS[boardId]), ...parts.flatMap((part) => Object.values(part.pins))]);
+      const taken = new Set([...serialPinsKeptFree(BOARDS[boardId]), ...parts.flatMap((part) => Object.values(part.pins))]);
       const lcdPins = newPart('lcd', pins, taken, new Set(), 'pins').pins;
       return parts.map((part) => (part.id === id ? { ...part, variant: 'pins', pins: lcdPins } : part));
     },
@@ -340,6 +340,28 @@ void loop() {
   if (Serial.available()) Serial.write(toupper(Serial.read()));
 }
 `;
+// The ATtiny85's Serial is half duplex (see softwareSerial.ts): it doesn't see a byte come while it sends one. So it
+// answers once nothing more has come for 5 ms.
+const TINY_ECHO = `
+char line[32];
+byte length;
+unsigned long last;
+
+void setup() {
+  Serial.begin(9600);
+  Serial.println("Ready");
+}
+
+void loop() {
+  if (Serial.available()) {
+    if (length < sizeof line) line[length++] = toupper(Serial.read());
+    last = millis();
+  } else if (length && millis() - last > 5) {
+    Serial.write(line, length);
+    length = 0;
+  }
+}
+`;
 const PIC_ECHO = `
 #include <enki.h>
 
@@ -356,6 +378,12 @@ void main(void) {
   }
 }
 `;
+
+/** The program that answers in capitals on `boardId`. */
+function echoFor(boardId: BoardId): string {
+  if (BOARDS[boardId].language === 'c') return `${picHeader(boardId as PicBoardId)}${PIC_ECHO}`;
+  return boardId === 'attiny85' ? TINY_ECHO : ARDUINO_ECHO;
+}
 
 function lcdText(circuit: Circuit, id: string): [string, string] {
   const text = String.fromCharCode(...(circuit.readOutputs().get(id) as LcdScreen).characters);
@@ -1320,7 +1348,7 @@ void main(void) {
 
   describe.each(COMPILED_BOARD_IDS.filter((id) => BOARDS[id].serial))('the serial monitor on the %s', (boardId) => {
     test('shows what the program sends, and sends it text', async () => {
-      const source = BOARDS[boardId].language === 'c' ? `${picHeader(boardId as PicBoardId)}${PIC_ECHO}` : ARDUINO_ECHO;
+      const source = echoFor(boardId);
       const board = BOARDS[boardId].create(await compile(boardId, source));
       const text = serialText(board);
       board.run(0.2);
@@ -1334,7 +1362,7 @@ void main(void) {
     test.runIf(BOARDS[boardId].serial !== 'usb')(
       'the serial port takes its pins: TX idles high and shows each bit, and the monitor reads and sends at its rate',
       async () => {
-        const source = BOARDS[boardId].language === 'c' ? `${picHeader(boardId as PicBoardId)}${PIC_ECHO}` : ARDUINO_ECHO;
+        const source = echoFor(boardId);
         const board = BOARDS[boardId].create(await compile(boardId, source));
         const { tx } = BOARDS[boardId].serial as { tx: PinName };
         const changes: [number, PinLevel][] = [];
@@ -1342,13 +1370,16 @@ void main(void) {
         const text = serialText(board);
         board.run(0.2);
         expect(text()).toBe('Ready\r\n');
-        // 9600 baud, as near as the chip's clock makes it: 9615.
+        // 9600 baud, as near as the chip's clock makes it: 9615 from a USART at 16 MHz, and 9547 from ATTinyCore's Serial
+        // at 8 MHz, whose bits take 838 cycles, where 833 would make 9600.
         const baud = board.serialBaud!(0)!;
-        expect(baud).toBeCloseTo(9615, -1);
-        expect(changes[0][1]).toBe('high');
+        expect(Math.abs(baud / 9600 - 1)).toBeLessThan(0.006);
+        // ATTinyCore's Serial.begin makes TX an output before it sets it high, so it's low for a moment first.
+        const on = changes.findIndex(([, level]) => level === 'high');
+        expect(on).toBe(boardId === 'attiny85' ? 1 : 0);
         expect(board.level(tx)).toBe('high');
-        // From the first start bit on: the first change is the port turning on.
-        const bits = changes.slice(1);
+        // From the first start bit on: the change before is the port turning on.
+        const bits = changes.slice(on + 1);
         const shortest = Math.min(...bits.slice(1).map(([time], i) => time - bits[i][0]));
         expect(shortest).toBeCloseTo(1 / baud, 5);
 
@@ -1402,6 +1433,98 @@ ${ports
       }
       expect(copied()).toBe(ports.map(({ name }) => `hi ${name} `).join(''));
       expect(answers.map((answer) => answer())).toEqual(ports.map(({ name }) => `HI ${name.toUpperCase()} `));
+    });
+  });
+
+  // Roadmap week 62: ATTinyCore's Serial, which it does in software on PB0 and PB1.
+  describe('the ATtiny85’s Serial', () => {
+    test('the program’s rate comes from how long TX’s bits are, and the monitor at another reads it garbled', async () => {
+      const source = 'void setup() { Serial.begin(4800); }\nvoid loop() { Serial.println("Hi"); delay(20); }\n';
+      const board = BOARDS.attiny85.create(await compile('attiny85', source));
+      board.setMonitorBaud!(4800);
+      const text = serialText(board);
+      board.run(0.002);
+      // Before there have been a few pulses, there's no rate to give.
+      expect(board.serialBaud!(0)).toBeNull();
+      board.run(0.1);
+      expect(Math.abs(board.serialBaud!(0)! / 4800 - 1)).toBeLessThan(0.002);
+      // A line takes 8 ms, then 20 more.
+      expect(text()).toBe('Hi\r\n'.repeat(4));
+      board.setMonitorBaud!(9600);
+      const later = serialText(board);
+      board.run(0.1);
+      expect(later()).not.toContain('Hi');
+    });
+
+    test('Serial.end gives TX back as a pin, and what the monitor sends then is lost', async () => {
+      const source = `void setup() {
+  Serial.begin(9600);
+  Serial.print("Bye");
+  Serial.end();
+  pinMode(0, OUTPUT);
+}
+
+void loop() {
+  digitalWrite(0, !digitalRead(0));
+  delay(1);
+  if (Serial.available()) digitalWrite(3, HIGH);
+}
+`;
+      const board = BOARDS.attiny85.create(await compile('attiny85', source));
+      const text = serialText(board);
+      let changes = 0;
+      board.watch('PB0', () => changes++);
+      board.run(0.05);
+      board.sendSerial('x');
+      board.run(0.05);
+      expect(text()).toBe('Bye');
+      expect(changes).toBeGreaterThan(50);
+      expect(board.serialBaud!(0)).toBeNull();
+      expect(board.isHigh('PB3')).toBe(false);
+    });
+  });
+
+  // Roadmap week 62: the AVRs' analog comparator, with the A/D's multiplexer giving it a knob's voltage.
+  describe.each([
+    ['uno', ['13', '12'], 'A0', 0],
+    ['mega', ['13', '12'], 'A0', 0],
+    ['attiny85', ['PB3', 'PB4'], 'PB2', 1],
+  ] as const)('the analog comparator on the %s', (boardId, [output, risen], knob, channel) => {
+    test('compares the bandgap’s 1.1 V with a knob’s voltage, and interrupts as its output rises', async () => {
+      const pin = (name: string) => BOARDS[boardId].pins.find((p) => p.name === name)!.code;
+      const source = `volatile byte rises;
+
+ISR(${boardId === 'attiny85' ? 'ANA_COMP_vect' : 'ANALOG_COMP_vect'}) { rises++; }
+
+void setup() {
+  pinMode(${pin(output)}, OUTPUT);
+  pinMode(${pin(risen)}, OUTPUT);
+  ADCSRA &= ~_BV(ADEN);                  // with the A/D off, ACME lets ADMUX pick the negative input
+  ADCSRB |= _BV(ACME);
+  ADMUX = (ADMUX & 0xf0) | ${channel};
+  ACSR = _BV(ACBG) | _BV(ACIS1) | _BV(ACIS0);
+  ACSR |= _BV(ACI);
+  ACSR |= _BV(ACIE);
+}
+
+void loop() {
+  digitalWrite(${pin(output)}, ACSR & _BV(ACO) ? HIGH : LOW);
+  digitalWrite(${pin(risen)}, rises & 1);
+}
+`;
+      const board = BOARDS[boardId].create(await compile(boardId, source));
+      const shown = (volts: number) => {
+        board.setVoltage(knob, volts);
+        board.run(0.01);
+        return [board.isHigh(output), board.isHigh(risen)];
+      };
+      expect([shown(3), shown(0.5), shown(1.5), shown(1), shown(4.9)]).toEqual([
+        [false, false],
+        [true, true],
+        [false, true],
+        [true, false],
+        [false, false],
+      ]);
     });
   });
 
@@ -2105,7 +2228,8 @@ function flowchartTests(boardId: BoardId) {
 
   // Roadmap week 26. Lines come while the flowchart waits, as they would on a real board.
   test.runIf(BOARDS[boardId].serial)('a flowchart turns an LED on when you type “on”, whatever the line ending', async () => {
-    const parts = onBoard([{ id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } }]);
+    // The ATtiny85 has no pin 13, and its first free pin, PB0, is Serial's TX.
+    const parts = onBoard([{ id: 'led', kind: 'led', name: 'lamp', pins: { pin: tiny ? '3' : '13' } }]);
     const chart: Flowchart = {
       variables: [],
       setup: [],
@@ -2120,19 +2244,21 @@ function flowchartTests(boardId: BoardId) {
     const text = serialText(circuit.board);
     const lit = () => circuit.board.isHigh(parts[0].pins.pin);
     circuit.board.run(0.1);
+    // A line without an ending ends 100 ms after its last character, which the flowchart sees on a pass after that: up
+    // to two 300 ms Waits and the passes' own time, more than 0.6 s on the ATtiny85 at 8 MHz.
     for (const ending of ['\n', '\r', '\r\n', '']) {
       circuit.board.sendSerial(`on${ending}`);
-      circuit.board.run(0.6);
+      circuit.board.run(0.7);
       expect(lit(), `after on${JSON.stringify(ending)}`).toBe(true);
       circuit.board.sendSerial(`off${ending}`);
-      circuit.board.run(0.6);
+      circuit.board.run(0.7);
       expect(lit(), `after off${JSON.stringify(ending)}`).toBe(false);
     }
     // A line keeps its first 16 characters.
     circuit.board.sendSerial('this line is far too long\n');
-    circuit.board.run(0.6);
+    circuit.board.run(0.7);
     expect(text()).toBe(`${'You typed: on\r\nYou typed: off\r\n'.repeat(4)}You typed: this line is far\r\n`);
-    // About 4 s on an AVR board, for 5.5 s of chip time.
+    // About 4.5 s on an AVR board, for 6.4 s of chip time.
   }, 15_000);
 
   test.runIf(BOARDS[boardId].serial)('a While loop reads typed each time round, so it can wait for a line', async () => {

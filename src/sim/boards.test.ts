@@ -221,14 +221,15 @@ describe('pin tables', () => {
     expect(names('mega', 'pwm')).toEqual(['2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '44', '45', '46']);
   });
   // Roadmap week 50.
-  test('serial ports: the Mega’s Serial1–3 on 18 and 19, 16 and 17, 14 and 15, and the Leonardo’s Serial1 on 1 and 0', () => {
+  test('serial ports: the Mega’s Serial1–3 on 18 and 19, 16 and 17, 14 and 15, the Leonardo’s Serial1 on 1 and 0, the ATtiny85’s on PB0 and PB1', () => {
     const ports = (id: BoardId) =>
       serialPorts(BOARDS[id]).map(({ number, name, pins }) => `${number} ${name} ${pins === 'usb' ? 'USB' : `${pins.tx}/${pins.rx}`}`);
     expect(ports('mega')).toEqual(['0 Serial 1/0', '1 Serial1 18/19', '2 Serial2 16/17', '3 Serial3 14/15']);
     expect(ports('leonardo')).toEqual(['0 Serial USB', '1 Serial1 1/0']);
     expect(ports('uno')).toEqual(['0 Serial 1/0']);
     expect(ports('pico')).toEqual(['0 Serial USB']);
-    expect(ports('attiny85')).toEqual([]);
+    expect(ports('attiny85')).toEqual(['0 Serial PB0/PB1']);
+    expect(ports('pic16f84a')).toEqual([]);
   });
 });
 

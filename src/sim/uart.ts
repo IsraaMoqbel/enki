@@ -85,19 +85,21 @@ export class UartReceiver {
 
 /**
  * A UART's transmitter: sends bytes one frame after another at the rate `baud()` gives as each starts, calling
- * `onLevel` each time the line changes. The line is high while idle.
+ * `onLevel` each time the line changes, and `onIdle` once the last frame has ended. The line is high while idle.
  */
 export class UartTransmitter {
   private readonly schedule: Schedule;
   private readonly baud: () => number;
   private readonly onLevel: (high: boolean) => void;
+  private readonly onIdle: () => void;
   private readonly queue: number[] = [];
   private sending = false;
 
-  constructor(schedule: Schedule, baud: () => number, onLevel: (high: boolean) => void) {
+  constructor(schedule: Schedule, baud: () => number, onLevel: (high: boolean) => void, onIdle = () => {}) {
     this.schedule = schedule;
     this.baud = baud;
     this.onLevel = onLevel;
+    this.onIdle = onIdle;
   }
 
   send(bytes: readonly number[]): void {
@@ -111,6 +113,7 @@ export class UartTransmitter {
     this.sending = byte !== undefined && baud > 0;
     if (!this.sending) {
       this.queue.length = 0;
+      this.onIdle();
       return;
     }
     const bits = frameBits(byte!);

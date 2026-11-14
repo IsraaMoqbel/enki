@@ -18,8 +18,10 @@ import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inp
 import { loadIntelHex } from '../intelHex';
 import { EIGHT_N_ONE, UartReceiver, UartTransmitter, frameBits, type UartFormat } from '../uart';
 import type { AvrChip } from './chips';
+import { AvrComparator } from './comparator';
 import { AvrEeprom } from './eeprom';
 import { AvrPll } from './pll';
+import { SoftwareSerialPort } from './softwareSerial';
 import { AvrSpi } from './spi';
 import { AvrTimer4 } from './timer4';
 import { AvrUsb } from './usb';
@@ -102,10 +104,12 @@ export class AvrBoard implements Board {
    */
   private readonly i2cWires: { bus: I2cPinBus; sda: AvrPin; scl: AvrPin } | null = null;
   /**
-   * The serial ports, by Arduino's number for each (0 for Serial, 1 for Serial1): the USARTs, and on chips with USB,
-   * Serial over USB. None on the ATtiny85.
+   * The serial ports, by Arduino's number for each (0 for Serial, 1 for Serial1): the USARTs, on chips with USB Serial
+   * over USB, and on the ATtiny85 the Serial ATTinyCore does in software.
    */
   private readonly serialPorts = new Map<number, SerialConnection>();
+  /** The analog comparator, on chips Enki has one for. */
+  private readonly comparator: AvrComparator | null = null;
   /** On chips with USB, the computer at the other end of the cable, whose serial port is Arduino's Serial. */
   private readonly usbHost: UsbHost | null = null;
   private readonly ports = new Map<string, AVRIOPort>();
@@ -117,6 +121,10 @@ export class AvrBoard implements Board {
   private readonly driven = new Map<PinName, boolean>();
   /** Voltages that parts apply to analog pins. */
   private readonly applied = new Map<PinName, number>();
+  /** The voltage at each port's pins, by port letter and bit (`B1`), for the comparator (see updateInputs). */
+  private readonly volts = new Map<string, number>();
+  /** Levels the serial monitor drives pins to as it sends, by port letter and bit, over what parts do. */
+  private readonly monitorDriven = new Map<string, boolean>();
   /** What each pin floats at while nothing holds it (see BoardModel.create). */
   private readonly floating = new Map<PinName, number>();
   /**
@@ -163,6 +171,12 @@ export class AvrBoard implements Board {
     new AvrEeprom(this.cpu, spec.clockHz, chip.eeprom, eeprom);
     this.adc = new AVRADC(this.cpu, chip.adc);
     if (chip.adcMux5Bit !== undefined) moveMux5(this.cpu, chip.adc, chip.adcMux5Bit);
+    if (chip.comparator) {
+      this.comparator = new AvrComparator(this.cpu, chip.comparator, {
+        pinVolts: (port, bit) => this.volts.get(`${port}${bit}`) ?? 0,
+        channelVolts: (channel) => this.adc.channelValues[channel] ?? 0,
+      });
+    }
     if (chip.twi) {
       const twi = new AVRTWI(this.cpu, chip.twi, spec.clockHz);
       twi.eventHandler = new AvrI2cBus(twi, this.i2cDevices);
@@ -176,6 +190,17 @@ export class AvrBoard implements Board {
       const usart = new UsartPort(this.cpu, config, spec.clockHz, () => this.monitorBaud, take ?? null);
       this.serialPorts.set(Number(number), usart);
     }
+    const software = chip.softwareSerial && this.comparator && { ...chip.softwareSerial, comparator: this.comparator };
+    const softwareSerial =
+      software &&
+      new SoftwareSerialPort({
+        now: () => this.timeSeconds,
+        schedule: (seconds, callback) => this.cpu.addClockEvent(callback, Math.round(seconds * spec.clockHz)),
+        monitorBaud: () => this.monitorBaud,
+        on: () => software.comparator.interrupting,
+        driveRx: (high) => this.monitorDrive(software.port, software.rx, high),
+      });
+    if (softwareSerial) this.serialPorts.set(0, softwareSerial);
     if (chip.usb) {
       const usbHost = new UsbHost(this.cpu, new AvrUsb(this.cpu, chip.usb), spec.clockHz);
       const port: SerialConnection = { listeners: new Set(), send: (bytes) => usbHost.sendSerial(bytes) };
@@ -190,6 +215,10 @@ export class AvrBoard implements Board {
       // A write to PORT can switch a pull-up on or off.
       port.addListener(() => this.updateInputs(letter));
       this.ports.set(letter, port);
+    }
+    if (software && softwareSerial) {
+      const port = this.ports.get(software.port)!;
+      port.addListener(() => softwareSerial.tx(port.pinState(software.tx) !== PinState.Low));
     }
     // The SPI controller's and the USI's pins are on port B. They listen to it after the board, which sets PIN.
     if (chip.spi && chip.spiPins) {
@@ -369,6 +398,14 @@ export class AvrBoard implements Board {
     return taken === null ? 'input' : taken ? 'high' : 'low';
   }
 
+  /** The serial monitor drives a pin high or low, over what parts do, or lets it go (null). */
+  private monitorDrive(letter: string, bit: number, high: boolean | null): void {
+    const key = `${letter}${bit}`;
+    if (high === null) this.monitorDriven.delete(key);
+    else this.monitorDriven.set(key, high);
+    this.updateInputs(letter);
+  }
+
   /** A USART takes a pin, drives it (true or false), makes it an input (null) or gives it back (undefined). */
   private takePin(letter: string, bit: number, state: boolean | null | undefined): void {
     const key = `${letter}${bit}`;
@@ -383,7 +420,8 @@ export class AvrBoard implements Board {
 
   /**
    * Works out the voltage at each pin of a port (null: the analog-only pins), for what it reads as an input and what
-   * the A/D measures: what the program drives it to, else what's connected to it (see inputVolts).
+   * the A/D and the comparator measure: what the program drives it to, else what the serial monitor does as it sends,
+   * else what's connected to it (see inputVolts).
    */
   private updateInputs(letter: string | null) {
     const port = letter === null ? undefined : this.ports.get(letter)!;
@@ -399,7 +437,9 @@ export class AvrBoard implements Board {
         state = taken === null ? (pulled ? PinState.InputPullUp : PinState.Input) : taken ? PinState.High : PinState.Low;
       }
       const pullUp = state === PinState.InputPullUp;
-      let volts = inputVolts(this.driven.get(pin.name), this.applied.get(pin.name), pullUp, this.floating.get(pin.name));
+      const sent = letter === null ? undefined : this.monitorDriven.get(`${letter}${pin.bit}`);
+      const driven = sent ?? this.driven.get(pin.name);
+      let volts = inputVolts(driven, this.applied.get(pin.name), pullUp, this.floating.get(pin.name));
       if (state === PinState.High) volts = SUPPLY_VOLTS;
       if (state === PinState.Low) volts = 0;
       // With a device on the bus, SDA and SCL have its pull-ups: high unless the chip, or a device, holds them low.
@@ -407,8 +447,10 @@ export class AvrBoard implements Board {
         volts = state === PinState.Low || (pin === wires.sda && wires.bus.holdingSda) ? 0 : SUPPLY_VOLTS;
       }
       port?.setPin(pin.bit!, volts >= HIGH_FROM_VOLTS);
+      if (letter !== null) this.volts.set(`${letter}${pin.bit}`, volts);
       if (pin.adcChannel !== undefined) this.adc.channelValues[pin.adcChannel] = volts;
     }
+    this.comparator?.update();
   }
 
   /** Tells the I2C bus the wires' levels. A device holding SDA low changes them, so it goes round until SDA settles. */
@@ -447,7 +489,7 @@ function moveMux5(cpu: CPU, { ADCSRA, ADCSRB }: ADCConfig, bit: number) {
 }
 
 /** A serial port as the serial monitor sees it: what it sends, and what's sent to it, and at what rate (null: any). */
-interface SerialConnection {
+export interface SerialConnection {
   readonly listeners: Set<(byte: number) => void>;
   send(bytes: readonly number[]): void;
   baud?(): number | null;

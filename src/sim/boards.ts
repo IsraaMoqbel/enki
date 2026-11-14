@@ -29,9 +29,11 @@ export interface BoardModel {
   i2c: { sda: PinName; scl: PinName } | null;
   /**
    * The serial port the serial monitor shows (Arduino's Serial): its pins, or 'usb' for one over USB that takes none,
-   * as the Leonardo's. Null on boards without one the simulator reads.
+   * as the Leonardo's. Null on boards without one the simulator reads. `inSoftware` is for the ATtiny85's, which
+   * ATTinyCore does in software: it has its pins only while the program uses Serial, and the chip has only five, so
+   * parts aren't kept off them.
    */
-  serial: { tx: PinName; rx: PinName } | 'usb' | null;
+  serial: { tx: PinName; rx: PinName; inSoftware?: true } | 'usb' | null;
   /**
    * The pins of Arduino's Serial1, Serial2 and Serial3 on boards that have them, in that order. The serial monitor can
    * show any of them instead of Serial, as if wired to their pins.
@@ -221,8 +223,8 @@ export const BOARDS: Record<BoardId, BoardModel> = {
       name: 'ATtiny85 (bare chip)',
       // Its USI works I2C a bit at a time, on PB0 (SDA) and PB2 (SCL).
       i2c: { sda: 'PB0', scl: 'PB2' },
-      // ATTinyCore's Serial is in software, on PB0 and PB1; the simulator doesn't read it.
-      serial: null,
+      // ATTinyCore's Serial is in software, on PB0 and PB1 (see avr/softwareSerial.ts).
+      serial: { tx: 'PB0', rx: 'PB1', inSoftware: true },
       spi: { mosi: 'PB1', miso: 'PB0', sck: 'PB2' },
       // ATTinyCore's tone() takes timer 1, which makes the PWM on PB1 and PB4, and so does its Servo library, which
       // sketches get instead of the Library Manager's (see BOARD_LIBRARIES in server/compile.ts).
@@ -332,9 +334,14 @@ export function samePin(name: PinName, from: readonly PinInfo[], to: readonly Pi
   return (to.find((p) => p.code === number) ?? to.find((p) => p.arduino === number))?.name;
 }
 
-/** The pins the board's serial port uses, which new parts avoid. */
+/** The pins the board's serial port uses, TX then RX, which Print and typed can't share. */
 export function serialPins(board: BoardModel): PinName[] {
   return board.serial && board.serial !== 'usb' ? [board.serial.tx, board.serial.rx] : [];
+}
+
+/** The serial port's pins that new parts, and parts moved to free pins, keep off: none on the ATtiny85. */
+export function serialPinsKeptFree(board: BoardModel): PinName[] {
+  return board.serial && board.serial !== 'usb' && board.serial.inSoftware ? [] : serialPins(board);
 }
 
 /** A serial port the serial monitor can show, as Arduino's code names it and numbers it (Board.onSerialOutput). */

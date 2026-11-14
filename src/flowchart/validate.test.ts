@@ -288,10 +288,10 @@ describe('Print', () => {
   });
 
   test('needs a serial port the serial monitor shows', () => {
-    for (const board of [BOARDS.attiny85, BOARDS.pic16f84a]) {
-      const { blocks } = validateChart({ variables: [], setup: [], loop: [print('"Hi"')] }, board);
-      expect(blocks.get('p'), board.id).toBe('This board has no serial port that the serial monitor shows');
-    }
+    const { blocks } = validateChart({ variables: [], setup: [], loop: [print('"Hi"')] }, BOARDS.pic16f84a);
+    expect(blocks.get('p')).toBe('This board has no serial port that the serial monitor shows');
+    // The ATtiny85's is in software (roadmap week 62).
+    expect(validateChart({ variables: [], setup: [], loop: [print('"Hi"')] }, BOARDS.attiny85).blocks.get('p')).toBeUndefined();
   });
 
   test('can’t share the serial port’s pins with a part or a Set pin block', () => {
@@ -303,6 +303,11 @@ describe('Print', () => {
     const pinBlock: Block = { id: 'rx', type: 'writePin', pin: 'RC7', level: 'HIGH' };
     expect(validateChart({ variables: [], setup: [], loop: [print('"Hi"'), pinBlock] }, BOARDS.pic16f877a).blocks.get('p')).toBe(
       'Print uses the serial port, on pins RC6 and RC7, but A Set pin block uses pin RC7. Move it to another pin.',
+    );
+    // The ATtiny85's Serial has its pins only while the program uses it, but a flowchart that prints uses it.
+    const tinyLed: PartConfig = { ...led, pins: { pin: 'PB0' } };
+    expect(validateChart({ variables: [], setup: [], loop }, BOARDS.attiny85, [tinyLed]).blocks.get('p')).toBe(
+      'Print uses the serial port, on pins PB0 and PB1, but lamp uses pin PB0. Move it to another pin.',
     );
   });
 });
@@ -333,9 +338,7 @@ describe('typed, the line typed in the serial monitor', () => {
   });
 
   test('needs a serial port the serial monitor shows, and its pins', () => {
-    for (const board of [BOARDS.attiny85, BOARDS.pic16f84a]) {
-      expect(problem(when('typed == "on"'), board), board.id).toBe('This board has no serial port that the serial monitor shows');
-    }
+    expect(problem(when('typed == "on"'), BOARDS.pic16f84a)).toBe('This board has no serial port that the serial monitor shows');
     const led: PartConfig = { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '0' } };
     const on: Block = { id: 'on', type: 'partAction', partId: 'led', action: 'on', settings: {} };
     const blocks = validateChart({ variables: [], setup: [], loop: [when('typed == "on"'), on] }, uno, [led]).blocks;

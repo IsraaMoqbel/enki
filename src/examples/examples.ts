@@ -6,7 +6,7 @@ import { generatePython } from '../flowchart/pythonCodegen';
 import { usesI2c } from '../parts/lcd';
 import { fitPartToBoard } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
-import { BOARDS, samePin, serialPins, type BoardModel } from '../sim/boards';
+import { BOARDS, samePin, serialPinsKeptFree, type BoardModel } from '../sim/boards';
 
 // The examples in the app's Example menu. A flowchart example runs on every board it fits, its Code tab made from the
 // flowchart for the board; a code example is an Arduino sketch, a C program for the PICs, or MicroPython for the Pico.
@@ -32,7 +32,7 @@ export function exampleOn(example: Example, board: BoardModel): { flowchart: Flo
   const home = BOARDS[example.boards[0]].pins;
   // Parts that move to free pins keep off the serial port's, the I2C bus's if a part is on it, and each other's.
   const i2c = example.parts.some(usesI2c) && board.i2c ? [board.i2c.sda, board.i2c.scl] : [];
-  const taken = new Set([...serialPins(board), ...i2c]);
+  const taken = new Set([...serialPinsKeptFree(board), ...i2c]);
   const parts = example.parts.map((part) => fitPartToBoard(part, board.pins, home, taken));
   const flowchart = changePins(example.flowchart ?? EMPTY_FLOWCHART, (pin) => samePin(pin, home, board.pins) ?? pin);
   const code =

@@ -34,6 +34,7 @@ import {
   type TWIConfig,
 } from 'avr8js';
 
+import type { AvrComparatorConfig } from './comparator';
 import type { AvrEepromConfig } from './eeprom';
 import type { PllConfig } from './pll';
 import type { Timer4Config } from './timer4';
@@ -101,6 +102,26 @@ export interface AvrChip {
   gpior: [number, number, number];
   /** The data EEPROM (see eeprom.ts). */
   eeprom: AvrEepromConfig;
+  /** The analog comparator (see comparator.ts), on chips Enki has one for: all but the ATmega32U4. */
+  comparator?: AvrComparatorConfig;
+  /**
+   * On chips without a USART, the pins of the Serial that ATTinyCore does in software (TinySoftwareSerial): TX and RX
+   * on `port`, AIN0 and AIN1, as RX uses the comparator (see softwareSerial.ts).
+   */
+  softwareSerial?: { port: string; tx: number; rx: number };
+}
+
+/**
+ * The ATmegas' analog comparator: ACSR at I/O address 0x30, and the A/D's registers at the ATmega328P's addresses;
+ * AIN0 and AIN1 at `ain0` and `ain1`, and its interrupt at `interrupt`.
+ */
+function atmegaComparator(
+  interrupt: number,
+  ain0: AvrComparatorConfig['ain0'],
+  ain1: AvrComparatorConfig['ain1'],
+  mux5Bit?: number,
+): AvrComparatorConfig {
+  return { ACSR: 0x50, ADCSRA: 0x7a, ADCSRB: 0x7b, ADMUX: 0x7c, muxMask: 0x07, mux5Bit, interrupt, ain0, ain1 };
 }
 
 /** The ATmegas' EEPROM registers, from EECR at I/O address 0x1F. */
@@ -122,6 +143,8 @@ export const ATMEGA328P: AvrChip = {
   gpior: [0x3e, 0x4a, 0x4b],
   // EE READY is vector 22, two words each.
   eeprom: { bytes: 1024, ...ATMEGA_EEPROM_REGISTERS, readyInterrupt: 22 * 2 },
+  // ANALOG COMP is vector 23. AIN0 and AIN1 are PD6 and PD7, the Uno's pins 6 and 7.
+  comparator: atmegaComparator(23 * 2, { port: 'D', bit: 6 }, { port: 'D', bit: 7 }),
 };
 
 // ATtiny85 values come from avr-libc's iotnx5.h and the datasheet. Its I/O registers sit at I/O address + 0x20 in
@@ -209,6 +232,18 @@ export const ATTINY85: AvrChip = {
   gpior: [0x31, 0x32, 0x33],
   // EECR is at I/O address 0x1C; EE READY is vector 6.
   eeprom: { bytes: 512, EECR: 0x3c, EEDR: 0x3d, EEARL: 0x3e, EEARH: 0x3f, readyInterrupt: 6 },
+  // ACSR is at I/O address 0x08; ANA_COMP is vector 7. AIN0 and AIN1 are PB0 and PB1, and ADMUX's MUX1:0 pick ADC0–3.
+  comparator: {
+    ACSR: 0x28,
+    ADCSRA: 0x26,
+    ADCSRB: 0x23,
+    ADMUX: 0x27,
+    muxMask: 0x03,
+    interrupt: 7,
+    ain0: { port: 'B', bit: 0 },
+    ain1: { port: 'B', bit: 1 },
+  },
+  softwareSerial: { port: 'B', tx: 0, rx: 1 },
 };
 
 // ATmega2560 values come from avr-libc's iomxx0_1.h and the datasheet.
@@ -350,6 +385,8 @@ export const ATMEGA2560: AvrChip = {
   },
   gpior: [0x3e, 0x4a, 0x4b],
   eeprom: { bytes: 4096, ...ATMEGA_EEPROM_REGISTERS, readyInterrupt: vector(30) },
+  // ANALOG COMP is vector 28. AIN0 is PE2, on none of the Mega's pins, and AIN1 PE3, its pin 5. MUX5 picks ADC8–15.
+  comparator: atmegaComparator(vector(28), { port: 'E', bit: 2 }, { port: 'E', bit: 3 }, 3),
 };
 
 // ATmega32U4 values come from avr-libc's iom32u4.h and the datasheet. Its vectors are numbered as the ATmega2560's up
