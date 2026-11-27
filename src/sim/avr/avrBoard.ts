@@ -125,6 +125,16 @@ export class AvrBoard implements Board {
   private readonly volts = new Map<string, number>();
   /** Levels the serial monitor drives pins to as it sends, by port letter and bit, over what parts do. */
   private readonly monitorDriven = new Map<string, boolean>();
+  /**
+   * Levels the serial monitor holds USARTs' RXD pins at, by port letter and bit: high while it isn't sending, and each
+   * bit as it sends. It holds them through a resistor, as an Uno's USB-serial chip does pin 0 through 1 kΩ, so a part
+   * that connects the pin outweighs it, and it outweighs a knob and the pull-up.
+   */
+  private readonly lines = new Map<string, boolean>();
+  /** What reads each of those pins' levels as they change: its USART's receiver. */
+  private readonly lineReaders = new Map<string, (high: boolean) => void>();
+  /** Each port pin's name, by port letter and bit. */
+  private readonly pinNames = new Map<string, PinName>();
   /** What each pin floats at while nothing holds it (see BoardModel.create). */
   private readonly floating = new Map<PinName, number>();
   /**
@@ -160,6 +170,7 @@ export class AvrBoard implements Board {
     for (const pin of spec.pins) {
       this.pinTable.set(pin.name, pin);
       if (pin.port) this.pinsByPort.set(pin.port, [...(this.pinsByPort.get(pin.port) ?? []), pin]);
+      if (pin.port) this.pinNames.set(`${pin.port}${pin.bit}`, pin.name);
       else this.portless.push(pin);
     }
 
@@ -186,6 +197,8 @@ export class AvrBoard implements Board {
       const take = pins && {
         tx: (high: boolean | undefined) => this.takePin(pins.port, pins.tx, high),
         rx: (input: boolean) => this.takePin(pins.port, pins.rx, input ? null : undefined),
+        line: (high: boolean) => this.holdLine(pins.port, pins.rx, high),
+        onRx: (reader: (high: boolean) => void) => void this.lineReaders.set(`${pins.port}${pins.rx}`, reader),
       };
       const usart = new UsartPort(this.cpu, config, spec.clockHz, () => this.monitorBaud, take ?? null);
       this.serialPorts.set(Number(number), usart);
@@ -216,6 +229,8 @@ export class AvrBoard implements Board {
       port.addListener(() => this.updateInputs(letter));
       this.ports.set(letter, port);
     }
+    // The serial monitor has held the USARTs' RXD pins high from the start.
+    for (const letter of new Set(Object.values(chip.usartPins ?? {}).map((pins) => pins.port))) this.updateInputs(letter);
     if (software && softwareSerial) {
       const port = this.ports.get(software.port)!;
       port.addListener(() => softwareSerial.tx(port.pinState(software.tx) !== PinState.Low));
@@ -391,11 +406,28 @@ export class AvrBoard implements Board {
     return this.serialPorts.get(port)?.baud?.() ?? null;
   }
 
-  /** A pin's level: a USART's while it has taken the pin, else its port's. */
+  /**
+   * A pin's level: a USART's while it has taken the pin, else its port's; an input the serial monitor holds is at the
+   * monitor's level unless a part connects it, as a part on it sees it.
+   */
   private pinLevel(port: AVRIOPort, letter: string, bit: number): PinLevel {
-    const taken = this.taken.get(`${letter}${bit}`);
-    if (taken === undefined) return LEVELS[port.pinState(bit)];
-    return taken === null ? 'input' : taken ? 'high' : 'low';
+    const key = `${letter}${bit}`;
+    const taken = this.taken.get(key);
+    const level = taken === undefined ? LEVELS[port.pinState(bit)] : taken === null ? 'input' : taken ? 'high' : 'low';
+    const line = this.lines.get(key);
+    if (level !== 'input' || line === undefined || this.driven.has(this.pinNames.get(key)!)) return level;
+    return line ? 'high' : 'low';
+  }
+
+  /** The serial monitor holds a USART's RXD pin at `high` (see lines). */
+  private holdLine(letter: string, bit: number, high: boolean): void {
+    const key = `${letter}${bit}`;
+    if (this.lines.get(key) === high) return;
+    this.lines.set(key, high);
+    // The ports are made after the USARTs, and then see the line.
+    if (!this.ports.has(letter)) return;
+    this.updateInputs(letter);
+    this.watchers.get(letter)?.forEach((watcher) => watcher());
   }
 
   /** The serial monitor drives a pin high or low, over what parts do, or lets it go (null). */
@@ -437,8 +469,10 @@ export class AvrBoard implements Board {
         state = taken === null ? (pulled ? PinState.InputPullUp : PinState.Input) : taken ? PinState.High : PinState.Low;
       }
       const pullUp = state === PinState.InputPullUp;
-      const sent = letter === null ? undefined : this.monitorDriven.get(`${letter}${pin.bit}`);
-      const driven = sent ?? this.driven.get(pin.name);
+      const key = letter === null ? undefined : `${letter}${pin.bit}`;
+      const sent = key === undefined ? undefined : this.monitorDriven.get(key);
+      const line = key === undefined ? undefined : this.lines.get(key);
+      const driven = sent ?? this.driven.get(pin.name) ?? line;
       let volts = inputVolts(driven, this.applied.get(pin.name), pullUp, this.floating.get(pin.name));
       if (state === PinState.High) volts = SUPPLY_VOLTS;
       if (state === PinState.Low) volts = 0;
@@ -447,7 +481,10 @@ export class AvrBoard implements Board {
         volts = state === PinState.Low || (pin === wires.sda && wires.bus.holdingSda) ? 0 : SUPPLY_VOLTS;
       }
       port?.setPin(pin.bit!, volts >= HIGH_FROM_VOLTS);
-      if (letter !== null) this.volts.set(`${letter}${pin.bit}`, volts);
+      if (key !== undefined) {
+        this.volts.set(key, volts);
+        this.lineReaders.get(key)?.(volts >= HIGH_FROM_VOLTS);
+      }
       if (pin.adcChannel !== undefined) this.adc.channelValues[pin.adcChannel] = volts;
     }
     this.comparator?.update();
@@ -498,10 +535,15 @@ export interface SerialConnection {
 // avr8js doesn't export the type of its USART configurations.
 type USARTConfig = ConstructorParameters<typeof AVRUSART>[1];
 
-/** What a USART does with its pins: drives TXD (or gives it back, undefined), and makes RXD an input or not. */
+/**
+ * What a USART does with its pins: drives TXD (or gives it back, undefined), and makes RXD an input or not; and how
+ * the serial monitor reaches RXD: it holds the line there (`line`), and the USART reads the pin's level (`onRx`).
+ */
 interface UsartPins {
   tx(high: boolean | undefined): void;
   rx(input: boolean): void;
+  line(high: boolean): void;
+  onRx(reader: (high: boolean) => void): void;
 }
 
 // UCSRA's U2X, which doubles the baud rate.
@@ -510,9 +552,10 @@ const U2X = 0x02;
 /**
  * A USART with the serial monitor at its pins. While its transmitter is on, it takes TXD, which idles high, and sends
  * each byte the program writes as a frame of bits at its baud rate (UBRR and U2X) in the format UCSRC sets, which the
- * serial monitor reads at its own rate (`monitorBaud`, or else the program's). While its receiver is on, it takes RXD
- * as an input, and reads what the serial monitor sends, at the monitor's rate, at its own; while it's off, those bytes
- * are lost, as on a real chip.
+ * serial monitor reads at its own rate (`monitorBaud`, or else the program's). The serial monitor holds RXD high, and
+ * sends there at its own rate, a bit at a time, which parts on the pin see. While its receiver is on, the USART takes
+ * RXD as an input and reads the pin at its own rate, so a part that connects the pin is read instead; while it's off,
+ * what comes is lost, as on a real chip.
  */
 class UsartPort implements SerialConnection {
   readonly listeners = new Set<(byte: number) => void>();
@@ -544,7 +587,12 @@ class UsartPort implements SerialConnection {
     this.monitorReads = new UartReceiver(schedule, monitorRate, deliver, monitorFormat);
     const receive = (byte: number) => this.usart.rxEnable && this.usart.writeByte(byte, true);
     this.usartReads = new UartReceiver(schedule, () => this.rate, receive, () => this.format);
-    this.monitorSends = new UartTransmitter(schedule, monitorRate, (high) => this.usartReads.change(this.now, high));
+    const sendLevel = pins ? (high: boolean) => pins.line(high) : (high: boolean) => this.usartReads.change(this.now, high);
+    this.monitorSends = new UartTransmitter(schedule, monitorRate, sendLevel);
+    if (pins) {
+      pins.onRx((high) => this.usartReads.change(this.now, high));
+      pins.line(true);
+    }
     this.usart.onByteTransmit = (byte) => this.transmit(byte);
     this.usart.onConfigurationChange = () => this.takePins();
   }

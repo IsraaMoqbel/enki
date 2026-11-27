@@ -71,7 +71,8 @@ export class Usart implements PicPeripheral {
   private readonly cpu: PicCore;
   private readonly registers: UsartRegisters;
   private readonly ports: PicPorts;
-  private readonly pins: NonNullable<PicChip['usart']>;
+  /** Its TX and RX pins. */
+  readonly pins: NonNullable<PicChip['usart']>;
   private readonly lineListeners = new Set<(high: boolean) => void>();
   /**
    * The byte waiting in TXREG, and the one in the transmit shift register: its frame's bits, with the oscillator

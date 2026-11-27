@@ -75,6 +75,8 @@ function runOnEnki(program: ComparisonProgram, limit = 100_000): PicSnapshot {
   const { program: assembled, done } = assembleProgram(program);
   // The clock only matters to the watchdog, which CONFIG turns off, and the A/D's RC clock, which no program uses.
   const board = new Pic18Board(4_000_000, assembled);
+  // MPLAB X's simulator has nothing on RX.
+  board.unplugSerial();
   runWithStimulus(board, program.stimulus ?? [], done, limit, program.name);
   const { cpu } = board;
   return {

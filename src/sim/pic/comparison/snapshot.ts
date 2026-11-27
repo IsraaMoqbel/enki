@@ -101,6 +101,8 @@ export function runOnEnki(program: ComparisonProgram, limit = 100_000): PicSnaps
   // MPLAB X takes an instruction cycle as 1 µs, which matters to EEPROM writes, stimulus times, and the watchdog,
   // which CONFIG_WORD turns off.
   const board = new PicBoard({ chip: PIC16F877A, clockHz: 4_000_000 }, { words, config: CONFIG_WORD });
+  // MPLAB X's simulator has nothing on RX.
+  board.unplugSerial();
   runWithStimulus(board, program.stimulus ?? [], done, limit, program.name);
   const { cpu } = board;
   return {

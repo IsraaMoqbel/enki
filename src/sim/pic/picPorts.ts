@@ -92,6 +92,11 @@ export class PicPorts implements PicPeripheral {
   private readonly byPort: PortPin[][];
   /** Levels that parts apply to pins from outside. */
   private readonly driven = new Map<PinName, boolean>();
+  /**
+   * Levels the serial monitor holds pins at through a resistor, as a USB-serial adapter does the RX pin (see setLine):
+   * weaker than a part that connects the pin, stronger than a knob or the pull-up.
+   */
+  private readonly lines = new Map<PinName, boolean>();
   /** Voltages that parts apply to analog pins. */
   private readonly voltages = new Map<PinName, number>();
   /** What each pin floats at while nothing holds it (see float); 0 V until then. */
@@ -230,6 +235,18 @@ export class PicPorts implements PicPeripheral {
     this.update(pin.port);
   }
 
+  /**
+   * The serial monitor holds `name` high or low through a resistor (see lines), or lets it go (null). While it's an
+   * input that no part connects, the pin shows that level, as a part on it sees it.
+   */
+  setLine(name: PinName, high: boolean | null): void {
+    const pin = this.pin(name);
+    if ((this.lines.get(name) ?? null) === high) return;
+    if (high === null) this.lines.delete(name);
+    else this.lines.set(name, high);
+    this.update(pin.port);
+  }
+
   /** Applies a voltage to an analog pin, for the A/D and the input buffer, or takes it away (null). */
   setVoltage(name: PinName, volts: number | null): void {
     const pin = this.pin(name);
@@ -299,7 +316,8 @@ export class PicPorts implements PicPeripheral {
   private inputVolts(pin: PortPin, pullUp: boolean): number {
     const internal = this.internalVoltages.get(pin.name);
     if (internal !== undefined) return internal;
-    return inputVolts(this.driven.get(pin.name), this.voltages.get(pin.name), pullUp, this.floating.get(pin.name));
+    const driven = this.driven.get(pin.name) ?? this.lines.get(pin.name);
+    return inputVolts(driven, this.voltages.get(pin.name), pullUp, this.floating.get(pin.name));
   }
 
   private updatePullUps(): void {
@@ -326,8 +344,10 @@ export class PicPorts implements PicPeripheral {
       const peripheral = this.peripheralOutputs.get(pin.name);
       const outputHigh = peripheral ? peripheral.high : (latch & bit) !== 0;
       const output = (peripheral?.overridesTris || !(tris & bit)) && !(pin.openDrain && outputHigh);
-      const level: PinLevel = output ? (outputHigh ? 'high' : 'low') : 'input';
-      const high = output ? level === 'high' : this.inputVolts(pin, (pullUps & bit) !== 0) >= HIGH_FROM_VOLTS;
+      const high = output ? outputHigh : this.inputVolts(pin, (pullUps & bit) !== 0) >= HIGH_FROM_VOLTS;
+      // An input the serial monitor holds, which no part connects, shows the monitor's level.
+      const line = this.lines.has(pin.name) && !this.driven.has(pin.name) && !this.internalVoltages.has(pin.name);
+      const level: PinLevel = output || line ? (high ? 'high' : 'low') : 'input';
       if (high) inputs |= bit;
       if (this.levels.get(pin.name) !== level) {
         this.levels.set(pin.name, level);

@@ -97,6 +97,8 @@ export class PicBoardBase implements Board {
   private readonly serialListeners = new Set<(byte: number) => void>();
   /** The serial monitor's end of the serial port's line: what it sends to RX. */
   private readonly monitorSends: UartTransmitter | null = null;
+  /** Whether the serial monitor's cable is off (unplugSerial). */
+  private unplugged = false;
 
   constructor({ cpu, clockHz, pins, ports, usart, mssp, debugPort, random }: PicBoardParts) {
     this.core = cpu;
@@ -119,7 +121,9 @@ export class PicBoardBase implements Board {
     // A debug build's Waits read the third to see whether to skip (see skipWait). A real chip reads it as 0.
     cpu.readHooks[debugPort + 2] = () => (this.skippingWait ? SKIP_WAIT : 0);
 
-    // The serial monitor reads the TX pin at its rate, and sends to the RX pin at it, which the USART reads at its own.
+    // The serial monitor reads the TX pin at its rate. It holds the RX pin high, as a USB-serial adapter does through a
+    // resistor, and sends there at its rate, a bit at a time; the USART reads the pin at its own, so a part that
+    // connects the pin is read instead.
     if (usart) {
       const schedule = (seconds: number, callback: () => void) => this.after(seconds, callback);
       const rate = () => clockHz / usart.bitClocks();
@@ -129,7 +133,9 @@ export class PicBoardBase implements Board {
       const monitorReads = new UartReceiver(schedule, monitorRate, deliver, monitorFormat);
       usart.onLine((high) => monitorReads.change(this.timeSeconds, high));
       const usartReads = new UartReceiver(schedule, rate, (byte) => usart.arrive(byte), () => usart.format());
-      this.monitorSends = new UartTransmitter(schedule, monitorRate, (high) => usartReads.change(this.timeSeconds, high));
+      ports.onInput(usart.pins.rx, (high) => usartReads.change(this.timeSeconds, high));
+      this.monitorSends = new UartTransmitter(schedule, monitorRate, (high) => ports.setLine(usart.pins.rx, high));
+      ports.setLine(usart.pins.rx, true);
     }
 
     if (random) {
@@ -224,7 +230,16 @@ export class PicBoardBase implements Board {
   }
 
   sendSerial(text: string, port = 0): void {
-    if (port === 0) this.monitorSends?.send([...new TextEncoder().encode(text)]);
+    if (port === 0 && !this.unplugged) this.monitorSends?.send([...new TextEncoder().encode(text)]);
+  }
+
+  /**
+   * Takes the serial monitor's cable off the chip, so nothing holds its RX pin, as in MPLAB X's simulator, which the
+   * comparison programs are checked against. What the monitor sends after that is lost.
+   */
+  unplugSerial(): void {
+    this.unplugged = true;
+    if (this.usart) this.ports.setLine(this.usart.pins.rx, null);
   }
 
   setMonitorBaud(baud: number | null): void {

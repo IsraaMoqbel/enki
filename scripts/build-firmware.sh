@@ -21,3 +21,4 @@ build attiny85-check attiny85 8000000
 build leonardo-check atmega32u4 16000000
 build timer4-check atmega32u4 16000000
 build eeprom-check atmega328p 16000000
+build serial-echo atmega328p 16000000

@@ -354,6 +354,38 @@ describe('the serial port', () => {
     board.run(0.001);
     expect(board.level('RC6')).toBe('high');
   });
+
+  // Roadmap week 64: the serial monitor holds RX high, as a USB-serial adapter does, and sends there a bit at a time.
+  test('RX is held high by the serial monitor, and shows each bit it sends', () => {
+    const board = pic(ECHO);
+    expect(board.level('RC7')).toBe('high');
+    board.run(0.001);
+    const levels: string[] = [];
+    board.watch('RC7', (level) => levels.push(level));
+    board.sendSerial('A');
+    board.run(0.005);
+    // A (0x41) as a frame: start, 1, 0 ×5, 1, 0, stop.
+    expect(levels).toEqual(['low', 'high', 'low', 'high', 'low', 'high']);
+    expect(board.level('RC7')).toBe('high');
+  });
+
+  test('a part that connects RX outweighs the serial monitor, and the USART reads the part', () => {
+    const board = pic(ECHO);
+    const text = serialText(board);
+    board.run(0.001);
+    board.drive('RC7', false);
+    board.sendSerial('HAL');
+    board.run(0.01);
+    expect(text()).not.toContain('IBM');
+  });
+
+  test('unplugged, as in MPLAB X, nothing holds RX', () => {
+    const board = pic(ECHO);
+    board.unplugSerial();
+    expect(board.level('RC7')).toBe('input');
+    // Nothing on it, and no pull-up: 0 V, which PORTC reads as 0.
+    expect(board.cpu.read(0x07) & 0x80).toBe(0);
+  });
 });
 
 describe('I2C', () => {
