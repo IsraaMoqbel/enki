@@ -23,6 +23,7 @@ import { FileTabs } from './editor/FileTabs';
 import { takeChartCode } from './editor/fromFlowchart';
 import { LibraryList } from './editor/LibraryList';
 import { newFileText } from './editor/newFile';
+import { pwmClashes } from './editor/pwmClashes';
 import { softwarePorts } from './editor/sketchCode';
 import { timerClashes } from './editor/timerClashes';
 import { WatchPanel } from './editor/WatchPanel';
@@ -268,8 +269,12 @@ export function App() {
     [pythonErrorKey, ranChart, diagnostics],
   );
   const errors = shownDiagnostics.filter((d) => d.severity === 'error');
-  // What's worth knowing about the sketch as it's typed: analogWrite on a pin whose timer tone() or a servo takes.
-  const codeWarnings = useMemo(() => timerClashes(source, programFiles, board), [source, programFiles, board]);
+  // What's worth knowing about the program as it's typed: analogWrite on a pin whose timer tone() or a servo takes, and
+  // on the Pico, PWM outputs that can't have their own frequencies.
+  const codeWarnings = useMemo(
+    () => [...timerClashes(source, programFiles, board), ...pwmClashes(source, programFiles, board)],
+    [source, programFiles, board],
+  );
   // The editor shows the messages about its own file.
   const editorDiagnostics = useMemo(
     () => [...shownDiagnostics, ...codeWarnings].filter((d) => (d.file ?? null) === (shownFile?.name ?? null)),
