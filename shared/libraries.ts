@@ -133,7 +133,7 @@ export const LIBRARIES: readonly Library[] = [
     includes: ['SoftwareSerial.h'],
     about: 'A serial port on any two pins.',
     docs: `${DOCS}/learn/built-in-libraries/software-serial/`,
-    note: 'The serial monitor shows Serial, not a SoftwareSerial port.',
+    note: 'The serial monitor shows each port the sketch declares, with its pins as numbers or names for them. RX needs a pin change interrupt.',
   },
   {
     name: 'EEPROM',

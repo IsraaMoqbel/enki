@@ -4,7 +4,7 @@ import type { ProgramFile } from '../../shared/programFiles';
 import { wiringKey } from '../parts/partTypes';
 import type { PartConfig, PartOutput } from '../parts/types';
 import type { PinLevel } from './board';
-import { BOARDS, serialPorts } from './boards';
+import { BOARDS, serialPorts, type SoftwarePort } from './boards';
 import { Circuit } from './circuit';
 import { CodeDebugger, type CodeDebugInfo, type CodeWatch } from './codeDebugger';
 import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue } from './flowchartDebugger';
@@ -29,6 +29,8 @@ export interface Program {
   code?: CodeDebugInfo & { source: string; files: readonly ProgramFile[] };
   /** Typed code that only fits the chip compiled as usual, so it runs without the debugger. */
   tooBigToDebug?: boolean;
+  /** The SoftwareSerial ports typed code declares (softwarePorts), which the serial monitor reaches as well as Serial. */
+  softwareSerial?: readonly SoftwarePort[];
 }
 
 export interface DebugState {
@@ -143,7 +145,10 @@ export function useCircuit(
     circuit.current = running;
     debuggerRef.current = debug;
 
-    const ports = serialPorts(BOARDS[program.board]);
+    const ports = serialPorts(BOARDS[program.board], program.softwareSerial);
+    for (const { number, pins, software } of ports) {
+      if (software && pins !== 'usb') running.board.addSoftwareSerial?.(number, pins);
+    }
     serialOutput.current = ports.map(() => ({ text: '', bytes: 0, baud: null }));
     setSerial(serialOutput.current);
     setKeyboard(null);

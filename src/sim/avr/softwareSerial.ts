@@ -14,13 +14,17 @@ export interface SoftwareSerialPins {
   schedule: Schedule;
   /** The rate the serial monitor reads and sends at, or null for the program's own. */
   monitorBaud(): number | null;
-  /** Whether the program has Serial on: whether the comparator and its interrupt are on. */
+  /** Whether the program has the port on: on the ATtiny85, whether the comparator and its interrupt are on. */
   on(): boolean;
   /** Drives RX high or low, as the serial monitor sends, or lets it go (null). */
   driveRx(high: boolean | null): void;
 }
 
 /**
+ * A serial port done in software, with the serial monitor at its pins. It's ATTinyCore's Serial on the ATtiny85, and
+ * Arduino's SoftwareSerial on any AVR board (AvrBoard.addSoftwareSerial), which also sends a bit at a time with
+ * interrupts off and reads at a pin change interrupt on RX; there, it's on while TX is an output.
+ *
  * ATTinyCore's Serial on the ATtiny85, which it does in software (TinySoftwareSerial in its core): the program sends
  * each byte by setting TX (PB0) high and low a bit at a time, with interrupts off, and reads one as the analog
  * comparator, comparing RX (PB1) with the bandgap, interrupts at a start bit's fall. It's on while the comparator and

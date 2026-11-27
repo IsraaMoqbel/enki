@@ -137,6 +137,11 @@ export interface Board {
   /** The rate serial port `port`'s USART is set to while it's on, else null: null for a port on USB. */
   serialBaud?(port?: number): number | null;
   /**
+   * On an AVR, connects the serial monitor to a SoftwareSerial port of the sketch's as port `port`: it reads `tx` and
+   * sends to `rx` (see SoftwareSerialPort). Ports added this way give serialBaud from TX's bits.
+   */
+  addSoftwareSerial?(port: number, pins: { tx: PinName; rx: PinName }): void;
+  /**
    * On a board that can be a USB keyboard (the Leonardo, with Arduino's Keyboard library), what the computer at the
    * other end of its cable has seen it type. Null until the computer finds the keyboard.
    */

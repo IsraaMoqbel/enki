@@ -23,6 +23,7 @@ import { FileTabs } from './editor/FileTabs';
 import { takeChartCode } from './editor/fromFlowchart';
 import { LibraryList } from './editor/LibraryList';
 import { newFileText } from './editor/newFile';
+import { softwarePorts } from './editor/sketchCode';
 import { timerClashes } from './editor/timerClashes';
 import { WatchPanel } from './editor/WatchPanel';
 import { EXAMPLES, PICO_BLINK, exampleOn, examplesFor, picStarter, type Example } from './examples/examples';
@@ -58,7 +59,7 @@ import {
 import type { PartConfig, PartKind, Point, WireLook } from './parts/types';
 import type { PinName } from './sim/board';
 import { SerialMonitor } from './SerialMonitor';
-import { BOARDS, samePin, serialPins, serialPinsKeptFree, serialPorts, type BoardModel } from './sim/boards';
+import { BOARDS, samePin, serialPins, serialPinsKeptFree, serialPorts, type BoardModel, type SoftwarePort } from './sim/boards';
 import { globalVariables } from './sim/declarations';
 import { loadPico } from './sim/pico/appAssets';
 import { pythonDebugInfo } from './sim/pico/codeLines';
@@ -156,6 +157,8 @@ export function App() {
   const [monitorBaud, setMonitorBaud] = useState(9600);
   // The serial port the monitor shows, by its number (serialPorts): 0 for Serial, 1 for Serial1.
   const [serialPort, setSerialPort] = useState(0);
+  // The SoftwareSerial ports of the sketch run last, which the monitor shows, with what they sent, until another runs.
+  const [ranSoftware, setRanSoftware] = useState<readonly SoftwarePort[]>([]);
   // Flowchart blocks to pause before, by block id.
   const [breakpoints, setBreakpoints] = useState<ReadonlySet<string>>(new Set());
   // Lines of the Code tab's programs to pause before, by the editor showing them (editorId).
@@ -168,8 +171,9 @@ export function App() {
   const arduino = board.language === 'arduino';
   const python = board.language === 'python';
   const pic = board.language === 'c' ? (boardId as PicBoardId) : undefined;
-  // The board's serial ports, and the one the monitor shows: Serial, on a board without the one chosen before.
-  const ports = serialPorts(board);
+  // The board's serial ports, with the running sketch's SoftwareSerial ports, and the one the monitor shows: Serial, on a
+  // board without the one chosen before.
+  const ports = serialPorts(board, ranSoftware);
   const shownPort = ports.some(({ number }) => number === serialPort) ? serialPort : 0;
   const sourceKey = codeKey(board);
   const starter = pic ? picStarter(pic) : python ? PICO_BLINK.code!(boardId) : '';
@@ -393,12 +397,15 @@ export function App() {
       // The Code tab's editor marks errors at their lines; in code made from a flowchart they go on blocks instead.
       setDiagnostics(debug ? [] : result.diagnostics);
       if (result.ok) {
+        const software = debug ? [] : softwarePorts(source, programFiles, board);
+        setRanSoftware(software);
         const variables = flowchart.variables.map((v) => ({ name: v.name, type: v.type, location: result.symbols?.[v.name] }));
         setProgram({
           board: boardId,
           hex: result.hex,
           debug: debug ? { blockIds: debug.blockIds, variables } : undefined,
           tooBigToDebug: result.tooBigToDebug,
+          softwareSerial: software,
           code:
             !debug && result.lines
               ? {
@@ -468,6 +475,7 @@ export function App() {
   function changeBoard(id: BoardId) {
     // The running program was compiled for the old board.
     stop();
+    setRanSoftware([]);
     const to = BOARDS[id];
     // An example that hasn't been changed opens again for the new board, in its version for it if it has one.
     const same = opened && !edited ? examplesFor(id).find((e) => e.id === opened.example.id) : undefined;

@@ -1,64 +1,11 @@
 import type { Diagnostic } from '../../shared/compileApi';
 import type { ProgramFile } from '../../shared/programFiles';
 import type { BoardModel, TakenTimer } from '../sim/boards';
+import { codeOnly, namedValues, position, resolve } from './sketchCode';
 
 // A sketch's analogWrite on a pin whose timer tone() or the Servo library takes, which then doesn't dim, as the
 // flowchart says on a brightness block (timerProblems in src/flowchart/validate.ts). It's read from the code as typed,
 // so it finds pins written as numbers, or as names #defined or declared as numbers; the rest it can't tell.
-
-/** How far a name can stand for another before the number it stands for: `#define LED RED_PIN`. */
-const MAX_NAMES = 5;
-
-/** `text` with its comments, strings and characters blanked out, keeping each line where it was. */
-function codeOnly(text: string): string {
-  let out = '';
-  let i = 0;
-  const blank = (end: number) => {
-    out += text.slice(i, end).replace(/[^\n]/g, ' ');
-    i = end;
-  };
-  while (i < text.length) {
-    const two = text.slice(i, i + 2);
-    if (two === '//') {
-      const end = text.indexOf('\n', i);
-      blank(end < 0 ? text.length : end);
-    } else if (two === '/*') {
-      const end = text.indexOf('*/', i + 2);
-      blank(end < 0 ? text.length : end + 2);
-    } else if (text[i] === '"' || text[i] === "'") {
-      let end = i + 1;
-      while (end < text.length && text[end] !== text[i] && text[end] !== '\n') end += text[end] === '\\' ? 2 : 1;
-      blank(Math.min(end + 1, text.length));
-    } else {
-      out += text[i++];
-    }
-  }
-  return out;
-}
-
-/** What names in the code stand for, where it's a number or another name: `#define LED 9`, `const int led = 9;`. */
-function namedValues(code: string): Map<string, string> {
-  const values = new Map<string, string>();
-  for (const [, name, value] of code.matchAll(/^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(\w+)[ \t]*$/gm)) {
-    values.set(name, value);
-  }
-  const type = /(?:(?:const|constexpr|static|volatile|unsigned|signed)\s+)*(?:int|byte|uint8_t|int8_t|uint16_t|int16_t|short|long|char|pin_size_t)/;
-  const declaration = new RegExp(`\\b${type.source}\\s+(\\w+)\\s*=\\s*(\\w+)\\s*;`, 'g');
-  for (const [, name, value] of code.matchAll(declaration)) values.set(name, value);
-  return values;
-}
-
-/** The number, or pin name, that `word` stands for, through the names it goes through. */
-function resolve(word: string, values: ReadonlyMap<string, string>): string {
-  for (let i = 0; i < MAX_NAMES && values.has(word); i++) word = values.get(word)!;
-  return word;
-}
-
-/** Where `index` is in `text`, as compilers count: lines and columns from 1. */
-function position(text: string, index: number): { line: number; column: number } {
-  const before = text.slice(0, index);
-  return { line: before.split('\n').length, column: index - before.lastIndexOf('\n') };
-}
 
 /**
  * Warnings at each analogWrite in a sketch (`source`, and the user's own `files`) on a pin whose timer the sketch's

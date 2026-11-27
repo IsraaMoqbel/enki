@@ -349,11 +349,30 @@ export interface SerialPort {
   number: number;
   name: string;
   pins: { tx: PinName; rx: PinName } | 'usb';
+  /** A SoftwareSerial port of the sketch's, which the board adds as it runs (Board.addSoftwareSerial). */
+  software?: true;
 }
 
-/** The board's serial ports, Serial first, then Serial1 and so on. None on a board without Serial. */
-export function serialPorts(board: BoardModel): SerialPort[] {
+/** A SoftwareSerial port a sketch declares (softwarePorts): its name in the code and the pins it sends and reads on. */
+export interface SoftwarePort {
+  name: string;
+  tx: PinName;
+  rx: PinName;
+}
+
+/**
+ * The board's serial ports, Serial first, then Serial1 and so on, then the sketch's SoftwareSerial ports (`software`),
+ * numbered after them. None on a board without Serial.
+ */
+export function serialPorts(board: BoardModel, software: readonly SoftwarePort[] = []): SerialPort[] {
   if (!board.serial) return [];
   const more = (board.moreSerial ?? []).map((pins, index) => ({ number: index + 1, name: `Serial${index + 1}`, pins }));
-  return [{ number: 0, name: 'Serial', pins: board.serial }, ...more];
+  const first = more.length + 1;
+  const added = software.map(({ name, tx, rx }, index) => ({
+    number: first + index,
+    name,
+    pins: { tx, rx },
+    software: true as const,
+  }));
+  return [{ number: 0, name: 'Serial', pins: board.serial }, ...more, ...added];
 }

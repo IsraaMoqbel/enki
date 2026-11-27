@@ -402,6 +402,22 @@ export class AvrBoard implements Board {
     this.monitorBaud = baud;
   }
 
+  addSoftwareSerial(number: number, pins: { tx: PinName; rx: PinName }): void {
+    const tx = this.digitalPin(pins.tx);
+    const rx = this.digitalPin(pins.rx);
+    // SoftwareSerial makes TX an output as the port is made, and sends on it until end().
+    const on = () => [PinState.High, PinState.Low].includes(tx.port.pinState(tx.bit));
+    const port = new SoftwareSerialPort({
+      now: () => this.timeSeconds,
+      schedule: (seconds, callback) => this.cpu.addClockEvent(callback, Math.round(seconds * this.clockHz)),
+      monitorBaud: () => this.monitorBaud,
+      on,
+      driveRx: (high) => this.monitorDrive(rx.letter, rx.bit, high),
+    });
+    tx.port.addListener(() => port.tx(tx.port.pinState(tx.bit) !== PinState.Low));
+    this.serialPorts.set(number, port);
+  }
+
   serialBaud(port = 0): number | null {
     return this.serialPorts.get(port)?.baud?.() ?? null;
   }

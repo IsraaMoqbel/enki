@@ -29,6 +29,7 @@ import {
   TYPING,
   type Example,
 } from '../src/examples/examples.ts';
+import { softwarePorts } from '../src/editor/sketchCode.ts';
 import { generateArduino } from '../src/flowchart/codegen.ts';
 import { generatePic } from '../src/flowchart/picCodegen.ts';
 import { generatePython } from '../src/flowchart/pythonCodegen.ts';
@@ -1433,6 +1434,49 @@ ${ports
       }
       expect(copied()).toBe(ports.map(({ name }) => `hi ${name} `).join(''));
       expect(answers.map((answer) => answer())).toEqual(ports.map(({ name }) => `HI ${name.toUpperCase()} `));
+    });
+  });
+
+  // Roadmap weeks 65–66: a sketch's SoftwareSerial port in the serial monitor, found from the sketch.
+  describe.each(COMPILED_BOARD_IDS.filter((id) => BOARDS[id].language === 'arduino'))('SoftwareSerial on the %s', (boardId) => {
+    // RX needs a pin change interrupt: the ATtiny85 has one on each pin, the others on 10.
+    const [rx, tx] = boardId === 'attiny85' ? [3, 4] : [10, 11];
+    const source = `#include <SoftwareSerial.h>
+#define LINK_RX ${rx}
+SoftwareSerial link(LINK_RX, ${tx});
+
+void setup() {
+  link.begin(4800);
+  link.println("Ready");
+}
+
+void loop() {
+  if (link.available()) link.write(toupper(link.read()));
+}
+`;
+
+    test('the monitor reads and answers it on its pins, garbled until it’s at the port’s rate', async () => {
+      const model = BOARDS[boardId];
+      const software = softwarePorts(source, [], model);
+      expect(software.map(({ name }) => name)).toEqual(['link']);
+      const port = serialPorts(model, software).find(({ software }) => software)!;
+      const board = model.create(await compile(boardId, source));
+      board.addSoftwareSerial!(port.number, software[0]);
+      let text = '';
+      board.onSerialOutput((byte) => (text += String.fromCharCode(byte)), port.number);
+      board.setMonitorBaud!(9600);
+      board.run(0.1);
+      expect(text).not.toContain('Ready');
+      const baud = board.serialBaud!(port.number)!;
+      expect(Math.abs(baud - 4800) / 4800).toBeLessThan(0.025);
+
+      text = '';
+      board.setMonitorBaud!(4800);
+      for (const byte of 'ok') {
+        board.sendSerial(byte, port.number);
+        board.run(0.01);
+      }
+      expect(text).toBe('OK');
     });
   });
 
