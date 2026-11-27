@@ -254,7 +254,7 @@ describe('inputs on the Uno', () => {
     expect(samples(BOARDS.uno.create(blinkHex), PIND, 2, 2)).toEqual(levels);
   });
 
-  test('a part holds a pin at its level, and a knob’s voltage reads HIGH from 2.5 V', () => {
+  test('a part holds a pin at its level, and a knob’s voltage switches the Schmitt trigger at 3.0 V up and 1.5 V down', () => {
     const board = BOARDS.uno.create(blinkHex);
     board.drive('2', false);
     expect(samples(board, PIND, 2, 0.5)).not.toContain(1);
@@ -263,9 +263,10 @@ describe('inputs on the Uno', () => {
     board.drive('2', null);
     expect(changes(samples(board, PIND, 2, 1))).toBeGreaterThan(0);
 
-    board.setVoltage('A0', 2.6);
-    expect(samples(board, PINC, 0, 0.5)).not.toContain(0);
-    board.setVoltage('A0', 2.4);
-    expect(samples(board, PINC, 0, 0.5)).not.toContain(1);
+    // Roadmap weeks 68–69: VIH min 0.6 VCC going up, VIL max 0.3 VCC going down, and in between what it read last.
+    for (const [volts, high] of [[2.9, 0], [3.0, 1], [2.0, 1], [1.6, 1], [1.5, 0], [2.9, 0]] as const) {
+      board.setVoltage('A0', volts);
+      expect(samples(board, PINC, 0, 0.1), `${volts} V`).not.toContain(high ? 0 : 1);
+    }
   });
 });

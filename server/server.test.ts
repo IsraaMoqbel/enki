@@ -2517,7 +2517,7 @@ function flowchartTests(boardId: BoardId) {
     }
   }, 30_000);
 
-  test.skipIf(bare)('digitalRead on a knob’s pin reads HIGH from half way', async () => {
+  test.skipIf(bare)('digitalRead on a knob’s pin reads HIGH turned up, and LOW turned down', async () => {
     const parts = onBoard([
       { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A0' }, value: 0 },
       { id: 'led', kind: 'led', name: 'lamp', pins: { pin: '13' } },
@@ -2538,7 +2538,8 @@ function flowchartTests(boardId: BoardId) {
     };
     const circuit = circuitOn(boardId, await compileFlowchart(boardId, chart, parts), parts);
 
-    for (const [position, high] of [[0, false], [600, true], [400, false], [1023, true]] as const) {
+    // About 3.4 V and 0.7 V, past every chip's levels (decision 62): in between, an input keeps what it read last.
+    for (const [position, high] of [[0, false], [700, true], [150, false], [1023, true]] as const) {
       circuit.setInput('knob', position);
       circuit.board.run(0.1);
       expect(circuit.board.isHigh(parts[1].pins.pin), `knob at ${position} on ${knobPin}`).toBe(high);

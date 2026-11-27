@@ -1,5 +1,5 @@
 import type { PinLevel, PinName } from '../board';
-import { HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inputs';
+import { SUPPLY_VOLTS, inputVolts, readsHigh, type InputBuffer } from '../inputs';
 import type { PicChip } from './chips';
 import { INTCON, OPTION_REG, type PicCore, type PicPeripheral } from './picCpu';
 
@@ -11,6 +11,14 @@ const LETTERS = 'ABCDE';
 /** PORTB pins that interrupt on change (section 4.2), with RBIF in INTCON. */
 const RB_CHANGE_PINS = 0xf0;
 const RBIF = 0x01;
+
+/**
+ * The PICs' input levels at 5 V (decision 62), the same on the PIC16F877A (section 17.2), the PIC16F84A (9.2) and the
+ * PIC18F4550 (28.3): a TTL input is LOW to 0.8 V and HIGH from 2.0 V, and switches at 1.4 V, the middle, as the
+ * datasheets give no one level; a Schmitt trigger input is LOW to 0.2 VDD and HIGH from 0.8 VDD, and switches there.
+ */
+export const TTL_INPUT: InputBuffer = { rising: 1.4, falling: 1.4 };
+export const SCHMITT_INPUT: InputBuffer = { rising: 0.8 * SUPPLY_VOLTS, falling: 0.2 * SUPPLY_VOLTS };
 
 /** How a chip's I/O ports are laid out and set up, for PicPorts. */
 export interface PortsLayout {
@@ -24,6 +32,8 @@ export interface PortsLayout {
   controlBits: Record<number, number>;
   /** Pins whose output can only pull low. Written high, they float. */
   openDrain: PinName[];
+  /** Whether `pin`'s input is a Schmitt trigger now, rather than TTL, from the registers that can make it one. */
+  schmitt(data: Uint8Array, pin: PinName): boolean;
   /** INTCON, for RBIF. */
   intcon: number;
   /** Which pins of `port` have their weak pull-up on, from the registers that turn them on. */
@@ -54,6 +64,8 @@ export function pic16Ports(chip: PicChip): PortsLayout {
     trisBits: Object.fromEntries(chip.ports.map((bits, port) => [port, chip.trisBits?.[port] ?? bits])),
     controlBits: {},
     openDrain: chip.openDrain,
+    // RB0/INT's input is a Schmitt trigger while it's the external interrupt (INTCON's INTE).
+    schmitt: (data, pin) => chip.schmittPins.includes(pin) || (pin === 'RB0' && (data[INTCON] & 0x10) !== 0),
     intcon: INTCON,
     // OPTION_REG's RBPU (Register 2-2) turns on PORTB's pull-ups when clear.
     pullUps: (data, port) => (port === PORTB && !(data[OPTION_REG] & 0x80) ? 0xff : 0),
@@ -344,7 +356,9 @@ export class PicPorts implements PicPeripheral {
       const peripheral = this.peripheralOutputs.get(pin.name);
       const outputHigh = peripheral ? peripheral.high : (latch & bit) !== 0;
       const output = (peripheral?.overridesTris || !(tris & bit)) && !(pin.openDrain && outputHigh);
-      const high = output ? outputHigh : this.inputVolts(pin, (pullUps & bit) !== 0) >= HIGH_FROM_VOLTS;
+      const buffer = this.layout.schmitt(data, pin.name) ? SCHMITT_INPUT : TTL_INPUT;
+      const volts = this.inputVolts(pin, (pullUps & bit) !== 0);
+      const high = output ? outputHigh : readsHigh(volts, (before & bit) !== 0, buffer);
       // An input the serial monitor holds, which no part connects, shows the monitor's level.
       const line = this.lines.has(pin.name) && !this.driven.has(pin.name) && !this.internalVoltages.has(pin.name);
       const level: PinLevel = output || line ? (high ? 'high' : 'low') : 'input';

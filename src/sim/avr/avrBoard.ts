@@ -14,7 +14,7 @@ import {
 import { SKIP_WAIT, addressMarks, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
 import type { HidKeyboard, HidMouse } from '../hid';
 import { I2cPinBus } from '../i2cPins';
-import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS, inputVolts } from '../inputs';
+import { FLOAT_SECONDS, SUPPLY_VOLTS, inputVolts, readsHigh } from '../inputs';
 import { loadIntelHex } from '../intelHex';
 import { EIGHT_N_ONE, UartReceiver, UartTransmitter, frameBits, type UartFormat } from '../uart';
 import type { AvrChip } from './chips';
@@ -121,6 +121,8 @@ export class AvrBoard implements Board {
   private readonly driven = new Map<PinName, boolean>();
   /** Voltages that parts apply to analog pins. */
   private readonly applied = new Map<PinName, number>();
+  /** What each port pin's input last read, by port letter and bit, for its Schmitt trigger's hysteresis. */
+  private readonly inputHigh = new Map<string, boolean>();
   /** The voltage at each port's pins, by port letter and bit (`B1`), for the comparator (see updateInputs). */
   private readonly volts = new Map<string, number>();
   /** Levels the serial monitor drives pins to as it sends, by port letter and bit, over what parts do. */
@@ -496,10 +498,12 @@ export class AvrBoard implements Board {
       if (wires && (pin === wires.sda || pin === wires.scl)) {
         volts = state === PinState.Low || (pin === wires.sda && wires.bus.holdingSda) ? 0 : SUPPLY_VOLTS;
       }
-      port?.setPin(pin.bit!, volts >= HIGH_FROM_VOLTS);
       if (key !== undefined) {
+        const high = readsHigh(volts, this.inputHigh.get(key) ?? false, this.chip.inputs);
+        this.inputHigh.set(key, high);
+        port?.setPin(pin.bit!, high);
         this.volts.set(key, volts);
-        this.lineReaders.get(key)?.(volts >= HIGH_FROM_VOLTS);
+        this.lineReaders.get(key)?.(high);
       }
       if (pin.adcChannel !== undefined) this.adc.channelValues[pin.adcChannel] = volts;
     }

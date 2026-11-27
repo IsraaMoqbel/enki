@@ -29,6 +29,11 @@ export interface PicChip {
   trisBits?: Record<number, number>;
   /** Pins whose output can only pull low. Written high, they float. */
   openDrain: PinName[];
+  /**
+   * Pins whose input is a Schmitt trigger in I/O mode (the datasheet's pinout table); the others' are TTL, but for
+   * RB0, a Schmitt trigger while it's the external interrupt (see pic16Ports).
+   */
+  schmittPins: PinName[];
   /** The A/D converter's inputs, on chips that have one. Analog pins read as 0 from their port. */
   analogInputs?: AdcInputs;
   timer1: boolean;
@@ -125,6 +130,8 @@ export const PIC16F877A: PicChip = {
   // TRISE also holds the parallel slave port's IBOV and PSPMODE bits (Register 4-1).
   trisBits: { 4: 0x37 },
   openDrain: ['RA4'],
+  // Table 1-3 and section 4.0: RA4, and PORTC, PORTD and PORTE (in I/O mode, not as the parallel slave port).
+  schmittPins: ['RA4', ...['C', 'D'].flatMap((port) => [0, 1, 2, 3, 4, 5, 6, 7].map((bit) => `R${port}${bit}`)), 'RE0', 'RE1', 'RE2'],
   analogInputs: {
     channels: ['RA0', 'RA1', 'RA2', 'RA3', 'RA5', 'RE0', 'RE1', 'RE2'],
     // PCFG 0000 to 1111. Pins used as voltage references count as analog.
@@ -181,6 +188,8 @@ export const PIC16F84A: PicChip = {
   otherInterrupts: [{ flags: 0x88, flag: 0x10, enables: 0x0b, enable: 0x40 }],
   ports: [0x1f, 0xff],
   openDrain: ['RA4'],
+  // Table 1-1 and section 4.1: RA4/T0CKI.
+  schmittPins: ['RA4'],
   timer1: false,
   timer2: false,
   ccp: [],

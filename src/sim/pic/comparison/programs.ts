@@ -1301,6 +1301,56 @@ const COMPARATORS = [
   ),
 ];
 
+/** Instruction cycles between the input sweep's steps, which its logging loop takes each time round (3 × 29 + 14). */
+const SWEEP_STEP = 101;
+/** The input sweep's voltages, 0 V to 5 V in 0.1 V steps, rising or falling. */
+const sweepVolts = (rising: boolean) => range(51).map((step) => (rising ? step : 50 - step) / 10);
+
+/**
+ * RA0 (a TTL input) and RE0 (a Schmitt trigger input) swept by a stimulus file, with ADCON1 making every pin digital:
+ * each step's voltage reaches both pins 50 cycles into it, before the loop logs what they read, as bit 0 (RA0) and
+ * bit 1 (RE0) of a byte from 0x40.
+ */
+function inputSweep(rising: boolean): ComparisonProgram {
+  const volts = sweepVolts(rising);
+  const stimulus: Stimulus = volts.map((v, step) => ({ at: step ? 50 + SWEEP_STEP * step : 0, volts: { RA0: v, RE0: v } }));
+  const source = lines(
+    LOG_START,
+    set1('adcon1', 0x06),
+    ` movlw ${volts.length}`,
+    ' movwf 0x30',
+    'step:',
+    ' movlw 29',
+    ' movwf 0x31',
+    'wait:',
+    ' decfsz 0x31, f',
+    ' goto wait',
+    ' movf porte, w',
+    ' andlw 0x01',
+    ' movwf 0x32',
+    ' bcf status, c',
+    ' rlf 0x32, f',
+    ' movf porta, w',
+    ' andlw 0x01',
+    ' iorwf 0x32, w',
+    LOG_W,
+    ' decfsz 0x30, f',
+    ' goto step',
+  );
+  const name = `a TTL input (RA0) and a Schmitt trigger input (RE0), ${rising ? 'rising' : 'falling'} through 0–5 V`;
+  return {
+    ...withVolts(stimulus, program(name, source)),
+    mplabDiffers:
+      'The datasheet gives a TTL input, such as RA0, a HIGH from 2.0 V and a LOW to 0.8 V, and a Schmitt trigger ' +
+      'input, such as RE0, a HIGH from 0.8 VDD and a LOW to 0.2 VDD (section 17.2), and Enki switches there ' +
+      '(decision 62). MPLAB X v6.35 reads both pins alike, HIGH from 3.4 V rising and LOW from 1.5 V falling, and ' +
+      'takes the falling sweep’s 5 V up only nine steps in.',
+  };
+}
+
+// Section 4.0's buffers and section 17.1's input levels: TTL on RA0, a Schmitt trigger on RE0 (in I/O mode).
+const INPUT_LEVELS = [inputSweep(true), inputSweep(false)];
+
 export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...INSTRUCTIONS,
   ...STATUS_DESTINATION,
@@ -1312,5 +1362,6 @@ export const COMPARISON_PROGRAMS: ComparisonProgram[] = [
   ...ANALOG_AND_CCP,
   ...EEPROM,
   ...COMPARATORS,
+  ...INPUT_LEVELS,
   ...range(44).map((index) => randomProgram(index + 1)),
 ];

@@ -1,6 +1,6 @@
 import { ConsoleLogger, GPIOPinState, I2CMode, LogLevel, Simulator, type GPIOPin, type RP2040, type RPI2C } from 'rp2040js';
 import { SKIP_WAIT, type Board, type I2cDevice, type PinInfo, type PinLevel, type PinName } from '../board';
-import { FLOAT_SECONDS, HIGH_FROM_VOLTS, SUPPLY_VOLTS } from '../inputs';
+import { FLOAT_SECONDS, SUPPLY_VOLTS, readsHigh, type InputBuffer } from '../inputs';
 import { LINE_DEPTH, REPORT_BLOCK, SKIP_WAIT_AT, VARIABLES_AT, WATCH_ASK, WATCH_READY } from './debugPort';
 import { FLASH_START, loadFlashHex, loadUf2 } from './flash';
 import { I2cPinBus } from '../i2cPins';
@@ -82,7 +82,16 @@ interface PinInput {
   volts?: number;
   /** The voltage it floats at with nothing connected and no pull. */
   floating?: number;
+  /** What it last read, for its Schmitt trigger's hysteresis. */
+  high?: boolean;
 }
+
+/**
+ * Where the RP2040's inputs switch, with the Schmitt trigger its pads have on from reset (PADS_BANK0's SCHMITT):
+ * VIH min 2.0 V and VIL max 0.8 V at IOVDD 3.3 V (RP2040 datasheet, Table 646), in Enki's volts, which scale the
+ * Pico's 3.3 V to 5 V.
+ */
+const PICO_INPUTS: InputBuffer = { rising: (2.0 / 3.3) * SUPPLY_VOLTS, falling: (0.8 / 3.3) * SUPPLY_VOLTS };
 
 /**
  * A Raspberry Pi Pico running MicroPython, on rp2040js, with the program it was given in its file system. Its USB
@@ -329,7 +338,8 @@ export class PicoBoard implements Board {
    */
   private updateInput(gpio: GPIOPin): void {
     if (this.i2cDevices.size && [PICO_I2C.sda, PICO_I2C.scl].includes(`GP${gpio.index}`)) return this.updateI2cWires();
-    const { driven, volts, floating } = this.inputs.get(gpio.index) ?? {};
+    const input = this.input(gpio.index);
+    const { driven, volts, floating } = input;
     const pull = gpio.pullupEnabled ? SUPPLY_VOLTS : gpio.pulldownEnabled ? 0 : undefined;
     const level = (high: boolean) => (high ? SUPPLY_VOLTS : 0);
     const at = gpio.outputEnable
@@ -337,7 +347,8 @@ export class PicoBoard implements Board {
       : driven !== undefined
         ? level(driven)
         : (volts ?? pull ?? (this.random ? floating : 0) ?? 0);
-    gpio.setInputValue(at >= HIGH_FROM_VOLTS);
+    input.high = readsHigh(at, input.high ?? false, PICO_INPUTS);
+    gpio.setInputValue(input.high);
     if (gpio.index >= ADC_FIRST_GPIO) {
       this.mcu.adc.channelValues[gpio.index - ADC_FIRST_GPIO] = Math.round((at / SUPPLY_VOLTS) * ADC_MAX);
     }

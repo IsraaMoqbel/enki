@@ -49,6 +49,14 @@ export function pic18f4550Ports(config: Uint8Array): PortsLayout {
     trisBits: { 0: 0x7f, 1: 0xff, 2: 0xc7, 3: 0xff, 4: 0x07 },
     controlBits: { 4: 0x80 },
     openDrain: [],
+    // Table 1-3: RA4, PORTC but RC4 and RC5, PORTD and PORTE are Schmitt triggers as port inputs, and RB0–RB2 while
+    // they're INT0–INT2 (INTCON's INT0IE, INTCON3's INT1IE and INT2IE).
+    schmitt: (data, pin) => {
+      if (pin === 'RB0') return (data[INTCON] & 0x10) !== 0;
+      if (pin === 'RB1') return (data[INTCON3] & 0x08) !== 0;
+      if (pin === 'RB2') return (data[INTCON3] & 0x10) !== 0;
+      return pin === 'RA4' || /^R[DE]/.test(pin) || (/^RC/.test(pin) && pin !== 'RC4' && pin !== 'RC5');
+    },
     intcon: INTCON,
     pullUps: (data, port) => {
       if (port === 1) return data[INTCON2] & 0x80 ? 0 : 0xff;

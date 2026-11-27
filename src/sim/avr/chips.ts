@@ -34,6 +34,7 @@ import {
   type TWIConfig,
 } from 'avr8js';
 
+import type { InputBuffer } from '../inputs';
 import type { AvrComparatorConfig } from './comparator';
 import type { AvrEepromConfig } from './eeprom';
 import type { PllConfig } from './pll';
@@ -65,6 +66,8 @@ function usart(UCSRA: number, rxVector: number): USARTConfig {
 /** The parts of an AVR chip that the simulator needs to know about. */
 export interface AvrChip {
   flashBytes: number;
+  /** Where its I/O pins' Schmitt trigger inputs switch at 5 V: the DC characteristics' VIH min and VIL max. */
+  inputs: InputBuffer;
   /** Data memory above the first 256 bytes (registers and I/O), as avr8js counts it: RAMEND + 1 - 0x100. */
   sramBytes: number;
   /** Ports by letter. */
@@ -125,11 +128,18 @@ function atmegaComparator(
 }
 
 /** The ATmegas' EEPROM registers, from EECR at I/O address 0x1F. */
+/**
+ * VIH min 0.6 VCC and VIL max 0.3 VCC (2.4–5.5 V), on every I/O pin but XTAL1 and RESET: the ATmega328P's Table 30-1
+ * (DS40002061B), the ATmega2560's section 31.1 (2549Q) and the ATtiny85's Table 21-1 (2586Q).
+ */
+const AVR_INPUTS: InputBuffer = { rising: 3, falling: 1.5 };
+
 const ATMEGA_EEPROM_REGISTERS = { EECR: 0x3f, EEDR: 0x40, EEARL: 0x41, EEARH: 0x42 };
 
 /** avr8js's built-in configurations are for the ATmega328P. */
 export const ATMEGA328P: AvrChip = {
   flashBytes: 0x8000,
+  inputs: AVR_INPUTS,
   sramBytes: 0x800,
   ports: { B: portBConfig, C: portCConfig, D: portDConfig },
   timers: [timer0Config, timer1Config, timer2Config],
@@ -155,6 +165,7 @@ const GIFR = 0x5a;
 
 export const ATTINY85: AvrChip = {
   flashBytes: 0x2000,
+  inputs: AVR_INPUTS,
   sramBytes: 0x160,
   ports: {
     B: {
@@ -315,6 +326,7 @@ for (let i = 0; i < 8; i++) {
 
 export const ATMEGA2560: AvrChip = {
   flashBytes: 0x40000,
+  inputs: AVR_INPUTS,
   sramBytes: 0x2100,
   ports: {
     A: portAConfig,
@@ -412,6 +424,9 @@ const atmega32u4Timer3: AVRTimerConfig = {
 
 export const ATMEGA32U4: AvrChip = {
   flashBytes: 0x8000,
+  // LVTTL levels (Table 29-1, 7766J), which the datasheet calls preliminary: VIH min 0.2 VCC + 0.9 V, VIL max
+  // 0.2 VCC − 0.1 V.
+  inputs: { rising: 1.9, falling: 0.9 },
   sramBytes: 0xa00,
   ports: {
     // PCINT0–7 are on port B. INT0–INT3 are on PD0–PD3, and INT6 on PE6.

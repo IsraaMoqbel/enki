@@ -214,8 +214,8 @@ describe('pins', () => {
     expect(new Set(ports.map(([porta]) => porta >> 2)).size).toBeGreaterThan(4);
     expect(new Set(ports.map(([, portb]) => portb))).toEqual(new Set([0xff]));
 
-    // Below 2.5 V, the knob reads low; the pressed button reads high.
-    circuit.setInput('knob', 500);
+    // Below 1.4 V, where RA0's TTL input switches, the knob reads low; the pressed button reads high.
+    circuit.setInput('knob', 250);
     circuit.setInput('button', 1);
     ports = reads();
     expect(new Set(ports.map(([porta]) => porta & 0x03))).toEqual(new Set([0x02]));

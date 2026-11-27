@@ -2,8 +2,23 @@
 
 export const SUPPLY_VOLTS = 5;
 
-/** A digital input reads HIGH from half the supply. */
-export const HIGH_FROM_VOLTS = SUPPLY_VOLTS / 2;
+/**
+ * How a digital input reads its voltage, in Enki's volts (a 5 V supply; the Pico's 3.3 V scaled to it): HIGH once it
+ * rises to `rising`, LOW once it falls to `falling`, and between them what it read last. A Schmitt trigger input
+ * switches at the edges of its datasheet's band, VIH min going up and VIL max going down (decision 62); a TTL input,
+ * which has no hysteresis, at one level, both the same.
+ */
+export interface InputBuffer {
+  rising: number;
+  falling: number;
+}
+
+/** Whether an input with `buffer` reads HIGH at `volts`, having read `wasHigh` before. */
+export function readsHigh(volts: number, wasHigh: boolean, buffer: InputBuffer): boolean {
+  if (volts >= buffer.rising) return true;
+  if (volts <= buffer.falling) return false;
+  return wasHigh;
+}
 
 /**
  * How often a floating pin (an input with nothing connected and no pull-up) takes a new voltage. A real one picks up
