@@ -142,6 +142,56 @@ export function keptProject(): KeptProject | null {
   }
 }
 
+// Each board's data EEPROM goes with the kept project, under a key of its own, as it changes while a program runs and
+// the project doesn't. Files and links don't hold it, which keeps them short.
+const EEPROM_KEY = 'enki-eeprom';
+
+/** Each board's data EEPROM as JSON: its bytes in base64, by board id. */
+export function eepromsToJson(eeproms: ReadonlyMap<BoardId, Uint8Array>): string {
+  return JSON.stringify(Object.fromEntries([...eeproms].map(([board, bytes]) => [board, toBase64(bytes)])));
+}
+
+/**
+ * Reads EEPROMs kept by eepromsToJson, keeping only those of a board that has `sizes(board)` bytes of EEPROM, and of
+ * that many. Throws if it isn't JSON.
+ */
+export function eepromsFromJson(text: string, sizes: (board: BoardId) => number | undefined): Map<BoardId, Uint8Array> {
+  const value: unknown = JSON.parse(text);
+  const eeproms = new Map<BoardId, Uint8Array>();
+  if (!isRecord(value)) return eeproms;
+  for (const board of BOARD_IDS) {
+    const bytes = value[board];
+    if (typeof bytes !== 'string') continue;
+    try {
+      const eeprom = fromBase64(bytes);
+      if (eeprom.length === sizes(board)) eeproms.set(board, eeprom);
+    } catch {
+      // Not base64: that board's EEPROM starts erased.
+    }
+  }
+  return eeproms;
+}
+
+/** Keeps each board's EEPROM in this browser beside the project, or forgets them if there are none. */
+export function keepEeproms(eeproms: ReadonlyMap<BoardId, Uint8Array>): void {
+  try {
+    if (eeproms.size) localStorage.setItem(EEPROM_KEY, eepromsToJson(eeproms));
+    else localStorage.removeItem(EEPROM_KEY);
+  } catch {
+    // Not kept: storage is blocked or full.
+  }
+}
+
+/** The EEPROMs this browser kept beside the project (as eepromsFromJson reads them), or none. */
+export function keptEeproms(sizes: (board: BoardId) => number | undefined): Map<BoardId, Uint8Array> {
+  try {
+    const text = localStorage.getItem(EEPROM_KEY);
+    return text ? eepromsFromJson(text, sizes) : new Map();
+  } catch {
+    return new Map();
+  }
+}
+
 /** A link that opens `project`: `page` (this page's address) with the project after #project=. */
 export async function projectLink(project: Project, page: string): Promise<string> {
   const json = new TextEncoder().encode(projectToJson(project));
@@ -178,15 +228,23 @@ async function pipe(bytes: Uint8Array, transform: CompressionStream | Decompress
   return all;
 }
 
-/** Base64 with - and _ for + and /, and no padding, so it needs no escaping in a link. */
-function toBase64Url(bytes: Uint8Array): string {
+function toBase64(bytes: Uint8Array): string {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return btoa(binary);
+}
+
+function fromBase64(text: string): Uint8Array {
+  return Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
+}
+
+/** Base64 with - and _ for + and /, and no padding, so it needs no escaping in a link. */
+function toBase64Url(bytes: Uint8Array): string {
+  return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 function fromBase64Url(text: string): Uint8Array {
-  return Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (character) => character.charCodeAt(0));
+  return fromBase64(text.replace(/-/g, '+').replace(/_/g, '/'));
 }
 
 function damaged(what: string): never {

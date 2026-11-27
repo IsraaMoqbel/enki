@@ -66,7 +66,7 @@ import { pythonProgramHex } from './sim/pico/flash';
 import { programError } from './sim/pico/traceback';
 import { useCircuit, type Program } from './sim/useCircuit';
 import { change, editingGroup, redo, startHistory, undo, watchEditing, type History } from './history';
-import { keepProject, keptProject, type Project } from './project';
+import { keepEeproms, keepProject, keptEeproms, keptProject, type Project } from './project';
 
 type Status = 'idle' | 'compiling' | 'running' | 'failed';
 
@@ -97,7 +97,8 @@ function startingProject() {
   if (!kept) {
     const design: Design = { board: 'uno', flowchart: FIRST.flowchart, parts: FIRST.parts, opened: FIRST };
     const view = FIRST.example.flowchart ? 'flowchart' : 'code';
-    return { design, view, sources: { arduino: FIRST.code }, files: {}, name: FIRST.example.name } as const;
+    const eeproms = new Map<BoardId, Uint8Array>();
+    return { design, view, sources: { arduino: FIRST.code }, files: {}, name: FIRST.example.name, eeproms } as const;
   }
   const { project, name, example, edited } = kept;
   const board = BOARDS[project.board];
@@ -109,7 +110,9 @@ function startingProject() {
       ? { example: from, ...exampleOn(from, board) }
       : { example: from, flowchart: project.flowchart, parts: project.parts, code: project.code[codeKey(board)] ?? '' };
   const design: Design = { board: project.board, flowchart: project.flowchart, parts: project.parts, opened };
-  return { design, view: project.view, sources: project.code, files: project.files, name };
+  // Kept beside the project, so only with it: they're what its programs wrote.
+  const eeproms = keptEeproms((id) => BOARDS[id].eepromBytes);
+  return { design, view: project.view, sources: project.code, files: project.files, name, eeproms };
 }
 
 /** What SPI.transfer does with each of its pins, for the note on a part's pin wired to one. */
@@ -195,8 +198,9 @@ export function App() {
     if (!codeRunning) return new Map<string, ReadonlySet<number>>();
     return new Map(programFiles.map((file) => [file.name, new Set(lineBreakpoints[`${programEditorId}:${file.name}`])]));
   }, [codeRunning, programFiles, lineBreakpoints, programEditorId]);
-  // Each board's data EEPROM, which programs write to and the next run starts with, for as long as the project is open.
-  const eeproms = useRef(new Map<BoardId, Uint8Array>());
+  // Each board's data EEPROM, which programs write to and the next run starts with, for as long as the project is open,
+  // and kept by the browser with it.
+  const eeproms = useRef(start.eeproms);
   const circuit = useCircuit(program, parts, breakpoints, runningBreakpoints, runningFileBreakpoints, eeproms.current, monitorBaud);
   const paused = circuit.debug?.mode === 'paused';
   // Paused in one of the program's files, the Code tab shows that file, at the line; then the user can look at others.
@@ -345,6 +349,22 @@ export function App() {
       edited,
     });
   }, [boardId, view, flowchart, parts, sources, files, projectName, opened, edited]);
+
+  // The EEPROMs change as a program runs, so the browser keeps them when it stops and when the page goes away (a reload,
+  // or a tab hidden, which may then be closed without a pagehide on a phone).
+  useEffect(() => {
+    if (!program) keepEeproms(eeproms.current);
+  }, [program]);
+  useEffect(() => {
+    const keep = () => keepEeproms(eeproms.current);
+    const hidden = () => document.visibilityState === 'hidden' && keep();
+    window.addEventListener('pagehide', keep);
+    document.addEventListener('visibilitychange', hidden);
+    return () => {
+      window.removeEventListener('pagehide', keep);
+      document.removeEventListener('visibilitychange', hidden);
+    };
+  }, []);
 
   /** Compiles and runs what's in the open tab: the sketch, or the code made from the flowchart. */
   async function run() {
@@ -498,6 +518,7 @@ export function App() {
     if (edited && !confirm('Replace your program, flowchart and parts with this example?')) return;
     stop();
     eeproms.current.clear();
+    keepEeproms(eeproms.current);
     setHistory(startHistory({ board: boardId, ...loadExample(next, board) }));
     setView(next.flowchart ? 'flowchart' : 'code');
     setDiagnostics([]);
@@ -513,6 +534,7 @@ export function App() {
     if (shared && edited && !confirm(replace)) return false;
     stop();
     eeproms.current.clear();
+    keepEeproms(eeproms.current);
     setHistory(startHistory({ board: next.board, flowchart: next.flowchart, parts: next.parts, opened: null }));
     setView(next.view);
     setSources(next.code);

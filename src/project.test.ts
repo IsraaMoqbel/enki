@@ -1,7 +1,16 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
+import eepromCheckHex from '../firmware/eeprom-check/eeprom-check.hex?raw';
 import { PICO_STARTER, STARTER, exampleOn } from './examples/examples';
 import { BOARDS } from './sim/boards';
-import { keptFromJson, keptToJson, projectFromHash, projectFromJson, projectLink, projectToJson, type Project } from './project';
+import { erasedEeprom } from './sim/eeprom';
+import {
+  eepromsFromJson,
+  eepromsToJson,
+  keepEeproms,
+  keptEeproms,
+  keptFromJson,
+  keptToJson,
+  projectFromHash, projectFromJson, projectLink, projectToJson, type Project } from './project';
 
 const project: Project = {
   board: 'pic16f877a',
@@ -204,4 +213,57 @@ test('a kept project reads back with its name and example; one kept without them
   // A kept project is a project file with more fields, so it opens as one too.
   expect(projectFromJson(keptToJson(kept))).toEqual(project);
   expect(keptFromJson(projectToJson(project))).toEqual({ project, name: 'project', example: null, edited: true });
+});
+
+const eepromSizes = (board: keyof typeof BOARDS) => BOARDS[board].eepromBytes;
+
+test('each board’s EEPROM reads back as it was kept, and only at its own size', () => {
+  const uno = new Uint8Array(1024).fill(0xff);
+  uno[0] = 7;
+  const pic = new Uint8Array(256).map((_, i) => i);
+  const eeproms = new Map([
+    ['uno', uno],
+    ['pic16f877a', pic],
+  ] as const);
+  expect(eepromsFromJson(eepromsToJson(eeproms), eepromSizes)).toEqual(eeproms);
+
+  const json = JSON.parse(eepromsToJson(eeproms));
+  // A Mega's EEPROM is 4 KB, so the Uno's doesn't do for it; the Pico has none; a laser isn't a board.
+  const wrong = { mega: json.uno, pico: json.uno, laser: json.uno, nano: 'not base64!', leonardo: 42 };
+  expect(eepromsFromJson(JSON.stringify(wrong), eepromSizes)).toEqual(new Map());
+  expect(eepromsFromJson('[]', eepromSizes)).toEqual(new Map());
+});
+
+test('the browser keeps the EEPROMs, and forgets them when there are none', () => {
+  const stored = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+    removeItem: (key: string) => stored.delete(key),
+  });
+  try {
+    const eeproms = new Map([['uno', new Uint8Array(1024).fill(3)]] as const);
+    keepEeproms(eeproms);
+    expect(keptEeproms(eepromSizes)).toEqual(eeproms);
+    keepEeproms(new Map());
+    expect(stored.size).toBe(0);
+    expect(keptEeproms(eepromSizes)).toEqual(new Map());
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('a count a program keeps in EEPROM goes on from where it was after the EEPROMs are kept and read back', () => {
+  /** Runs firmware/eeprom-check on an Uno with `eeprom`, which adds 1 to the count at address 0. */
+  function run(eeprom: Uint8Array) {
+    const board = BOARDS.uno.create(eepromCheckHex, undefined, eeprom);
+    for (let ran = 0; ran < 0.1 && !board.isHigh('13'); ran += 0.001) board.run(0.001);
+    return eeprom;
+  }
+  // An erased byte is 0xFF, so the first count is 0.
+  const before = run(erasedEeprom(1024));
+  expect(before[0]).toBe(0);
+  // As after a reload.
+  const kept = eepromsFromJson(eepromsToJson(new Map([['uno', before]])), eepromSizes).get('uno');
+  expect(kept && run(kept)[0]).toBe(1);
 });
