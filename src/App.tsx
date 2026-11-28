@@ -541,14 +541,15 @@ export function App() {
   }
 
   /**
-   * Replaces everything with a project from a file or a shared link. A link asks first if it would replace changes
-   * the browser keeps, and returns whether it opened.
+   * Replaces everything with a project from a file or a shared link, with each board's EEPROM as its programs left it.
+   * A link asks first if it would replace changes the browser keeps, and returns whether it opened.
    */
   function openProject(next: Project, name: string, shared = false): boolean {
     const replace = 'Open the shared project? It takes the place of yours in this browser. To keep yours, Cancel and Save it first.';
     if (shared && edited && !confirm(replace)) return false;
     stop();
     eeproms.current.clear();
+    for (const [board, bytes] of next.eeproms ?? []) eeproms.current.set(board, Uint8Array.from(bytes));
     keepEeproms(eeproms.current);
     setHistory(startHistory({ board: next.board, flowchart: next.flowchart, parts: next.parts, opened: null }));
     setView(next.view);
@@ -828,7 +829,7 @@ export function App() {
           </select>
         </label>
         <ProjectMenu
-          project={() => ({ board: boardId, view, flowchart, parts, code: sources, files })}
+          project={() => ({ board: boardId, view, flowchart, parts, code: sources, files, eeproms: eeproms.current })}
           name={projectName}
           onNew={newProject}
           onOpen={openProject}

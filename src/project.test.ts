@@ -267,3 +267,61 @@ test('a count a program keeps in EEPROM goes on from where it was after the EEPR
   const kept = eepromsFromJson(eepromsToJson(new Map([['uno', before]])), eepromSizes).get('uno');
   expect(kept && run(kept)[0]).toBe(1);
 });
+
+// Roadmap week 73: files and links carry each board's EEPROM as its programs left it.
+test('a file and a link carry each board’s EEPROM that its programs wrote to, up to its last written byte', async () => {
+  const uno = erasedEeprom(1024);
+  uno[0] = 7;
+  const pic = erasedEeprom(256);
+  pic.set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  const written = new Map([
+    ['uno', uno],
+    ['pic16f877a', pic],
+  ] as const);
+  // A board whose program wrote nothing, or only what erased bytes read, is left out.
+  const withEeproms: Project = { ...project, eeproms: new Map([...written, ['mega', erasedEeprom(4096)]]) };
+  const json = JSON.parse(projectToJson(withEeproms));
+  expect(json.eeprom).toEqual({ uno: 'Bw==', pic16f877a: 'AQIDBAUGBwgJCg==' });
+  expect(projectFromJson(projectToJson(withEeproms))).toEqual({ ...project, eeproms: written });
+  const link = await projectLink(withEeproms, 'https://enki.example/');
+  expect(await projectFromHash(link.slice(link.indexOf('#')))).toEqual({ ...project, eeproms: written });
+  // A project whose EEPROMs are all erased is as it was before files held them.
+  expect(projectToJson({ ...project, eeproms: new Map([['uno', erasedEeprom(1024)]]) })).toBe(projectToJson(project));
+});
+
+test('the EEPROMs in a file are read only at each board’s own size', () => {
+  const withEeprom = (eeprom: unknown) => changed((json) => (json.eeprom = eeprom));
+  const bytes = (count: number) => btoa('\x01'.repeat(count));
+  // A Mega's EEPROM is 4 KB; the Pico has none, and a laser isn't a board, so theirs are left out.
+  const read = projectFromJson(withEeprom({ mega: bytes(4096), pico: bytes(1), laser: bytes(1) })).eeproms;
+  expect([...(read ?? new Map()).keys()]).toEqual(['mega']);
+  const damaged = (what: string) => `This project is damaged: ${what}.`;
+  expect(() => projectFromJson(withEeprom({ uno: bytes(1025) }))).toThrow(damaged('the EEPROM of the Arduino Uno holds more than its 1024 bytes'));
+  expect(() => projectFromJson(withEeprom({ uno: 'not base64!' }))).toThrow(damaged('the EEPROM of the Arduino Uno isn’t bytes in base64'));
+  expect(() => projectFromJson(withEeprom({ uno: 42 }))).toThrow(damaged('an EEPROM isn’t text'));
+  expect(() => projectFromJson(withEeprom('AQ=='))).toThrow(damaged('the EEPROM is missing'));
+});
+
+test('the copy the browser keeps leaves the EEPROMs to their own key', () => {
+  const eeproms = new Map([['uno', new Uint8Array(1024).fill(3)]] as const);
+  const json = JSON.parse(keptToJson({ project: { ...project, eeproms }, name: 'project', example: null, edited: true }));
+  expect(json).not.toHaveProperty('eeprom');
+  expect(json).not.toHaveProperty('eeproms');
+});
+
+test('a count a program keeps in EEPROM goes on from where it was in a saved file and a link', async () => {
+  /** Runs firmware/eeprom-check on an Uno with `eeprom`, which adds 1 to the count at address 0. */
+  function run(eeprom: Uint8Array) {
+    const board = BOARDS.uno.create(eepromCheckHex, undefined, eeprom);
+    for (let ran = 0; ran < 0.1 && !board.isHigh('13'); ran += 0.001) board.run(0.001);
+    return eeprom;
+  }
+  const first = run(erasedEeprom(1024));
+  expect(first[0]).toBe(0);
+  const saved = projectFromJson(projectToJson({ ...project, board: 'uno', eeproms: new Map([['uno', first]]) }));
+  const second = run(Uint8Array.from(saved.eeproms!.get('uno')!));
+  expect(second[0]).toBe(1);
+  const link = await projectLink({ ...project, board: 'uno', eeproms: new Map([['uno', second]]) }, 'https://enki.example/');
+  const shared = await projectFromHash(link.slice(link.indexOf('#')));
+  expect(run(Uint8Array.from(shared!.eeproms!.get('uno')!))[0]).toBe(2);
+});

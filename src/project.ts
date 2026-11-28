@@ -5,6 +5,8 @@ import { PART_TYPES, partPins } from './parts/partTypes';
 import { WIRE_COLOURS } from './parts/types';
 import type { PartConfig, PartKind, Point, WireColour, WireLook } from './parts/types';
 import type { PinName } from './sim/board';
+import { BOARDS } from './sim/boards';
+import { ERASED, erasedEeprom } from './sim/eeprom';
 
 // A project as a file (Save and Open) and as a link (Share). Both hold the same JSON; a link carries it compressed
 // after #project=, and browsers don't send what's after # to any server. Files and links can come from anyone, so
@@ -21,11 +23,17 @@ export interface Project {
   code: Record<string, string>;
   /** The files of the user's own beside each of those programs, by the same keys, in the order their tabs show. */
   files: Record<string, ProgramFile[]>;
+  /**
+   * Each board's data EEPROM, as its programs left it: in files and links, for each board whose programs have written
+   * to it. The copy the browser keeps has them apart (keepEeproms). Left out, every board's starts erased.
+   */
+  eeproms?: ReadonlyMap<BoardId, Uint8Array>;
 }
 
 /**
  * The project format's version, saved in the "enki" field. A change that older Enki can't read increases it: in 2, a
- * part's pins can be unwired; in 3, a program can have files of its own beside it, which older Enki would lose.
+ * part's pins can be unwired; in 3, a program can have files of its own beside it, which older Enki would lose. The
+ * boards' EEPROMs ("eeprom") came later in 3: older Enki leaves them out, and its boards start erased, as they always had.
  */
 const VERSION = 3;
 export const PROJECT_EXTENSION = '.enki';
@@ -45,8 +53,49 @@ const FARTHEST = 100_000;
 /** The most bends a wire keeps: more than anyone shapes by hand. */
 const MAX_BENDS = 50;
 
-export function projectToJson(project: Project): string {
-  return JSON.stringify({ enki: VERSION, ...project });
+export function projectToJson({ eeproms, ...project }: Project): string {
+  const eeprom = eeproms && writtenEeproms(eeproms);
+  return JSON.stringify({ enki: VERSION, ...project, ...(eeprom && { eeprom }) });
+}
+
+/**
+ * Each board's EEPROM that its programs have written to, in base64 up to its last byte that isn't erased, as an
+ * EEPROM is mostly erased and the rest of it reads back so. None if no board's has been written to.
+ */
+function writtenEeproms(eeproms: ReadonlyMap<BoardId, Uint8Array>): Record<string, string> | undefined {
+  const written: [BoardId, string][] = [];
+  for (const board of BOARD_IDS) {
+    const bytes = eeproms.get(board);
+    let end = bytes?.length ?? 0;
+    while (end > 0 && bytes![end - 1] === ERASED) end--;
+    if (end) written.push([board, toBase64(bytes!.subarray(0, end))]);
+  }
+  return written.length ? Object.fromEntries(written) : undefined;
+}
+
+/** Each board's EEPROM in a file or a link (writtenEeproms), at its own size. Boards Enki doesn't have are left out. */
+function readEeproms(value: unknown): Map<BoardId, Uint8Array> {
+  const eeproms = new Map<BoardId, Uint8Array>();
+  // Projects whose programs wrote to no EEPROM, and those saved before files held them, have none.
+  if (value === undefined) return eeproms;
+  const written = record(value, 'the EEPROM');
+  for (const board of BOARD_IDS) {
+    const size = BOARDS[board].eepromBytes;
+    if (!size || !(board in written)) continue;
+    const text = string(written[board], 'an EEPROM');
+    const name = `the EEPROM of the ${BOARDS[board].name}`;
+    let bytes: Uint8Array;
+    try {
+      bytes = fromBase64(text);
+    } catch {
+      damaged(`${name} isn’t bytes in base64`);
+    }
+    if (bytes.length > size) damaged(`${name} holds more than its ${size} bytes`);
+    const eeprom = erasedEeprom(size);
+    eeprom.set(bytes);
+    eeproms.set(board, eeprom);
+  }
+  return eeproms;
 }
 
 /** Reads a project saved by projectToJson. Throws an Error that says what's wrong. */
@@ -67,6 +116,7 @@ export function projectFromJson(text: string): Project {
   const code = record(value.code, 'the code');
   // Projects saved before version 3 have none.
   const files = value.files === undefined ? {} : record(value.files, 'the files');
+  const eeproms = readEeproms(value.eeprom);
   return {
     board: oneOf(value.board, BOARD_IDS, 'the board'),
     view: oneOf(value.view, ['code', 'flowchart'] as const, 'the open tab'),
@@ -78,6 +128,7 @@ export function projectFromJson(text: string): Project {
     parts,
     code: Object.fromEntries(CODE_KEYS.filter((key) => key in code).map((key) => [key, string(code[key], 'a program')])),
     files: Object.fromEntries(CODE_KEYS.filter((key) => key in files).map((key) => [key, readFiles(files[key], key)])),
+    ...(eeproms.size && { eeproms }),
   };
 }
 
@@ -106,9 +157,12 @@ export interface KeptProject {
 
 const KEPT_KEY = 'enki-project';
 
-/** A kept project as JSON: a project file's JSON with the kept fields added, which projectFromJson leaves out. */
+/**
+ * A kept project as JSON: a project file's JSON with the kept fields added, which projectFromJson leaves out. The
+ * boards' EEPROMs are kept apart (keepEeproms).
+ */
 export function keptToJson({ project, name, example, edited }: KeptProject): string {
-  return JSON.stringify({ enki: VERSION, ...project, name, example, edited });
+  return JSON.stringify({ enki: VERSION, ...project, eeproms: undefined, name, example, edited });
 }
 
 /** Reads a project kept by keptToJson. Throws an Error that says what's wrong. */
@@ -143,7 +197,7 @@ export function keptProject(): KeptProject | null {
 }
 
 // Each board's data EEPROM goes with the kept project, under a key of its own, as it changes while a program runs and
-// the project doesn't. Files and links don't hold it, which keeps them short.
+// the project doesn't. Files and links hold it in the project (Project.eeproms), as Save and Share make them once.
 const EEPROM_KEY = 'enki-eeprom';
 
 /** Each board's data EEPROM as JSON: its bytes in base64, by board id. */
