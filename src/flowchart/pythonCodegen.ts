@@ -2,7 +2,17 @@ import { isWired } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { SKIP_WAIT, type PinInfo, type PinName } from '../sim/board';
 import { REPORT_BLOCK, SKIP_WAIT_AT, VARIABLES_AT } from '../sim/pico/debugPort';
-import { TYPED, expressionsOf, mapValues, typeReader, usedParts, usesTyped, type GeneratedCode, type LineOwner } from './codegen';
+import {
+  TYPED,
+  expressionsOf,
+  mapValues,
+  typeReader,
+  typedNumber,
+  usedParts,
+  usesTyped,
+  type GeneratedCode,
+  type LineOwner,
+} from './codegen';
 import { parseExpression, type BinaryOperator, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart } from './model';
 import { PART_CODE, isQuotedText, type CodePart } from './partCode';
@@ -85,6 +95,27 @@ const READ_TYPED: PythonHelper = {
   uses: ['time'],
 };
 
+// The number a line typed starts with, as Arduino's toInt() and toFloat() read it (see typedNumber).
+const TYPED_NUMBER: PythonHelper = {
+  code: `def typed_number(text, decimal=False):
+    # The number the line typed starts with, after any spaces, as Arduino reads it: a whole number, or with decimal a
+    # decimal, whose point can come anywhere among its digits. 0 if the line doesn't start with a number.
+    i = 0
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    start = i
+    if i < len(text) and text[i] in "+-":
+        i += 1
+    point = not decimal
+    while i < len(text) and (text[i].isdigit() or (text[i] == "." and not point)):
+        point = point or text[i] == "."
+        i += 1
+    try:
+        return (float if decimal else int)(text[start:i])
+    except ValueError:
+        return 0.0 if decimal else 0`,
+};
+
 // In debug mode the program reports each block before it runs, so the simulator can highlight it and pause there, and
 // keeps the variables' values where the debugger reads them. It reports at the watchdog's scratch registers
 // (src/sim/pico/debugPort.ts), which a real Pico leaves to programs.
@@ -129,7 +160,7 @@ export const PYTHON_RESERVED = new Set([
   ...'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield'.split(' '),
   ...'print range int float bool str len enumerate min max abs machine time random math select sys LCD'.split(' '),
   ...MACHINE,
-  ...'map_range turn_servo read_distance_cm show_digit read_typed _typing _last_came _serial_in'.split(' '),
+  ...'map_range turn_servo read_distance_cm show_digit read_typed typed_number _typing _last_came _serial_in'.split(' '),
   ...'matrix_send matrix_row matrix_dot matrix_clear matrix_start'.split(' '),
   ...'mem32 struct uctypes _enki_at _enki_wait _enki_values'.split(' '),
 ]);
@@ -292,6 +323,11 @@ export function generatePython(
         // and true/false made from a number is whether it isn't 0. A decimal can hold a whole number, as the code
         // reads it as a decimal.
         const type = variables.get(block.variable);
+        const number = typedNumber(block, chart);
+        if (number) {
+          helpers.set('typed_number', TYPED_NUMBER);
+          return write(depth, `${block.variable} = typed_number(typed${number === 'decimal' ? ', True' : ''})`);
+        }
         const value = parsed(block.value, (e) => {
           const convert = type === 'whole' ? 'int' : type === 'boolean' ? 'bool' : undefined;
           return convert && typeOf(e) !== type ? `${convert}(${print(e, 0)})` : print(e, 0);

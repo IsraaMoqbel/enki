@@ -59,6 +59,12 @@ unsigned int enki_timer1(void);
  * float arithmetic can round it down), for printing it with two decimals. */
 unsigned long enki_hundredths(float number);
 
+/* Whether a float variable is below 0, from its bytes: its sign bit set, and it isn't -0, which Arduino prints as 0.
+ * Comparing floats calls one more of SDCC's routines, with 17 bytes of RAM of its own. */
+#define ENKI_BYTE(number, n) (((unsigned char *)&(number))[n])
+#define ENKI_BELOW_ZERO(number) \
+  ((ENKI_BYTE(number, 3) & 0x80) && ((ENKI_BYTE(number, 3) & 0x7f) | ENKI_BYTE(number, 2) | ENKI_BYTE(number, 1) | ENKI_BYTE(number, 0)))
+
 /* lcd.c, lcd_i2c.c and lcd_pins.c. A nibble's high four bits go to D4–D7, and bit 0 (LCD_DATA) to RS. */
 void enki_lcd_send(unsigned char address, unsigned char value, unsigned char mode);
 void enki_lcd_start(unsigned char address);

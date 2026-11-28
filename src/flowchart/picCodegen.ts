@@ -194,6 +194,7 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
     typedDeclarations: [],
     readTyped: 'serial_read_line();',
     typedIs: (text, equal) => ({ code: `${equal ? '' : '!'}serial_line_is(${text})` }),
+    typedNumber: (type) => (type === 'whole' ? 'serial_line_number()' : 'serial_line_decimal()'),
     report: (index) => `enki_at(${index})`,
     partAction: (part, id, values, typed) => {
       const types: Record<string, VariableType | 'text'> = {};

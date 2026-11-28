@@ -55,6 +55,10 @@ interface Props {
   onToggleBreakpoint: (id: string) => void;
 }
 
+/** What the readings list says typed is. */
+const TYPED_DESCRIPTION =
+  'the line sent from the serial monitor, compared as in typed == "on"; a number variable set to it gets the number typed';
+
 export function FlowchartEditor(props: Props) {
   const { chart, onChange, pins, parts, serial, problems, code, codeLanguage, onEditCode, running } = props;
   const { breakpoints, onToggleBreakpoint } = props;
@@ -103,7 +107,7 @@ export function FlowchartEditor(props: Props) {
     ...parts.flatMap((part) =>
       PART_CODE[part.kind].readings.map((reading) => ({ name: `${part.name}.${reading.id}`, description: reading.description })),
     ),
-    ...(serial ? [{ name: TYPED, description: 'the line sent from the serial monitor, compared as in typed == "on"' }] : []),
+    ...(serial ? [{ name: TYPED, description: TYPED_DESCRIPTION }] : []),
   ];
 
   const api: EditorApi = {

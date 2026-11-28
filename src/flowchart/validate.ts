@@ -4,7 +4,7 @@ import type { PartConfig } from '../parts/types';
 import { serialPins, type BoardModel } from '../sim/boards';
 import { REGISTER_NAMES } from '../sim/pic/registers';
 import type { ProgramError } from '../sim/pico/traceback';
-import { TYPED, blockReadsTyped, usedParts, type LineOwner } from './codegen';
+import { TYPED, blockReadsTyped, typedNumber, usedParts, type LineOwner } from './codegen';
 import { namesIn, parseExpression, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart, type Variable } from './model';
 import { PART_CODE, isQuotedText, type PartAction } from './partCode';
@@ -37,7 +37,7 @@ const RESERVED = new Set([
   ...'BIN CHANGE DEC DEFAULT DEG_TO_RAD DISPLAY EULER EXTERNAL FALLING HALF_PI HEX INTERNAL INTERNAL1V1 INTERNAL2V56 LSBFIRST MSBFIRST OCT PI RAD_TO_DEG RISING SERIAL TWO_PI PA PB PC PD PE PF PG PH PJ PK PL bit bitClear bitSet bitToggle bitWrite degrees highByte interrupts lowByte noInterrupts radians round sq'.split(' '),
   ...'main config enki_at enki_wait ENKI_BLOCK_LOW ENKI_BLOCK_HIGH ENKI_REPORT enki_start analog_read analog_write no_tone servo_attach servo_write read_distance_cm show_digit lcd_init lcd_init_pins LCD_PINS lcd_clear lcd_set_cursor lcd_print_text lcd_print_number lcd_print_decimal delay_ms delay_us'.split(' '),
   ...'matrix_send matrix_row matrix_dot matrix_clear matrix_start'.split(' '),
-  ...'serial_begin serial_write serial_print_text serial_print_number serial_print_decimal serial_new_line serial_available serial_read serial_line serial_read_line serial_line_is'.split(' '),
+  ...'serial_begin serial_write serial_print_text serial_print_number serial_print_decimal serial_new_line serial_available serial_read serial_line serial_read_line serial_line_is serial_line_number serial_line_decimal'.split(' '),
   TYPED,
   ...REGISTER_NAMES,
   ...Object.keys(FUNCTIONS),
@@ -104,8 +104,11 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
   };
   const readingsOf = (partName: string) => PART_CODE[partsByName.get(partName)!.kind].readings.map((r) => r.id);
 
-  /** `shown`: the block shows the value, as Print does, so it can be the text typed. */
-  const checkExpression = (block: Block, text: string, shown = false): string | undefined => {
+  /**
+   * `takesTyped`: the value can be typed alone, as Print shows the text typed and a number variable is set to the
+   * number it starts with (typedNumber).
+   */
+  const checkExpression = (block: Block, text: string, takesTyped = false): string | undefined => {
     if (!text.trim()) return EMPTY_FIELD[block.type];
     const result = parseExpression(text);
     if (!result.ok) return result.error;
@@ -122,7 +125,7 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
         return `${call.name}(…) takes ${count} value${takes.max === 1 ? '' : 's'}`;
       }
     }
-    return textProblem(result.expression, shown);
+    return textProblem(result.expression, takesTyped);
   };
 
   const checkPartAction = (block: Extract<Block, { type: 'partAction' }>): string | undefined => {
@@ -161,7 +164,7 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
       case 'setVariable':
         if (!block.variable) return 'Choose a variable, or add one under Variables';
         if (!variableNames.has(block.variable)) return `There’s no variable called “${block.variable}”`;
-        return checkExpression(block, block.value);
+        return checkExpression(block, block.value, typedNumber(block, chart) !== undefined);
       case 'if':
       case 'while':
         return checkExpression(block, block.condition);
@@ -263,16 +266,17 @@ function serialPinUser(chart: Flowchart, board: BoardModel, parts: readonly Part
 }
 
 /**
- * Where typed and "text in quotes" can go: typed compared with text (typed == "on"), or typed alone in a block that
- * `shown` the value, as Print does. They're text, so they can't be worked out with, or be a condition on their own.
+ * Where typed and "text in quotes" can go: typed compared with text (typed == "on"), or typed alone where a block
+ * `takesTyped`, as Print shows it and a number variable is set to the number it starts with. They're text, so they
+ * can't be worked out with, or be a condition on their own.
  */
-function textProblem(e: Expression, shown: boolean): string | undefined {
+function textProblem(e: Expression, takesTyped: boolean): string | undefined {
   const isTyped = (side: Expression) => side.kind === 'name' && side.name === TYPED;
-  if (shown && isTyped(e)) return undefined;
+  if (takesTyped && isTyped(e)) return undefined;
   if (e.kind === 'binary' && (e.operator === '==' || e.operator === '!=')) {
     if ((isTyped(e.left) && e.right.kind === 'text') || (e.left.kind === 'text' && isTyped(e.right))) return undefined;
   }
-  if (isTyped(e)) return 'typed is text: compare it with text in quotes, as in typed == "on"';
+  if (isTyped(e)) return 'typed is text: compare it with text in quotes, as in typed == "on", or set a number variable to it for the number typed';
   if (e.kind === 'text') return 'Text in quotes is for comparing with typed, as in typed == "on"';
   const parts = e.kind === 'call' ? e.args : e.kind === 'unary' ? [e.operand] : e.kind === 'binary' ? [e.left, e.right] : [];
   for (const part of parts) {

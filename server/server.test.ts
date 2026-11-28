@@ -2322,6 +2322,45 @@ function flowchartTests(boardId: BoardId) {
     expect(text()).toBe('Going\r\n');
   });
 
+  // Roadmap weeks 70–71: a number variable set to typed gets the number the line starts with, as Arduino's toInt() and
+  // toFloat() read it, on every board. Reading both kinds and multiplying both doesn't fit the PIC16F877A's RAM, so the
+  // two are apart, as a flowchart there would be.
+  describe.runIf(BOARDS[boardId].serial)('a number typed in the serial monitor', () => {
+    /** A flowchart that sets `variable` to each line typed and prints it doubled, and what it prints for each line. */
+    async function doubled(type: 'whole' | 'decimal', lines: Record<string, string>) {
+      const chart: Flowchart = {
+        variables: [{ name: 'number', type, initial: '0' }],
+        setup: [],
+        loop: [
+          {
+            id: 'any',
+            type: 'if',
+            condition: 'typed != ""',
+            then: [{ id: 'set', type: 'setVariable', variable: 'number', value: 'typed' }, print('twice', 'number * 2', true)],
+            else: [],
+          },
+        ],
+      };
+      const board = BOARDS[boardId].create(await compileFlowchart(boardId, chart, []));
+      const text = serialText(board);
+      board.run(0.1);
+      for (const line of Object.keys(lines)) {
+        board.sendSerial(`${line}\n`);
+        board.run(0.3);
+      }
+      expect(text().split('\r\n')).toEqual([...Object.values(lines), '']);
+    }
+
+    // About 10 s on the Pico, whose MicroPython runs slower than real time while it waits for lines.
+    test('a whole number variable gets the whole number the line starts with, and 0 if none', async () => {
+      await doubled('whole', { '21': '42', ' -7 apples': '-14', abc: '0', '2.5': '4', '-.25': '0', '+1': '2' });
+    }, 30_000);
+
+    test('a decimal variable gets the decimal the line starts with, and 0 if none', async () => {
+      await doubled('decimal', { '21': '42.00', ' -7 apples': '-14.00', abc: '0.00', '2.5': '5.00', '-.25': '-0.50', '+1.125': '2.25' });
+    }, 30_000);
+  });
+
   test('the traffic light flowchart: green for 3 s, yellow for 1 s, red for 3 s, then again', async () => {
     const { board } = await runExample(boardId, TRAFFIC_LIGHT);
     const lights = ['2', '3', '4'].map(pin);

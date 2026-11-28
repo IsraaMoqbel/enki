@@ -256,6 +256,19 @@ test('typed: Enki’s library reads the line into serial_line, and compares it w
   ]);
 });
 
+test('typed: a number variable set to it gets the number the line starts with, from Enki’s library', () => {
+  const variables: Flowchart['variables'] = [
+  { name: 'count', type: 'whole', initial: '0' },
+  { name: 'price', type: 'decimal', initial: '0' },
+];
+  const loop: Block[] = [
+    { id: 'c', type: 'setVariable', variable: 'count', value: 'typed' },
+    { id: 'p', type: 'setVariable', variable: 'price', value: 'typed' },
+  ];
+  const { code } = generatePic(chart(loop, { variables }), [], { pins, chip: 'pic16f877a' });
+  expect(loopBody(code)).toEqual(['serial_read_line();', 'count = serial_line_number();', 'price = serial_line_decimal();']);
+});
+
 test('debug mode: a Wait is enki_wait, which stops when the debug port says the debugger stepped over it', () => {
   const wait = chart([{ id: 'w', type: 'delay', milliseconds: '500' }]);
   const { code } = generatePic(wait, [], { pins, chip: 'pic16f877a', debug: true });

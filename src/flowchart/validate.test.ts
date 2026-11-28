@@ -314,8 +314,13 @@ describe('Print', () => {
 
 describe('typed, the line typed in the serial monitor', () => {
   const when = (condition: string): Block => ({ id: 'if', type: 'if', condition, then: [], else: [] });
+  const variables: Flowchart['variables'] = [
+    { name: 'count', type: 'whole', initial: '0' },
+    { name: 'price', type: 'decimal', initial: '0' },
+    { name: 'ready', type: 'boolean', initial: 'false' },
+  ];
   const problem = (block: Block, board = uno, parts: PartConfig[] = []) =>
-    validateChart({ variables: [{ name: 'count', type: 'whole', initial: '0' }], setup: [], loop: [block] }, board, parts).blocks.get(block.id);
+    validateChart({ variables, setup: [], loop: [block] }, board, parts).blocks.get(block.id);
 
   test('is compared with text in quotes, or shown as it is', () => {
     expect(problem(when('typed == "on" or "off" == typed'))).toBeUndefined();
@@ -326,8 +331,14 @@ describe('typed, the line typed in the serial monitor', () => {
     expect(problem(show, uno, [lcd])).toBeUndefined();
   });
 
+  test('sets a whole number or decimal variable to the number it starts with', () => {
+    expect(problem({ id: 'set', type: 'setVariable', variable: 'count', value: 'typed' })).toBeUndefined();
+    expect(problem({ id: 'set', type: 'setVariable', variable: 'price', value: ' typed ' })).toBeUndefined();
+  });
+
   test('is text, so it can’t be worked out with or be a condition on its own', () => {
-    const compare = 'typed is text: compare it with text in quotes, as in typed == "on"';
+    const compare = 'typed is text: compare it with text in quotes, as in typed == "on", or set a number variable to it for the number typed';
+    expect(problem({ id: 'set', type: 'setVariable', variable: 'ready', value: 'typed' })).toBe(compare);
     expect(problem(when('typed'))).toBe(compare);
     expect(problem(when('typed == 3'))).toBe(compare);
     expect(problem({ id: 'set', type: 'setVariable', variable: 'count', value: 'typed + 1' })).toBe(compare);

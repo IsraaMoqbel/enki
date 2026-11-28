@@ -66,6 +66,8 @@ export interface Dialect {
   readTyped: string;
   /** `typed` compared with "text in quotes": == when `equal`, else !=; with how tightly its top operator binds. */
   typedIs(text: string, equal: boolean): { code: string; precedence?: number };
+  /** The number the line typed starts with, as a variable of `type` takes it (see typedNumber). */
+  typedNumber(type: 'whole' | 'decimal'): string;
   /** A part action's statements, given its settings already written as code ('' when left empty). */
   partAction(
     part: CodePart,
@@ -254,8 +256,10 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
         const milliseconds = expression(block.milliseconds);
         return write(depth, debug ? dialect.debugWait.call(milliseconds) : dialect.delay(milliseconds));
       }
-      case 'setVariable':
-        return write(depth, `${block.variable} = ${expression(block.value)};`);
+      case 'setVariable': {
+        const number = typedNumber(block, chart);
+        return write(depth, `${block.variable} = ${number ? dialect.typedNumber(number) : expression(block.value)};`);
+      }
       case 'if':
         write(depth, `if (${expression(block.condition)}) {`);
         writeBlocks(block.then, depth + 1, repeatDepth);
@@ -345,6 +349,19 @@ export function blockReadsTyped(block: Block): boolean {
 
 /** The reading for the line typed in the serial monitor. */
 export const TYPED = 'typed';
+
+/**
+ * The kind of number a Set variable block reads from the line typed, when its value is `typed` alone and its variable
+ * is a whole number or a decimal: the number the line starts with, after any spaces, as Arduino's toInt() and toFloat()
+ * read it, or 0 if it doesn't start with one. Undefined for any other block.
+ */
+export function typedNumber(block: Block, chart: Flowchart): 'whole' | 'decimal' | undefined {
+  if (block.type !== 'setVariable') return undefined;
+  const parsed = parseExpression(block.value);
+  if (!parsed.ok || parsed.expression.kind !== 'name' || parsed.expression.name !== TYPED) return undefined;
+  const type = chart.variables.find((variable) => variable.name === block.variable)?.type;
+  return type === 'whole' || type === 'decimal' ? type : undefined;
+}
 
 /** The ids of the parts the flowchart uses, in a part block or a reading. Only their code goes in the program. */
 export function usedParts(chart: Flowchart, parts: readonly PartConfig[]): Set<string> {
@@ -483,6 +500,7 @@ function arduinoDialect(pins: readonly PinInfo[], usbSerial: boolean): Dialect {
     typedDeclarations: READ_TYPED.map((group) => group.split('\n')),
     readTyped: 'typed = readTyped();',
     typedIs: (text, equal) => ({ code: `typed ${equal ? '==' : '!='} ${text}`, precedence: PRECEDENCE['=='] }),
+    typedNumber: (type) => (type === 'whole' ? 'typed.toInt()' : 'typed.toFloat()'),
     partAction: (part, id, values) => PART_CODE[part.kind].actions.find((a) => a.id === id)?.code(part, values),
     report: (index) => `enkiAt(${index})`,
   };

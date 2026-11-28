@@ -4,7 +4,7 @@
 void lcd_print_decimal(unsigned char address, float number) {
   unsigned long hundredths;
   unsigned char tens = '0';
-  if (number < 0) {
+  if (ENKI_BELOW_ZERO(number)) {
     enki_lcd_send(address, '-', LCD_DATA);
     number = -number;
   }

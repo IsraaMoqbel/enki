@@ -255,6 +255,20 @@ test('typed is read at the start of each pass, and each time round a loop', () =
   expect(loopBody(code)).toEqual(['typed = read_typed()', 'if typed == "on":', '    Pin(13).value(1)', 'while typed != "go":', '    typed = read_typed()']);
 });
 
+test('a number variable set to typed gets the number the line starts with, as Arduino reads it', () => {
+  const variables: Flowchart['variables'] = [
+  { name: 'count', type: 'whole', initial: '0' },
+  { name: 'price', type: 'decimal', initial: '0' },
+];
+  const loop: Block[] = [
+    { id: 'c', type: 'setVariable', variable: 'count', value: 'typed' },
+    { id: 'p', type: 'setVariable', variable: 'price', value: 'typed' },
+  ];
+  const { code } = python(chart(loop, { variables }));
+  expect(code).toContain('\n\n\ndef typed_number(text, decimal=False):\n');
+  expect(loopBody(code)).toEqual(['typed = read_typed()', 'count = typed_number(typed)', 'price = typed_number(typed, True)']);
+});
+
 test('pins digitalRead reads start as inputs, unless a part or a Set pin block has them', () => {
   const parts: PartConfig[] = [{ id: 'b', kind: 'button', name: 'button1', pins: { pin: 'GP2' } }];
   const { code } = python(

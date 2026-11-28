@@ -162,10 +162,16 @@ int serial_read(void);
  * monitor that sends no line ending. From its first call the interrupt routine receives the bytes as they come, even
  * while the program waits, so serial_available and serial_read then find none; a line that comes before the one
  * before it has been read is lost. serial_line_is compares the line with text.
+ *
+ * serial_line_number and serial_line_decimal give the number the line starts with, after any spaces, as Arduino's
+ * toInt() and toFloat() do, or 0 if it doesn't start with one: "42", " -7 apples" and "2.5" as 42, -7 and 2 or 2.5. A
+ * decimal keeps 6 places after the point, and isn't read with an exponent ("1e3" is 1).
  */
 #define SERIAL_LINE 16
 extern char serial_line[SERIAL_LINE + 1];
 bool serial_read_line(void);
 bool serial_line_is(const char *text);
+long serial_line_number(void);
+float serial_line_decimal(void);
 
 #endif

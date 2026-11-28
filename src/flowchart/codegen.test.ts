@@ -350,3 +350,24 @@ test('typed: read at the start of each pass of Loop and each time round a loop, 
   ]);
   expect(generateArduino({ ...chart, loop: [{ id: 'p', type: 'print', text: '"Hi"', newLine: true }] }, []).code).not.toContain('typed');
 });
+
+test('typed: a number variable set to it gets the number the line starts with, as toInt() and toFloat() read it', () => {
+  const chart = {
+    variables: [
+      { name: 'count', type: 'whole', initial: '0' },
+      { name: 'price', type: 'decimal', initial: '0' },
+    ],
+    setup: [],
+    loop: [
+      { id: 'c', type: 'setVariable', variable: 'count', value: 'typed' },
+      { id: 'p', type: 'setVariable', variable: 'price', value: 'typed' },
+      { id: 'd', type: 'print', text: 'count * 2', newLine: true },
+    ],
+  } satisfies Flowchart;
+  expect(loopBody(generateArduino(chart, []).code)).toEqual([
+    'typed = readTyped();',
+    'count = typed.toInt();',
+    'price = typed.toFloat();',
+    'Serial.println(count * 2);',
+  ]);
+});
