@@ -825,6 +825,29 @@ ${steps.map((i) => `  step${i}(analogRead(A1));`).join('\n')}
   describe.each(COMPILED_BOARD_IDS.filter((id): id is PicBoardId => Object.hasOwn(PIC_CLOCK_HZ, id)))('on the %s', (boardId) => {
     const create = async (source: string) => BOARDS[boardId].create(await compile(boardId, source));
 
+    // Roadmap week 72: Enki's library keeps what comes until the program reads it, as Arduino's Serial keeps 63 bytes.
+    test.runIf(BOARDS[boardId].serial)('what comes while the program is busy waits for it, 31 bytes or on a PIC18 63', async () => {
+      const source = `${picHeader(boardId)}#include <enki.h>
+
+void main(void) {
+  int received;
+  enki_start();
+  serial_begin(9600);
+  serial_available();  // what comes is kept from here on
+  delay(1000);
+  while ((received = serial_read()) >= 0) serial_write(received);
+  while (1);
+}
+`;
+      const board = await create(source);
+      const text = serialText(board);
+      board.run(0.1);
+      const sent = '0123456789'.repeat(7);
+      board.sendSerial(sent);
+      board.run(1.2);
+      expect(text()).toBe(sent.slice(0, boardId === 'pic18f4550' ? 63 : 31));
+    });
+
     // Roadmap week 53.
     test.skipIf(boardId === 'pic16f84a')('a knob’s voltage compared with CVREF turns an LED on and off', async () => {
       const led = boardId === 'pic18f4550' ? 'LATB0' : 'RB0';
@@ -1343,6 +1366,23 @@ void main(void) {
       };
       const arduino = await printed('uno', sketch);
       expect(arduino.split('\r\n')).toContain('123.46');
+      expect(await printed('pic16f877a', program)).toBe(arduino);
+    });
+
+    // Roadmap week 72: Enki's library prints a number's digits by subtracting powers of ten, without SDCC's long divide.
+    test('whole numbers print as Arduino prints them', async () => {
+      const values = ['0', '7', '-7', '10', '1000000000', '2147483647', '-2147483647 - 1'];
+      const sketch = `void setup() {\n  Serial.begin(9600);\n${values.map((v) => `  Serial.println((long)(${v}));`).join('\n')}\n}\nvoid loop() {}\n`;
+      const lines = values.map((v) => `  serial_print_number(${v});\n  serial_new_line();`).join('\n');
+      const program = `${picHeader('pic16f877a')}#include <enki.h>\nvoid main(void) {\n  serial_begin(9600);\n${lines}\n  while (1);\n}\n`;
+      const printed = async (board: BoardId, source: string) => {
+        const running = BOARDS[board].create(await compile(board, source));
+        const text = serialText(running);
+        running.run(0.2);
+        return text();
+      };
+      const arduino = await printed('uno', sketch);
+      expect(arduino.split('\r\n')).toEqual(['0', '7', '-7', '10', '1000000000', '2147483647', '-2147483648', '']);
       expect(await printed('pic16f877a', program)).toBe(arduino);
     });
   });
@@ -2321,6 +2361,25 @@ function flowchartTests(boardId: BoardId) {
     board.run(0.3);
     expect(text()).toBe('Going\r\n');
   });
+
+  // Roadmap week 72: what's typed waits until the program reads it, on a PIC as on an Arduino.
+  test.runIf(BOARDS[boardId].serial)('two lines typed one right after the other while the program waits are both read', async () => {
+    const chart: Flowchart = {
+      variables: [],
+      setup: [],
+      loop: [
+        { id: 'any', type: 'if', condition: 'typed != ""', then: [print('line', 'typed', true)], else: [] },
+        { id: 'wait', type: 'delay', milliseconds: '500' },
+      ],
+    };
+    const board = BOARDS[boardId].create(await compileFlowchart(boardId, chart, []));
+    const text = serialText(board);
+    board.run(0.2);
+    board.sendSerial('red\n');
+    board.sendSerial('green light\n');
+    board.run(1.5);
+    expect(text()).toBe('red\r\ngreen light\r\n');
+  }, 20_000);
 
   // Roadmap weeks 70–71: a number variable set to typed gets the number the line starts with, as Arduino's toInt() and
   // toFloat() read it, on every board. Reading both kinds and multiplying both doesn't fit the PIC16F877A's RAM, so the

@@ -44,13 +44,17 @@ extern volatile unsigned char enki_servo_count;
  * end. */
 extern volatile unsigned char enki_servo_step;
 
-/* isr.c: lines from the serial monitor. Once serial_read_line has turned on the receiver's interrupt, the interrupt
- * routine puts each byte received in the line at enki_serial_typing, up to SERIAL_LINE of them, until a newline or
- * carriage return sets enki_serial_ended; then it leaves the bytes that come until the program reads the line.
- * enki_serial_at is the low byte of Timer1's overflow count when the last byte came. */
-extern volatile __data char *enki_serial_typing;
-extern volatile unsigned char enki_serial_length, enki_serial_at;
-extern volatile bool enki_serial_ended;
+/* isr.c: what comes from the serial monitor. Once the program first reads (enki_serial_listen, in serial_read.c), the
+ * interrupt routine puts each byte received in the ring at enki_serial_buffer, which is enki_serial_kept, at
+ * enki_serial_head, unless the ring is full; the program takes them from enki_serial_tail. enki_serial_at is the low
+ * byte of Timer1's overflow count when the last byte came. */
+#define SERIAL_NEXT(at) (((at) + 1) & (SERIAL_BUFFER - 1))
+extern volatile __data unsigned char *enki_serial_buffer;
+extern volatile unsigned char enki_serial_head, enki_serial_tail, enki_serial_at;
+
+/* serial_read.c */
+extern volatile unsigned char enki_serial_kept[SERIAL_BUFFER];
+void enki_serial_listen(void);
 
 /* Timer1's count, read so a carry from TMR1L to TMR1H in between doesn't spoil it. */
 unsigned int enki_timer1(void);
@@ -58,6 +62,10 @@ unsigned int enki_timer1(void);
 /* hundredths.c: a number from 0 to about 42 million × 100, rounded to a whole number (a half up, where Arduino's
  * float arithmetic can round it down), for printing it with two decimals. */
 unsigned long enki_hundredths(float number);
+
+/* serial_digits.c: prints a number's digits, with a point before the last `decimals` of them: 1234 with 2 is 12.34,
+ * and 5 is 0.05. */
+void enki_serial_digits(unsigned long value, unsigned char decimals);
 
 /* Whether a float variable is below 0, from its bytes: its sign bit set, and it isn't -0, which Arduino prints as 0.
  * Comparing floats calls one more of SDCC's routines, with 17 bytes of RAM of its own. */

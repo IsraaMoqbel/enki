@@ -23,12 +23,11 @@ volatile unsigned int enki_timer1_overflows;
 #endif
 
 #ifdef ENKI_HAS_USART
-/* The line the interrupt routine receives into: a pointer, so its buffer is in serial_line.c, and only programs that
- * read lines have it. */
-volatile __data char *enki_serial_typing;
-volatile unsigned char enki_serial_length, enki_serial_at;
-volatile bool enki_serial_ended;
-static volatile unsigned char received;
+/* What comes from the serial monitor, kept until the program reads it: a pointer, so the ring is in serial_read.c, and
+ * only programs that read have it. */
+volatile __data unsigned char *enki_serial_buffer;
+volatile unsigned char enki_serial_head, enki_serial_tail, enki_serial_at;
+static volatile unsigned char received, next;
 #endif
 
 #ifdef ENKI_HAS_CCP
@@ -118,23 +117,20 @@ void enki_isr(void) __interrupt {
 #endif
   }
 #ifdef ENKI_HAS_USART
-  // A line from the serial monitor (see serial_line.c), last, as it can wait a byte's time. Reading RCREG clears RCIF.
+  // A byte from the serial monitor (see serial_read.c), last, as it can wait a byte's time. Reading RCREG clears RCIF.
   if (RCIF && RCIE) {
     received = RCREG;
-    // A byte that found the buffer full stopped the receiver; clearing CREN starts it again (section 10.2.2).
+    // A byte that found the USART's two full stopped the receiver; clearing CREN starts it again (section 10.2.2).
     if (OERR) {
       CREN = 0;
       CREN = 1;
     }
     enki_serial_at = enki_timer1_overflows;
-    if (enki_serial_ended) {
-      // The program hasn't read the last line yet, so this one is lost.
-    } else if (received == '\n' || received == '\r') {
-      // With both, the second ends an empty line, which isn't one.
-      if (enki_serial_length) enki_serial_ended = true;
-    } else if (enki_serial_length < SERIAL_LINE) {
-      enki_serial_typing[enki_serial_length] = received;
-      enki_serial_length++;
+    // A byte that finds the ring full is lost, as on an Arduino.
+    next = SERIAL_NEXT(enki_serial_head);
+    if (next != enki_serial_tail) {
+      enki_serial_buffer[enki_serial_head] = received;
+      enki_serial_head = next;
     }
   }
 #endif

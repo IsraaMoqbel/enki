@@ -143,7 +143,17 @@ void lcd_print_decimal(unsigned char address, float number);
  * The serial port (USART) on RC6 (TX) and RC7 (RX), as Arduino's Serial: 8 data bits, no parity. 1200 to 19200 baud
  * come within 0.2% on the 4 MHz crystal. Enki's serial monitor shows what the program prints, and sends what you type
  * with a newline at the end; serial_read gives the next byte received, or -1 when there's none.
+ *
+ * From the program's first serial_available, serial_read or serial_read_line, the interrupt routine keeps the bytes
+ * that come until the program reads them, up to SERIAL_BUFFER - 1 of them, as Arduino's Serial keeps 63: a byte that
+ * comes while they're all waiting is lost. Before that, the USART holds two, and loses the rest.
  */
+#ifdef __SDCC_pic16
+#define SERIAL_BUFFER 64
+#else
+/* A PIC16 has little RAM. */
+#define SERIAL_BUFFER 32
+#endif
 void serial_begin(unsigned long baud);
 void serial_write(unsigned char byte);
 void serial_print_text(const char *text);
@@ -159,9 +169,8 @@ int serial_read(void);
  * Lines typed in the serial monitor, as flowcharts read typed. serial_read_line() puts the line that has come since
  * it was last called in serial_line, up to SERIAL_LINE characters, and gives true; with no new line, serial_line is ""
  * and it gives false. A line ends with a newline or carriage return, or about 100 ms after its last character, for a
- * monitor that sends no line ending. From its first call the interrupt routine receives the bytes as they come, even
- * while the program waits, so serial_available and serial_read then find none; a line that comes before the one
- * before it has been read is lost. serial_line_is compares the line with text.
+ * monitor that sends no line ending. Lines wait with the rest of what the serial port keeps, so lines typed while the
+ * program is busy come one at a time after. serial_line_is compares the line with text.
  *
  * serial_line_number and serial_line_decimal give the number the line starts with, after any spaces, as Arduino's
  * toInt() and toFloat() do, or 0 if it doesn't start with one: "42", " -7 apples" and "2.5" as 42, -7 and 2 or 2.5. A
