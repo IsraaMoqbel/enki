@@ -117,8 +117,8 @@ void matrix_clear(const unsigned char *pins, unsigned char *rows);
 /*
  * The data EEPROM, which keeps its bytes while the chip has no power: 256 of them, or 64 on the PIC16F84A, from address
  * 0. A byte never written reads 255. eeprom_write starts a write, which takes 4 ms (8 on the PIC16F877A) while the
- * program goes on; both wait for a write under way to end first. Enki keeps the EEPROM while the project is open, so a
- * program run again starts with what it wrote.
+ * program goes on; both wait for a write under way to end first. Enki keeps the EEPROM with the project in the browser,
+ * so a program run again, even after the page reloads, starts with what it wrote.
  */
 unsigned char eeprom_read(unsigned char address);
 void eeprom_write(unsigned char address, unsigned char value);
