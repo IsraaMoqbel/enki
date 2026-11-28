@@ -30,6 +30,7 @@ import {
   type Example,
 } from '../src/examples/examples.ts';
 import { softwarePorts } from '../src/editor/sketchCode.ts';
+import { softwareRxPins } from '../src/editor/softwareRx.ts';
 import { generateArduino } from '../src/flowchart/codegen.ts';
 import { generatePic } from '../src/flowchart/picCodegen.ts';
 import { generatePython } from '../src/flowchart/pythonCodegen.ts';
@@ -1517,6 +1518,52 @@ void loop() {
         board.run(0.01);
       }
       expect(text).toBe('OK');
+    });
+  });
+
+  // Roadmap week 74: SoftwareSerial receives only on pins the core gives a pin change interrupt, which the Code tab
+  // warns of where the board has pins without one.
+  describe('SoftwareSerial’s RX', () => {
+    const ports: { boardId: BoardId; rx: string; tx: string }[] = [
+      { boardId: 'mega', rx: '2', tx: '3' },
+      { boardId: 'mega', rx: '14', tx: '15' },
+      { boardId: 'mega', rx: '10', tx: '11' },
+      { boardId: 'mega', rx: 'A8', tx: 'A9' },
+      { boardId: 'leonardo', rx: '2', tx: '3' },
+      { boardId: 'leonardo', rx: '8', tx: '9' },
+    ];
+    test.each(ports)('on the $boardId’s pin $rx reads what’s typed only where the Code tab doesn’t warn', async ({ boardId, rx, tx }) => {
+      const source = `#include <SoftwareSerial.h>
+SoftwareSerial link(${rx}, ${tx});
+
+void setup() {
+  link.begin(4800);
+  link.println("Ready");
+}
+
+void loop() {
+  if (link.available()) link.write(toupper(link.read()));
+}
+`;
+      const model = BOARDS[boardId];
+      const software = softwarePorts(source, [], model);
+      const port = serialPorts(model, software).find(({ software }) => software)!;
+      const board = model.create(await compile(boardId, source));
+      board.addSoftwareSerial!(port.number, software[0]);
+      let text = '';
+      board.onSerialOutput((byte) => (text += String.fromCharCode(byte)), port.number);
+      board.setMonitorBaud!(4800);
+      board.run(0.1);
+      // TX works on any pin.
+      expect(text).toBe('Ready\r\n');
+      text = '';
+      for (const byte of 'ok') {
+        board.sendSerial(byte, port.number);
+        board.run(0.01);
+      }
+      const receives = model.softwareRx!.includes(rx);
+      expect(text).toBe(receives ? 'OK' : '');
+      expect(softwareRxPins(source, [], model)).toHaveLength(receives ? 0 : 1);
     });
   });
 

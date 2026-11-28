@@ -51,6 +51,11 @@ export interface BoardModel {
    */
   timers?: { tone: TakenTimer; servo?: TakenTimer };
   /**
+   * On boards where SoftwareSerial can receive on only some pins: those the Arduino core gives a pin change interrupt
+   * (digitalPinToPCICR in its variant's pins_arduino.h), which its RX needs. Left out, it can on every pin.
+   */
+  softwareRx?: PinName[];
+  /**
    * For a bare chip, or a board drawn as one (the Pico): its package and each physical pin's label, from pin 1. A label
    * that starts with a pin's name shows that pin's level.
    */
@@ -195,6 +200,8 @@ export const BOARDS: Record<BoardId, BoardModel> = {
       spi: { mosi: '51', miso: '50', sck: '52' },
       // The Servo library takes timer 5 for its first 12 servos.
       timers: { tone: { timer: 2, pins: ['9', '10'] }, servo: { timer: 5, pins: ['44', '45', '46'] } },
+      // Arduino's SoftwareSerial page lists 14 and 15 too, but core 1.8.8 gives them no pin change interrupt.
+      softwareRx: ['10', '11', '12', '13', '50', '51', '52', '53', 'A8', 'A9', 'A10', 'A11', 'A12', 'A13', 'A14', 'A15'],
     },
     { chip: ATMEGA2560, clockHz: 16_000_000, pins: avrPins(MEGA_DIGITAL, 'F0 F1 F2 F3 F4 F5 F6 F7 K0 K1 K2 K3 K4 K5 K6 K7') },
   ),
@@ -208,6 +215,8 @@ export const BOARDS: Record<BoardId, BoardModel> = {
       serial: 'usb',
       moreSerial: [{ tx: '1', rx: '0' }],
       timers: { tone: { timer: 3, pins: ['5'] }, servo: { timer: 1, pins: ['9', '10'] } },
+      // The core's 14 to 17 are on the ICSP header, which isn't drawn.
+      softwareRx: ['8', '9', '10', '11'],
     },
     { chip: ATMEGA32U4, clockHz: 16_000_000, pins: leonardoPins() },
   ),

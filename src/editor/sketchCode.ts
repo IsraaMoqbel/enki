@@ -64,16 +64,26 @@ export function position(text: string, index: number): { line: number; column: n
  * names for them. A port whose pins it can't tell, or that aren't the board's digital pins, is left out.
  */
 export function softwarePorts(source: string, files: readonly ProgramFile[], board: BoardModel): SoftwarePort[] {
+  return declaredPorts(source, files, board).map(({ port }) => port);
+}
+
+/** The ports softwarePorts finds, each with where it's declared: its file (none for the sketch) and its code. */
+export function declaredPorts(source: string, files: readonly ProgramFile[], board: BoardModel) {
   if (board.language !== 'arduino') return [];
-  const code = [source, ...files.map(({ text }) => text)].map(codeOnly).join('\n');
-  const values = namedValues(code);
+  const sources = [{ file: undefined, text: source }, ...files.map(({ name, text }) => ({ file: name, text }))];
+  const codes = sources.map(({ file, text }) => ({ file, code: codeOnly(text) }));
+  const values = namedValues(codes.map(({ code }) => code).join('\n'));
   const pin = (word: string) => board.pins.find((info) => info.digital && info.code === resolve(word, values))?.name;
   const declared = /\bSoftwareSerial\s+(\w+)\s*(?:\(|\{|=\s*SoftwareSerial\s*\()\s*(\w+)\s*,\s*(\w+)/g;
-  const ports: SoftwarePort[] = [];
-  for (const [, name, rxWord, txWord] of code.matchAll(declared)) {
-    const rx = pin(rxWord);
-    const tx = pin(txWord);
-    if (rx && tx && rx !== tx && !ports.some((port) => port.name === name)) ports.push({ name, tx, rx });
+  const ports: { port: SoftwarePort; file: string | undefined; code: string; index: number }[] = [];
+  for (const { file, code } of codes) {
+    for (const { 1: name, 2: rxWord, 3: txWord, index } of code.matchAll(declared)) {
+      const rx = pin(rxWord);
+      const tx = pin(txWord);
+      if (rx && tx && rx !== tx && !ports.some(({ port }) => port.name === name)) {
+        ports.push({ port: { name, tx, rx }, file, code, index });
+      }
+    }
   }
   return ports;
 }
