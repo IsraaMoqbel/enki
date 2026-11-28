@@ -1,4 +1,5 @@
 import { chipSize } from '../ChipView';
+import { matrixModules } from '../parts/ledMatrix';
 import type { PartConfig, PartKind, Point } from '../parts/types';
 import type { BoardModel } from '../sim/boards';
 
@@ -48,21 +49,33 @@ export function boardSize(board: BoardModel): Size {
   return BOARD_PICTURES[board.id] ?? chipSize(board.chip!.pins.length);
 }
 
-export function pictureSize(kind: PartKind): Size {
-  return PICTURES[kind];
+/**
+ * A part as far as its picture's size goes: its kind, which is enough for a new part, or the part, as an LED matrix's
+ * picture is as long as its row of modules.
+ */
+export type Pictured = PartKind | Pick<PartConfig, 'kind' | 'variant'>;
+
+/** Each LED matrix module after the first adds its 120 px of dots and a gap before them (MatrixVisual). */
+export const MATRIX_MODULE = { width: 120, gap: 4 };
+
+export function pictureSize(part: Pictured): Size {
+  if (typeof part === 'string') return PICTURES[part];
+  const picture = PICTURES[part.kind];
+  if (part.kind !== 'ledMatrix') return picture;
+  return { ...picture, width: picture.width + (matrixModules(part) - 1) * (MATRIX_MODULE.width + MATRIX_MODULE.gap) };
 }
 
 /** The size of a part's frame on the canvas. */
-export function frameSize(kind: PartKind): Size {
-  const picture = PICTURES[kind];
+export function frameSize(part: Pictured): Size {
+  const picture = pictureSize(part);
   const edge = 2 * (FRAME.border + FRAME.padding);
   return { width: Math.max(FRAME.minWidth, picture.width + edge), height: picture.height + FRAME.name + FRAME.reading + edge };
 }
 
 /** Where a part's picture is in its frame: under its name, in the middle. */
-export function pictureOffset(kind: PartKind): Point {
+export function pictureOffset(part: Pictured): Point {
   const inside = FRAME.border + FRAME.padding;
-  return { x: inside + (frameSize(kind).width - 2 * inside - PICTURES[kind].width) / 2, y: inside + FRAME.name };
+  return { x: inside + (frameSize(part).width - 2 * inside - pictureSize(part).width) / 2, y: inside + FRAME.name };
 }
 
 export function snap(value: number): number {
@@ -70,7 +83,7 @@ export function snap(value: number): number {
 }
 
 function frameAt(part: PartConfig, at: Point): Rect {
-  return { ...at, ...frameSize(part.kind) };
+  return { ...at, ...frameSize(part) };
 }
 
 /** Whether `a` and `b` come within `gap` of each other. */
@@ -97,7 +110,7 @@ function freeSpot(size: Size, taken: readonly Rect[], board: Size): Point {
  * it goes to the nearest spot on the grid that's GRID clear of them, and of the board unless it was dropped on that.
  * With `way` (an arrow key's step), it goes on that way instead, to the first such spot past what's in its way.
  */
-export function dropSpot(kind: PartKind, at: Point, others: readonly Rect[], board: Size, way?: Point): Point {
+export function dropSpot(kind: Pictured, at: Point, others: readonly Rect[], board: Size, way?: Point): Point {
   const size = frameSize(kind);
   const boardRect = { x: 0, y: 0, ...board };
   if (!others.some((rect) => near(rect, { ...at, ...size }, 0))) return at;
@@ -139,7 +152,7 @@ export function placeParts(parts: readonly PartConfig[], board: Size, rank?: (pa
   if (rank) unplaced.sort((a, b) => rank(a) - rank(b));
   const placed = new Map<PartConfig, Point>();
   for (const part of unplaced) {
-    const at = freeSpot(frameSize(part.kind), taken, board);
+    const at = freeSpot(frameSize(part), taken, board);
     taken.push(frameAt(part, at));
     placed.set(part, at);
   }

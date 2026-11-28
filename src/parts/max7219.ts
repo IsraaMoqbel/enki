@@ -17,8 +17,10 @@ const CODE_B = [0x7e, 0x30, 0x6d, 0x79, 0x33, 0x5b, 0x5f, 0x70, 0x7f, 0x7b, 0x01
 
 /**
  * A MAX7219. Each rising edge of CLK shifts DIN into a 16-bit shift register, and LOAD (CS) rising latches its last 16
- * bits: the register's address in bits 11–8 and its value in bits 7–0, top bit first. It powers up shut down, with
- * only digit 0 scanned at the lowest intensity; the digit registers start dark here.
+ * bits: the register's address in bits 11–8 and its value in bits 7–0, top bit first. The bit shifted out of the top
+ * goes out on DOUT, to the next chip's DIN in a chain, so chips in a chain make one long shift register: what's shifted
+ * first ends up in the last chip, and a chip sent a word for address 0 (no-op) keeps what it had. It powers up shut
+ * down, with only digit 0 scanned at the lowest intensity; the digit registers start dark here.
  */
 export class Max7219 {
   private shiftRegister = 0;
@@ -29,9 +31,11 @@ export class Max7219 {
   private shutdown = true;
   private displayTest = false;
 
-  /** CLK rose with DIN at `high`. */
-  shift(high: boolean): void {
+  /** CLK rose with DIN at `high`. Gives the bit shifted out on DOUT. */
+  shift(high: boolean): boolean {
+    const out = (this.shiftRegister & 0x8000) !== 0;
     this.shiftRegister = ((this.shiftRegister << 1) | (high ? 1 : 0)) & 0xffff;
+    return out;
   }
 
   /** LOAD (CS) rose: the last 16 bits shifted in go to their register. */

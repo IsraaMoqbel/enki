@@ -1,5 +1,6 @@
 import { toFiveVolts } from '../parts/basic';
 import { wiredToPins } from '../parts/lcd';
+import { matrixModules } from '../parts/ledMatrix';
 import type { PinInfo } from '../sim/board';
 import type { PartConfig, PartKind } from '../parts/types';
 import type { VariableType } from './model';
@@ -107,52 +108,69 @@ void showDigit(const byte pins[8], int digit, bool commonAnode) {
 }`;
 
 const matrixPins = (part: PartConfig) => `${part.name}Pins`;
+const matrixModulesName = (part: PartConfig) => `${part.name}Modules`;
 const matrixRows = (part: PartConfig) => `${part.name}Rows`;
+/** A matrix's pins, how many modules it has and the rows they show, as its functions take them. */
+const matrix = (part: PartConfig) => `${matrixPins(part)}, ${matrixModulesName(part)}, ${matrixRows(part)}`;
 
-const MATRIX_SEND = `// Sends a MAX7219 LED matrix one of its registers and the value for it, a bit at a time.
-// pins are DIN, CLK and CS.
-void matrixSend(const byte pins[3], byte address, byte value) {
+const MATRIX_SEND = `// Sends one module of an LED matrix's row of MAX7219s one of its registers and the value for it, a bit at a time,
+// and the others a no-op; module -1 sends it to every module. pins are DIN, CLK and CS. Module 0 is the one wired to
+// them, and what's sent first goes on along the row to the last.
+void matrixSend(const byte pins[3], int modules, int module, byte address, byte value) {
   digitalWrite(pins[2], LOW);
-  shiftOut(pins[0], pins[1], MSBFIRST, address);
-  shiftOut(pins[0], pins[1], MSBFIRST, value);
+  for (int m = modules - 1; m >= 0; m--) {
+    bool sent = module < 0 || m == module;
+    shiftOut(pins[0], pins[1], MSBFIRST, sent ? address : 0);
+    shiftOut(pins[0], pins[1], MSBFIRST, sent ? value : 0);
+  }
   digitalWrite(pins[2], HIGH);
 }`;
 
-const MATRIX_ROW = `// Shows a row of an LED matrix, 0 to 7 from the top: dots is 0 to 255, 128 for the left dot.
-// rows keeps what each row shows.
-void matrixRow(const byte pins[3], byte rows[8], int row, int dots) {
-  if (row < 0 || row > 7) return;
-  rows[row] = dots;
-  matrixSend(pins, row + 1, rows[row]);
+const MATRIX_ROW = `// Shows a row of one module of an LED matrix, 0 to 7 from the top: dots is 0 to 255, 128 for the left dot.
+// rows keeps what each module's rows show, 8 to a module.
+void matrixRow(const byte pins[3], int modules, byte rows[], int module, int row, int dots) {
+  if (module < 0 || module >= modules || row < 0 || row > 7) return;
+  rows[module * 8 + row] = dots;
+  matrixSend(pins, modules, module, row + 1, dots);
 }`;
 
-const MATRIX_DOT = `// Lights a dot of an LED matrix, or turns it off: row and column are 0 to 7 from the top left.
-void matrixDot(const byte pins[3], byte rows[8], int row, int column, bool lit) {
-  if (row < 0 || row > 7 || column < 0 || column > 7) return;
-  bitWrite(rows[row], 7 - column, lit);
-  matrixSend(pins, row + 1, rows[row]);
+const MATRIX_DOT = `// Lights a dot of an LED matrix, or turns it off: row is 0 to 7 from the top, and column 0 on the left, on along the
+// modules, 8 to each.
+void matrixDot(const byte pins[3], int modules, byte rows[], int row, int column, bool lit) {
+  if (row < 0 || row > 7 || column < 0 || column >= modules * 8) return;
+  int module = column / 8;
+  bitWrite(rows[module * 8 + row], 7 - column % 8, lit);
+  matrixSend(pins, modules, module, row + 1, rows[module * 8 + row]);
 }`;
 
-const MATRIX_CLEAR = `// Turns off every dot of an LED matrix.
-void matrixClear(const byte pins[3], byte rows[8]) {
-  for (int row = 0; row < 8; row++) matrixRow(pins, rows, row, 0);
+const MATRIX_CLEAR = `// Turns off every dot of an LED matrix, each row on every module at once.
+void matrixClear(const byte pins[3], int modules, byte rows[]) {
+  for (int i = 0; i < modules * 8; i++) rows[i] = 0;
+  for (int row = 0; row < 8; row++) matrixSend(pins, modules, -1, row + 1, 0);
 }`;
 
-const MATRIX_START = `// Sets up a MAX7219 LED matrix: all 8 rows shown as dots, at half brightness, and cleared.
-void matrixStart(const byte pins[3], byte rows[8]) {
+const MATRIX_START = `// Sets up an LED matrix's MAX7219s: all 8 rows shown as dots, at half brightness, and cleared.
+void matrixStart(const byte pins[3], int modules, byte rows[]) {
   for (int i = 0; i < 3; i++) pinMode(pins[i], OUTPUT);
   digitalWrite(pins[2], HIGH);
-  matrixSend(pins, 0x0F, 0);  // display test off
-  matrixSend(pins, 0x0B, 7);  // scan all 8 rows
-  matrixSend(pins, 0x09, 0);  // no digit font
-  matrixSend(pins, 0x0A, 7);  // brightness, 0 to 15
-  matrixClear(pins, rows);
-  matrixSend(pins, 0x0C, 1);  // out of shutdown
+  matrixSend(pins, modules, -1, 0x0F, 0);  // display test off
+  matrixSend(pins, modules, -1, 0x0B, 7);  // scan all 8 rows
+  matrixSend(pins, modules, -1, 0x09, 0);  // no digit font
+  matrixSend(pins, modules, -1, 0x0A, 7);  // brightness, 0 to 15
+  matrixClear(pins, modules, rows);
+  matrixSend(pins, modules, -1, 0x0C, 1);  // out of shutdown
 }`;
 
 const ROW_AND_COLUMN: ActionSetting[] = [
   { id: 'row', label: 'Row (0 to 7)', kind: 'value', initial: '0' },
-  { id: 'column', label: 'column (0 to 7)', kind: 'value', initial: '0' },
+  { id: 'column', label: 'column (0 on the left, 8 to a module)', kind: 'value', initial: '0' },
+];
+
+/** An LED matrix's Show row settings: the row, its dots, and which module, if the matrix has more than one. */
+export const MATRIX_ROW_SETTINGS: ActionSetting[] = [
+  { id: 'row', label: 'Row (0 to 7)', kind: 'value', initial: '0' },
+  { id: 'dots', label: 'dots (0 to 255, 128 the left one)', kind: 'value', initial: '255' },
+  { id: 'module', label: 'on module (0 on the left, empty for 0)', kind: 'value', initial: '', optional: true },
 ];
 
 export const PART_CODE: Record<PartKind, PartCode> = {
@@ -307,12 +325,14 @@ export const PART_CODE: Record<PartKind, PartCode> = {
   ledMatrix: {
     globals: (part) => {
       const { din, clk, cs } = part.pins;
+      const modules = matrixModules(part);
       return [
         `const byte ${matrixPins(part)}[3] = {${din}, ${clk}, ${cs}};  // DIN, CLK, CS`,
-        `byte ${matrixRows(part)}[8];  // the dots each row of ${part.name} shows`,
+        `const int ${matrixModulesName(part)} = ${modules};  // in a row, from 0, the one wired to the board, on the left`,
+        `byte ${matrixRows(part)}[8 * ${matrixModulesName(part)}];  // the dots each row of each module shows`,
       ];
     },
-    setup: (part) => [`matrixStart(${matrixPins(part)}, ${matrixRows(part)});`],
+    setup: (part) => [`matrixStart(${matrix(part)});`],
     helpers: {
       matrixSend: MATRIX_SEND,
       matrixRow: MATRIX_ROW,
@@ -325,31 +345,28 @@ export const PART_CODE: Record<PartKind, PartCode> = {
         id: 'dot',
         label: 'Light dot',
         settings: ROW_AND_COLUMN,
-        code: (part, v) => [`matrixDot(${matrixPins(part)}, ${matrixRows(part)}, ${v.row}, ${v.column}, true);`],
+        code: (part, v) => [`matrixDot(${matrix(part)}, ${v.row}, ${v.column}, true);`],
         summary: (t) => `Light dot ${t.row}, ${t.column}`,
       },
       {
         id: 'undot',
         label: 'Turn off dot',
         settings: ROW_AND_COLUMN,
-        code: (part, v) => [`matrixDot(${matrixPins(part)}, ${matrixRows(part)}, ${v.row}, ${v.column}, false);`],
+        code: (part, v) => [`matrixDot(${matrix(part)}, ${v.row}, ${v.column}, false);`],
         summary: (t) => `Turn off dot ${t.row}, ${t.column}`,
       },
       {
         id: 'row',
         label: 'Show row',
-        settings: [
-          { id: 'row', label: 'Row (0 to 7)', kind: 'value', initial: '0' },
-          { id: 'dots', label: 'dots (0 to 255, 128 the left one)', kind: 'value', initial: '255' },
-        ],
-        code: (part, v) => [`matrixRow(${matrixPins(part)}, ${matrixRows(part)}, ${v.row}, ${v.dots});`],
-        summary: (t) => `Show row ${t.row} as ${t.dots}`,
+        settings: MATRIX_ROW_SETTINGS,
+        code: (part, v) => [`matrixRow(${matrix(part)}, ${v.module || '0'}, ${v.row}, ${v.dots});`],
+        summary: (t) => `Show row ${t.row} as ${t.dots}${t.module?.trim() ? ` on module ${t.module.trim()}` : ''}`,
       },
       {
         id: 'clear',
         label: 'Clear',
         settings: [],
-        code: (part) => [`matrixClear(${matrixPins(part)}, ${matrixRows(part)});`],
+        code: (part) => [`matrixClear(${matrix(part)});`],
       },
     ],
     readings: [],

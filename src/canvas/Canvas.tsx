@@ -210,7 +210,7 @@ export function Canvas(props: Props) {
       return;
     }
     const element = viewport.current!;
-    const size = frameSize(part.kind);
+    const size = frameSize(part);
     // How far to move something from `start` to `start + length` on screen into `room`: its start first if it's too big.
     const shift = (start: number, length: number, room: number) =>
       start < MARGIN ? MARGIN - start : Math.max(MARGIN - start, Math.min(0, room - MARGIN - (start + length)));
@@ -424,7 +424,7 @@ export function Canvas(props: Props) {
           >
             {drawn.map((part) => {
               const at = part.at!;
-              const size = frameSize(part.kind);
+              const size = frameSize(part);
               const type = PART_TYPES[part.kind];
               const pins = props.pins(part);
               const classes = ['canvas-part'];
@@ -450,7 +450,7 @@ export function Canvas(props: Props) {
                   <div className="canvas-part-name" style={{ height: FRAME.name }}>
                     <strong>{part.name}</strong> {pins}
                   </div>
-                  <div className="canvas-part-picture" style={pictureSize(part.kind)}>
+                  <div className="canvas-part-picture" style={pictureSize(part)}>
                     {props.picture(part)}
                   </div>
                   <div className="canvas-part-reading" style={{ height: FRAME.reading }}>

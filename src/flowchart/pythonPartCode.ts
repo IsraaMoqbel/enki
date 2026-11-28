@@ -1,5 +1,6 @@
 import { toFiveVolts } from '../parts/basic';
 import { wiredToPins } from '../parts/lcd';
+import { matrixModules } from '../parts/ledMatrix';
 import type { PartKind } from '../parts/types';
 import type { CodePart } from './partCode';
 
@@ -66,41 +67,52 @@ const SHOW_DIGIT = `def show_digit(pins, digit, common_anode):
     for i, pin in enumerate(pins):
         pin.value((segments >> i & 1) != common_anode)`;
 
-const MATRIX_SEND = `def matrix_send(pins, address, value):
-    # Sends a MAX7219 LED matrix one of its registers and the value for it, a bit at a time. pins are DIN, CLK and CS.
+const MATRIX_SEND = `def matrix_send(pins, modules, module, address, value):
+    # Sends one module of an LED matrix's row of MAX7219s one of its registers and the value for it, a bit at a time,
+    # and the others a no-op; module -1 sends it to every module. pins are DIN, CLK and CS. Module 0 is the one wired
+    # to them, and what's sent first goes on along the row to the last.
     din, clk, cs = pins
     cs.value(0)
-    for bit in range(15, -1, -1):
-        din.value((address << 8 | value) >> bit & 1)
-        clk.value(1)
-        clk.value(0)
+    for m in range(modules - 1, -1, -1):
+        word = address << 8 | value if module < 0 or m == module else 0
+        for bit in range(15, -1, -1):
+            din.value(word >> bit & 1)
+            clk.value(1)
+            clk.value(0)
     cs.value(1)`;
 
-const MATRIX_ROW = `def matrix_row(pins, rows, row, dots):
-    # Shows a row of an LED matrix, 0 to 7 from the top: dots is 0 to 255, 128 for the left dot. rows keeps what each
-    # row shows.
-    if 0 <= row <= 7:
-        rows[row] = dots & 0xFF
-        matrix_send(pins, row + 1, rows[row])`;
+const MATRIX_ROW = `def matrix_row(pins, rows, module, row, dots):
+    # Shows a row of one module of an LED matrix, 0 to 7 from the top: dots is 0 to 255, 128 for the left dot. rows
+    # keeps what each module's rows show, 8 to a module.
+    modules = len(rows) // 8
+    if 0 <= module < modules and 0 <= row <= 7:
+        rows[module * 8 + row] = dots & 0xFF
+        matrix_send(pins, modules, module, row + 1, rows[module * 8 + row])`;
 
 const MATRIX_DOT = `def matrix_dot(pins, rows, row, column, lit):
-    # Lights a dot of an LED matrix, or turns it off: row and column are 0 to 7 from the top left.
-    if 0 <= row <= 7 and 0 <= column <= 7:
-        mask = 0x80 >> column
-        matrix_row(pins, rows, row, rows[row] | mask if lit else rows[row] & ~mask)`;
+    # Lights a dot of an LED matrix, or turns it off: row is 0 to 7 from the top, and column 0 on the left, on along
+    # the modules, 8 to each.
+    modules = len(rows) // 8
+    if 0 <= row <= 7 and 0 <= column < modules * 8:
+        module = column // 8
+        mask = 0x80 >> column % 8
+        dots = rows[module * 8 + row]
+        matrix_row(pins, rows, module, row, dots | mask if lit else dots & ~mask)`;
 
 const MATRIX_CLEAR = `def matrix_clear(pins, rows):
-    # Turns off every dot of an LED matrix.
+    # Turns off every dot of an LED matrix, each row on every module at once.
+    for i in range(len(rows)):
+        rows[i] = 0
     for row in range(8):
-        matrix_row(pins, rows, row, 0)`;
+        matrix_send(pins, len(rows) // 8, -1, row + 1, 0)`;
 
 const MATRIX_START = `def matrix_start(pins, rows):
-    # Sets up a MAX7219 LED matrix: display test off, all 8 rows, no digit font, half brightness; then clears it and
-    # brings it out of shutdown.
+    # Sets up an LED matrix's MAX7219s: display test off, all 8 rows, no digit font, half brightness; then clears it
+    # and brings it out of shutdown.
     for address, value in ((0x0F, 0), (0x0B, 7), (0x09, 0), (0x0A, 7)):
-        matrix_send(pins, address, value)
+        matrix_send(pins, len(rows) // 8, -1, address, value)
     matrix_clear(pins, rows)
-    matrix_send(pins, 0x0C, 1)`;
+    matrix_send(pins, len(rows) // 8, -1, 0x0C, 1)`;
 
 const matrixRows = (part: CodePart) => `${part.name}_rows`;
 /** A matrix's pins and the rows it shows, as its functions take them. */
@@ -219,14 +231,14 @@ export const PYTHON_PART_CODE: Record<PartKind, PythonPartCode> = {
       const pins = [`Pin(${din}, Pin.OUT)`, `Pin(${clk}, Pin.OUT, value=0)`, `Pin(${cs}, Pin.OUT, value=1)`];
       return [
         `${part.name} = (${pins.join(', ')})  # DIN, CLK, CS`,
-        `${matrixRows(part)} = bytearray(8)  # the dots each row of ${part.name} shows`,
+        `${matrixRows(part)} = bytearray(8 * ${matrixModules(part)})  # each row of each module, from 0, the one wired to the board, on the left`,
       ];
     },
     setup: (part) => [`matrix_start(${matrix(part)})`],
     actions: {
       dot: (part, value) => [`matrix_dot(${matrix(part)}, ${value('row')}, ${value('column')}, True)`],
       undot: (part, value) => [`matrix_dot(${matrix(part)}, ${value('row')}, ${value('column')}, False)`],
-      row: (part, value) => [`matrix_row(${matrix(part)}, ${value('row')}, ${value('dots')})`],
+      row: (part, value) => [`matrix_row(${matrix(part)}, ${value('module') || '0'}, ${value('row')}, ${value('dots')})`],
       clear: (part) => [`matrix_clear(${matrix(part)})`],
     },
     readings: {},

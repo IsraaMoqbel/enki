@@ -61,3 +61,23 @@ test('a row in decode mode shows a Code B character, and only the last 16 bits s
   send(chip, 0x1, 0x0f);
   expect(picture(chip)[0]).toBe('....####');
 });
+
+// Roadmap week 75: modules in a row, each one's DOUT the next one's DIN.
+test('chips in a chain make one long shift register: the first word sent lands in the last chip', () => {
+  const chips = [new Max7219(), new Max7219(), new Max7219()];
+  /** One word for each chip, the last chip's first, then LOAD. */
+  const sendAll = (words: [number, number][]) => {
+    for (const [address, value] of words) {
+      const word = (address << 8) | value;
+      for (let bit = 15; bit >= 0; bit--) {
+        let carry = ((word >> bit) & 1) === 1;
+        for (const chip of chips) carry = chip.shift(carry);
+      }
+    }
+    chips.forEach((chip) => chip.load());
+  };
+  sendAll([[0xc, 1], [0xc, 1], [0xc, 1]]);
+  // Row 1 of chip 2, a no-op for chip 1, and row 1 of chip 0.
+  sendAll([[0x1, 0b11110000], [0x0, 0xff], [0x1, 0b00000001]]);
+  expect(chips.map((chip) => picture(chip)[0])).toEqual(['.......#', '........', '####....']);
+});

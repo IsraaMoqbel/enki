@@ -692,7 +692,7 @@ export function App() {
       const parts = placeParts(design.parts, size, rankByPin);
       const others = parts.filter((part) => part.id !== id).map(partFrame);
       const around = { boardPins: boardSpots, keepOff: [{ x: 0, y: 0, ...size }, ...others] };
-      const spot = (part: PartConfig) => dropSpot(part.kind, at, others, size, way);
+      const spot = (part: PartConfig) => dropSpot(part, at, others, size, way);
       return parts.map((part) => (part.id === id ? movedTo(part, spot(part), around) : part));
     };
     changeDesign((design) => ({ parts: move(design) }), group);

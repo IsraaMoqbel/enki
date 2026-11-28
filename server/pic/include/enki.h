@@ -104,15 +104,22 @@ long read_distance_cm(unsigned char trig, unsigned char echo);
 void show_digit(const unsigned char *pins, int digit, bool common_anode);
 
 /*
- * An 8×8 LED matrix on a MAX7219, sent each register a bit at a time. pins are DIN, CLK and CS; rows holds the dots
- * each row shows (8 bytes, the top bit the left dot), as the chip can only be sent whole rows. matrix_start sets it up
- * (all 8 rows, half brightness, cleared). Rows and columns are 0 to 7 from the top left.
+ * An LED matrix of 1 to 4 8×8 modules in a row, each on a MAX7219, whose DOUT feeds the next one's DIN, sent each
+ * register a bit at a time. pins are DIN, CLK and CS; modules is how many; rows holds the dots each row of each module
+ * shows (8 bytes a module, the top bit the left dot), as the chips can only be sent whole rows. Module 0 is the one
+ * wired to the pins, on the left. matrix_send sends one module a register and the others a no-op, or with module
+ * MATRIX_ALL sends it to them all. matrix_start sets them up (all 8 rows, half brightness, cleared). Rows are 0 to 7
+ * from the top; matrix_dot's columns go from 0 on the left along the modules, 8 to each.
  */
-void matrix_send(const unsigned char *pins, unsigned char address, unsigned char value);
-void matrix_start(const unsigned char *pins, unsigned char *rows);
-void matrix_row(const unsigned char *pins, unsigned char *rows, unsigned char row, unsigned char dots);
-void matrix_dot(const unsigned char *pins, unsigned char *rows, unsigned char row, unsigned char column, bool lit);
-void matrix_clear(const unsigned char *pins, unsigned char *rows);
+#define MATRIX_ALL 255
+void matrix_send(const unsigned char *pins, unsigned char modules, unsigned char module, unsigned char address,
+                 unsigned char value);
+void matrix_start(const unsigned char *pins, unsigned char modules, unsigned char *rows);
+void matrix_row(const unsigned char *pins, unsigned char modules, unsigned char *rows, unsigned char module,
+                unsigned char row, unsigned char dots);
+void matrix_dot(const unsigned char *pins, unsigned char modules, unsigned char *rows, unsigned char row,
+                unsigned char column, bool lit);
+void matrix_clear(const unsigned char *pins, unsigned char modules, unsigned char *rows);
 
 /*
  * The data EEPROM, which keeps its bytes while the chip has no power: 256 of them, or 64 on the PIC16F84A, from address

@@ -1,8 +1,10 @@
 import { fontA00 } from '@wokwi/elements/dist/esm/lcd1602-font-a00.js';
 import { useEffect, useMemo, useRef, type RefObject } from 'react';
 import { playTone } from '../audio/sound';
+import { MATRIX_MODULE } from '../canvas/layout';
 import type { LcdScreen } from './hd44780';
 import { usesI2c } from './lcd';
+import { matrixModules } from './ledMatrix';
 import { PART_TYPES } from './partTypes';
 import type { PartConfig, PartOutput } from './types';
 
@@ -32,7 +34,7 @@ export function PartVisual({ part, output, soundOn, onInput, onTurn }: Props) {
         <wokwi-7segment color="red" values={Array.isArray(output) ? output.map((share) => (share > 0.05 ? 1 : 0)) : OFF} />
       )}
       {part.kind === 'lcd' && <LcdVisual screen={output as LcdScreen | undefined} i2c={usesI2c(part)} />}
-      {part.kind === 'ledMatrix' && <MatrixVisual dots={Array.isArray(output) ? output : undefined} />}
+      {part.kind === 'ledMatrix' && <MatrixVisual dots={Array.isArray(output) ? output : undefined} modules={matrixModules(part)} />}
     </>
   );
 }
@@ -77,35 +79,43 @@ function ServoVisual({ angle }: { angle: number | undefined }) {
   return <wokwi-servo angle={angle ?? last.current} />;
 }
 
-// The LED matrix module: its header on the left (VCC, GND, DIN, CS, CLK, 12 px apart, as PART_PINS has them), and
-// 8 × 8 dots 15 px apart in a 120 px block. A dot at the lowest intensity still shows plainly.
+// The LED matrix: its header on the left (VCC, GND, DIN, CS, CLK, 12 px apart, as PART_PINS has them), and each
+// module's 8 × 8 dots 15 px apart in a 120 px block, the modules in a row from module 0, the one wired to the board, on
+// the left (MATRIX_MODULE). A dot at the lowest intensity still shows plainly.
 const MATRIX_HEADER = ['VCC', 'GND', 'DIN', 'CS', 'CLK'];
 const MATRIX_DOT = 15;
 
-function MatrixVisual({ dots }: { dots: readonly number[] | undefined }) {
+function MatrixVisual({ dots, modules }: { dots: readonly number[] | undefined; modules: number }) {
+  const step = MATRIX_MODULE.width + MATRIX_MODULE.gap;
+  const width = 160 + (modules - 1) * step;
+  const label = modules === 1 ? '8 by 8 LED matrix' : `${modules} 8 by 8 LED matrices in a row`;
   return (
-    <svg width="160" height="128" viewBox="0 0 160 128" role="img" aria-label="8 by 8 LED matrix">
-      <rect width="160" height="128" rx="4" fill="#1f4e8c" />
-      {MATRIX_HEADER.map((label, index) => (
-        <g key={label}>
+    <svg width={width} height="128" viewBox={`0 0 ${width} 128`} role="img" aria-label={label}>
+      <rect width={width} height="128" rx="4" fill="#1f4e8c" />
+      {MATRIX_HEADER.map((name, index) => (
+        <g key={name}>
           <rect x="0" y={37 + 12 * index} width="9" height="6" fill="#d8b04a" />
           <text x="12" y={42 + 12 * index} fontSize="7" fontFamily="sans-serif" fill="#fff">
-            {label}
+            {name}
           </text>
         </g>
       ))}
-      <rect x="36" y="4" width="120" height="120" fill="#141414" />
-      {Array.from({ length: 64 }, (_, index) => {
-        const lit = dots?.[index] ?? 0;
-        const cx = 36 + MATRIX_DOT / 2 + (index % 8) * MATRIX_DOT;
-        const cy = 4 + MATRIX_DOT / 2 + Math.floor(index / 8) * MATRIX_DOT;
-        return (
-          <g key={index}>
-            <circle cx={cx} cy={cy} r="5.5" fill="#3b1010" />
-            {lit > 0 && <circle cx={cx} cy={cy} r="5.5" fill="#ff3030" opacity={0.45 + 0.55 * lit} />}
-          </g>
-        );
-      })}
+      {Array.from({ length: modules }, (_, module) => (
+        <g key={module} transform={`translate(${36 + module * step} 4)`}>
+          <rect width={MATRIX_MODULE.width} height="120" fill="#141414" />
+          {Array.from({ length: 64 }, (_, index) => {
+            const lit = dots?.[module * 64 + index] ?? 0;
+            const cx = MATRIX_DOT / 2 + (index % 8) * MATRIX_DOT;
+            const cy = MATRIX_DOT / 2 + Math.floor(index / 8) * MATRIX_DOT;
+            return (
+              <g key={index}>
+                <circle cx={cx} cy={cy} r="5.5" fill="#3b1010" />
+                {lit > 0 && <circle cx={cx} cy={cy} r="5.5" fill="#ff3030" opacity={0.45 + 0.55 * lit} />}
+              </g>
+            );
+          })}
+        </g>
+      ))}
     </svg>
   );
 }

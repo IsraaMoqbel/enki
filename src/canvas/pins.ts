@@ -122,7 +122,7 @@ export function boardPinSpots(board: BoardModel): Map<PinName, PinSpot> {
 
 /** Where each of the part's pins is on the canvas, by part pin id, with the part at its position. */
 export function partPinSpots(part: PartConfig): Map<string, PinSpot> {
-  const offset = pictureOffset(part.kind);
+  const offset = pictureOffset(part);
   const at = part.at ?? { x: 0, y: 0 };
   return new Map(
     partPins(part).map((pin) => {
@@ -134,7 +134,7 @@ export function partPinSpots(part: PartConfig): Map<string, PinSpot> {
 
 /** Where an LCD on I2C has its backpack's SDA and SCL pins on the canvas, with the LCD at its position. */
 export function i2cPinSpots(part: PartConfig): Record<'sda' | 'scl', PinSpot> {
-  const offset = pictureOffset(part.kind);
+  const offset = pictureOffset(part);
   const at = part.at ?? { x: 0, y: 0 };
   const place = (spot: PinSpot) => ({ ...spot, x: at.x + offset.x + spot.x, y: at.y + offset.y + spot.y });
   return { sda: place(I2C_PINS.sda), scl: place(I2C_PINS.scl) };
@@ -202,7 +202,7 @@ export function wireEnds(wire: CanvasWire): WireEnds {
 
 /** The part's frame on the canvas, at its position. */
 export function partFrame(part: PartConfig): Rect {
-  return { ...(part.at ?? { x: 0, y: 0 }), ...frameSize(part.kind) };
+  return { ...(part.at ?? { x: 0, y: 0 }), ...frameSize(part) };
 }
 
 /**

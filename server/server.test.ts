@@ -392,9 +392,9 @@ function lcdText(circuit: Circuit, id: string): [string, string] {
   return [text.slice(0, 16), text.slice(16)];
 }
 
-/** The dots an LED matrix lights, as a row of # and . for each row from the top. */
-function matrixRows(circuit: Circuit, id: string): string[] {
-  const dots = circuit.readOutputs().get(id) as number[];
+/** The dots an LED matrix lights, as a row of # and . for each row from the top, on its module `module`. */
+function matrixRows(circuit: Circuit, id: string, module = 0): string[] {
+  const dots = (circuit.readOutputs().get(id) as number[]).slice(module * 64, module * 64 + 64);
   return [0, 1, 2, 3, 4, 5, 6, 7].map((row) =>
     dots
       .slice(row * 8, row * 8 + 8)
@@ -1708,6 +1708,32 @@ void loop() {}
       expect((circuit.readOutputs().get('matrix') as number[])[0]).toBe(17 / 32);
     });
 
+    // Roadmap week 75: LedControl's devices are the modules of a row, device 0 the one wired to the board.
+    test('LedControl lights a different dot on each of four modules in a row', async () => {
+      const source = `#include <LedControl.h>
+
+LedControl matrix(2, 4, 3, 4);  // DIN, CLK, CS, four matrices
+
+void setup() {
+  for (int device = 0; device < 4; device++) {
+    matrix.shutdown(device, false);
+    matrix.setLed(device, device, device, true);
+  }
+}
+
+void loop() {}
+`;
+      const parts: PartConfig[] = [
+        { id: 'matrix', kind: 'ledMatrix', name: 'matrix', pins: { din: '2', clk: '4', cs: '3' }, variant: '4' },
+      ];
+      const circuit = new Circuit(BOARDS.uno.create(await compile('uno', source)), parts);
+      circuit.board.run(0.1);
+      const lit = [0, 1, 2, 3].map((module) =>
+        matrixRows(circuit, 'matrix', module).flatMap((row, y) => [...row].flatMap((dot, x) => (dot === '#' ? [`${y},${x}`] : []))),
+      );
+      expect(lit).toEqual([['0,0'], ['1,1'], ['2,2'], ['3,3']]);
+    });
+
     test('Ultrasonic reads the distance from the sensor', async () => {
       const source = `#include <Ultrasonic.h>
 
@@ -2609,6 +2635,37 @@ function flowchartTests(boardId: BoardId) {
       '.#......',
     ]);
   });
+
+  // Roadmap week 75: four modules in a row, their columns counted along them from the left.
+  test.skipIf(bare)('the LED matrix’s blocks light the dots of four modules in a row', async () => {
+    const parts = onBoard([{ ...MATRIX_BLOCKS.parts[0], variant: '4' }]);
+    const chart: Flowchart = {
+      variables: [{ name: 'column', type: 'whole', initial: '0' }],
+      setup: [
+        {
+          id: 'along',
+          type: 'repeat',
+          times: '32',
+          body: [matrixBlock('dot', 'dot', { row: '0', column: 'column' }), { id: 'next', type: 'setVariable', variable: 'column', value: 'column + 1' }],
+        },
+        matrixBlock('off', 'undot', { row: '0', column: '9' }),
+        matrixBlock('edges', 'row', { row: '7', dots: '129', module: '3' }),
+        matrixBlock('first', 'row', { row: '7', dots: '24', module: '' }),
+      ],
+      loop: [],
+    };
+    const circuit = circuitOn(boardId, await compileFlowchart(boardId, chart, parts), parts);
+    // Bit by bit along four modules, 32 dots take a while on the Pico's MicroPython and on a PIC at 4 MHz.
+    circuit.board.run(boardId === 'pico' ? 3 : BOARDS[boardId].language === 'c' ? 2 : 0.5);
+    const rows = [0, 1, 2, 3].map((module) => matrixRows(circuit, 'matrix', module));
+    const empty = Array<string>(6).fill('........');
+    expect(rows).toEqual([
+      ['########', ...empty, '...##...'],
+      ['#.######', ...empty, '........'],
+      ['########', ...empty, '........'],
+      ['########', ...empty, '#......#'],
+    ]);
+  }, 30_000);
 
   test.skipIf(tiny || bare)('an LCD wired to pins counts', async () => {
     const parts = wiredToPins([{ id: 'lcd', kind: 'lcd', name: 'screen', pins: {} }], 'lcd');

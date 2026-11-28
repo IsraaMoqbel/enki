@@ -1,5 +1,6 @@
 import { toFiveVolts } from '../parts/basic';
 import { wiredToPins } from '../parts/lcd';
+import { matrixModules } from '../parts/ledMatrix';
 import type { PartConfig, PartKind } from '../parts/types';
 import type { VariableType } from './model';
 import type { CodePart } from './partCode';
@@ -36,7 +37,8 @@ const segmentPins = (part: PartConfig) => `${part.name}Pins`;
 /** The LCD's print for each kind of value; whole numbers and true/false print as numbers, as in Arduino. */
 const PRINT: Partial<Record<VariableType | 'text', string>> = { text: 'lcd_print_text', decimal: 'lcd_print_decimal' };
 const commonAnode = (part: PartConfig) => String(part.variant === 'anode');
-const matrix = (part: PartConfig) => `${part.name}Pins, ${part.name}Rows`;
+/** A matrix's pins, how many modules it has and the rows they show, as Enki's library takes them. */
+const matrix = (part: PartConfig) => `${part.name}Pins, ${part.name}Modules, ${part.name}Rows`;
 
 export const PIC_PART_CODE: Record<PartKind, PicPartCode> = {
   led: {
@@ -127,14 +129,15 @@ export const PIC_PART_CODE: Record<PartKind, PicPartCode> = {
       const pins = ['din', 'clk', 'cs'].map((id) => pinNumber(part.pins[id]));
       return [
         `__code const unsigned char ${part.name}Pins[3] = {${pins.join(', ')}};  // DIN, CLK, CS`,
-        `unsigned char ${part.name}Rows[8];  // the dots each row of ${part.name} shows`,
+        `#define ${part.name}Modules ${matrixModules(part)}  // in a row, from 0, the one wired to the board, on the left`,
+        `unsigned char ${part.name}Rows[8 * ${part.name}Modules];  // the dots each row of each module shows`,
       ];
     },
     setup: (part) => [`matrix_start(${matrix(part)});`],
     actions: {
       dot: (part, v) => [`matrix_dot(${matrix(part)}, ${v.row}, ${v.column}, true);`],
       undot: (part, v) => [`matrix_dot(${matrix(part)}, ${v.row}, ${v.column}, false);`],
-      row: (part, v) => [`matrix_row(${matrix(part)}, ${v.row}, ${v.dots});`],
+      row: (part, v) => [`matrix_row(${matrix(part)}, ${v.module || '0'}, ${v.row}, ${v.dots});`],
       clear: (part) => [`matrix_clear(${matrix(part)});`],
     },
     readings: {},
