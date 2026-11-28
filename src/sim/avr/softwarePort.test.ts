@@ -50,4 +50,19 @@ describe('a SoftwareSerial port in the serial monitor', () => {
     board.run(0.02);
     expect(text()).not.toContain('ready');
   });
+
+  test('each port has its own rate: Serial’s doesn’t change this one’s, and one for every port does', () => {
+    const { board, port, text } = uno(null);
+    board.setMonitorBaud?.(4800, 0);
+    board.run(0.02);
+    expect(text()).toBe('ready\n');
+    board.setMonitorBaud?.(4800, port);
+    board.sendSerial('x', port);
+    board.run(0.005);
+    expect(text()).not.toContain('x');
+    board.setMonitorBaud?.(9600);
+    board.sendSerial('z', port);
+    board.run(0.005);
+    expect(text().endsWith('z')).toBe(true);
+  });
 });

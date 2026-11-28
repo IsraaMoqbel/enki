@@ -242,8 +242,9 @@ export class PicBoardBase implements Board {
     if (this.usart) this.ports.setLine(this.usart.pins.rx, null);
   }
 
-  setMonitorBaud(baud: number | null): void {
-    this.monitorBaud = baud;
+  setMonitorBaud(baud: number | null, port?: number): void {
+    // A PIC has one serial port, Serial.
+    if (port === undefined || port === 0) this.monitorBaud = baud;
   }
 
   serialBaud(port = 0): number | null {

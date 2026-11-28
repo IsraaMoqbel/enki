@@ -6,6 +6,8 @@
 
 /** The rates the serial monitor can read and send at, as Arduino's offers. */
 export const BAUD_RATES = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 74880, 115200, 230400, 250000] as const;
+/** The rate the serial monitor starts at on each port, as Arduino's does. */
+export const MONITOR_BAUD = 9600;
 
 /** How a UART frames each byte. */
 export interface UartFormat {

@@ -131,9 +131,10 @@ export interface Board {
   /**
    * The rate the serial monitor reads and sends at, as the computer at the other end of a USART's pins: bytes sent at
    * another rate come out as other bytes, as on a real board. Null, as it starts, matches the program's rate. Ports on
-   * USB take any rate.
+   * USB take any rate. Each port has its own, as each has its own monitor in Arduino's IDE: this sets `port`'s, or every
+   * port's if no port is given.
    */
-  setMonitorBaud?(baud: number | null): void;
+  setMonitorBaud?(baud: number | null, port?: number): void;
   /** The rate serial port `port`'s USART is set to while it's on, else null: null for a port on USB. */
   serialBaud?(port?: number): number | null;
   /**

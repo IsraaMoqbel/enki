@@ -66,6 +66,7 @@ import { loadPico } from './sim/pico/appAssets';
 import { pythonDebugInfo } from './sim/pico/codeLines';
 import { pythonProgramHex } from './sim/pico/flash';
 import { programError } from './sim/pico/traceback';
+import { MONITOR_BAUD } from './sim/uart';
 import { useCircuit, type Program } from './sim/useCircuit';
 import { change, editingGroup, redo, startHistory, undo, watchEditing, type History } from './history';
 import { keepEeproms, keepProject, keptEeproms, keptProject, type Project } from './project';
@@ -154,8 +155,9 @@ export function App() {
   const [soundOn, setSoundOn] = useState(true);
   // What the serial monitor ends each line it sends with; a newline, as Arduino's monitor does at first.
   const [lineEnding, setLineEnding] = useState('\n');
-  // The rate the serial monitor reads and sends at, as Arduino's starts at.
-  const [monitorBaud, setMonitorBaud] = useState(9600);
+  // The rate the serial monitor reads and sends at on each port it has been changed on, by the port's number; the rest
+  // are at MONITOR_BAUD, as Arduino's monitor starts at.
+  const [monitorBauds, setMonitorBauds] = useState<ReadonlyMap<number, number>>(new Map());
   // The serial port the monitor shows, by its number (serialPorts): 0 for Serial, 1 for Serial1.
   const [serialPort, setSerialPort] = useState(0);
   // The SoftwareSerial ports of the sketch run last, which the monitor shows, with what they sent, until another runs.
@@ -206,7 +208,7 @@ export function App() {
   // Each board's data EEPROM, which programs write to and the next run starts with, for as long as the project is open,
   // and kept by the browser with it.
   const eeproms = useRef(start.eeproms);
-  const circuit = useCircuit(program, parts, breakpoints, runningBreakpoints, runningFileBreakpoints, eeproms.current, monitorBaud);
+  const circuit = useCircuit(program, parts, breakpoints, runningBreakpoints, runningFileBreakpoints, eeproms.current, monitorBauds);
   const paused = circuit.debug?.mode === 'paused';
   // Paused in one of the program's files, the Code tab shows that file, at the line; then the user can look at others.
   const pausedAt = paused && codeRunning ? `${circuit.debug!.file ?? ''}:${circuit.debug!.line}` : null;
@@ -1116,8 +1118,8 @@ export function App() {
               running={status === 'running'}
               lineEnding={lineEnding}
               onLineEnding={setLineEnding}
-              baud={monitorBaud}
-              onBaud={setMonitorBaud}
+              baud={monitorBauds.get(shownPort) ?? MONITOR_BAUD}
+              onBaud={(baud) => setMonitorBauds((bauds) => new Map(bauds).set(shownPort, baud))}
               programBaud={circuit.serial[shownPort]?.baud ?? null}
               onSend={(text) => circuit.sendSerial(text, shownPort)}
               sendHint={python ? 'A line for input(), or Python at the >>> prompt' : undefined}

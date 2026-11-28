@@ -146,8 +146,10 @@ export class AvrBoard implements Board {
   private readonly taken = new Map<string, boolean | null>();
   /** The watch listeners on each port, by its letter, which a taken pin's change calls as the port's own do. */
   private readonly watchers = new Map<string, Set<() => void>>();
-  /** The rate the serial monitor reads and sends at, or null for the program's own (setMonitorBaud). */
+  /** The rate the serial monitor reads and sends at, or null for the program's own (setMonitorBaud)... */
   private monitorBaud: number | null = null;
+  /** ...and on the ports given their own, by number. */
+  private readonly portBauds = new Map<number, number | null>();
   private blockListener: ((index: number) => boolean) | null = null;
   private addressListener: ((address: number) => boolean) | null = null;
   /** 1 at each program memory word the address listener is called at, or null without one (see onAddress). */
@@ -202,7 +204,7 @@ export class AvrBoard implements Board {
         line: (high: boolean) => this.holdLine(pins.port, pins.rx, high),
         onRx: (reader: (high: boolean) => void) => void this.lineReaders.set(`${pins.port}${pins.rx}`, reader),
       };
-      const usart = new UsartPort(this.cpu, config, spec.clockHz, () => this.monitorBaud, take ?? null);
+      const usart = new UsartPort(this.cpu, config, spec.clockHz, () => this.monitorBaudOf(Number(number)), take ?? null);
       this.serialPorts.set(Number(number), usart);
     }
     const software = chip.softwareSerial && this.comparator && { ...chip.softwareSerial, comparator: this.comparator };
@@ -211,7 +213,7 @@ export class AvrBoard implements Board {
       new SoftwareSerialPort({
         now: () => this.timeSeconds,
         schedule: (seconds, callback) => this.cpu.addClockEvent(callback, Math.round(seconds * spec.clockHz)),
-        monitorBaud: () => this.monitorBaud,
+        monitorBaud: () => this.monitorBaudOf(0),
         on: () => software.comparator.interrupting,
         driveRx: (high) => this.monitorDrive(software.port, software.rx, high),
       });
@@ -400,8 +402,18 @@ export class AvrBoard implements Board {
     this.serialPorts.get(port)?.send([...new TextEncoder().encode(text)]);
   }
 
-  setMonitorBaud(baud: number | null): void {
+  setMonitorBaud(baud: number | null, port?: number): void {
+    if (port !== undefined) {
+      this.portBauds.set(port, baud);
+      return;
+    }
     this.monitorBaud = baud;
+    this.portBauds.clear();
+  }
+
+  /** The rate the serial monitor reads and sends at on port `port` (setMonitorBaud). */
+  private monitorBaudOf(port: number): number | null {
+    return this.portBauds.has(port) ? this.portBauds.get(port)! : this.monitorBaud;
   }
 
   addSoftwareSerial(number: number, pins: { tx: PinName; rx: PinName }): void {
@@ -412,7 +424,7 @@ export class AvrBoard implements Board {
     const port = new SoftwareSerialPort({
       now: () => this.timeSeconds,
       schedule: (seconds, callback) => this.cpu.addClockEvent(callback, Math.round(seconds * this.clockHz)),
-      monitorBaud: () => this.monitorBaud,
+      monitorBaud: () => this.monitorBaudOf(number),
       on,
       driveRx: (high) => this.monitorDrive(rx.letter, rx.bit, high),
     });

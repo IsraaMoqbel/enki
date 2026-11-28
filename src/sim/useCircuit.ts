@@ -3,13 +3,14 @@ import type { BoardId } from '../../shared/compileApi';
 import type { ProgramFile } from '../../shared/programFiles';
 import { wiringKey } from '../parts/partTypes';
 import type { PartConfig, PartOutput } from '../parts/types';
-import type { PinLevel } from './board';
+import type { Board, PinLevel } from './board';
 import { BOARDS, serialPorts, type SoftwarePort } from './boards';
 import { Circuit } from './circuit';
 import { CodeDebugger, type CodeDebugInfo, type CodeWatch } from './codeDebugger';
 import { FlowchartDebugger, type DebugInfo, type DebugMode, type VariableValue } from './flowchartDebugger';
 import type { Click } from './hid';
 import { erasedEeprom } from './eeprom';
+import { MONITOR_BAUD } from './uart';
 
 // After the tab was hidden, catch up at most this much chip time in one frame so the page doesn't freeze.
 const MAX_FRAME_SECONDS = 0.05;
@@ -106,7 +107,7 @@ export function useCircuit(
   lineBreakpoints: ReadonlySet<number>,
   fileBreakpoints: ReadonlyMap<string, ReadonlySet<number>>,
   eeproms: Map<BoardId, Uint8Array>,
-  monitorBaud: number,
+  monitorBauds: ReadonlyMap<number, number>,
 ) {
   const [frame, setFrame] = useState<Frame>(STOPPED);
   const [serial, setSerial] = useState<readonly SerialOutput[]>([]);
@@ -117,16 +118,16 @@ export function useCircuit(
   const serialChanged = useRef(false);
   const circuit = useRef<Circuit | null>(null);
   const debuggerRef = useRef<FlowchartDebugger | CodeDebugger | null>(null);
-  const latest = useRef({ parts, breakpoints, lineBreakpoints, fileBreakpoints, monitorBaud });
+  const latest = useRef({ parts, breakpoints, lineBreakpoints, fileBreakpoints, monitorBauds });
 
   useEffect(() => {
-    latest.current = { parts, breakpoints, lineBreakpoints, fileBreakpoints, monitorBaud };
+    latest.current = { parts, breakpoints, lineBreakpoints, fileBreakpoints, monitorBauds };
     if (debuggerRef.current) setBreakpoints(debuggerRef.current, latest.current);
   });
 
   useEffect(() => {
-    circuit.current?.board.setMonitorBaud?.(monitorBaud);
-  }, [monitorBaud]);
+    if (circuit.current) setMonitorBauds(circuit.current.board, monitorBauds);
+  }, [monitorBauds]);
 
   useEffect(() => {
     if (!program) return;
@@ -135,7 +136,7 @@ export function useCircuit(
     if (!eeprom && model.eepromBytes) eeproms.set(program.board, (eeprom = erasedEeprom(model.eepromBytes)));
     // Floating pins read differently each run, as on a real chip.
     const running = new Circuit(model.create(program.hex, Math.random, eeprom), latest.current.parts);
-    running.board.setMonitorBaud?.(latest.current.monitorBaud);
+    setMonitorBauds(running.board, latest.current.monitorBauds);
     const debug = program.debug
       ? new FlowchartDebugger(running.board, program.debug)
       : program.code
@@ -255,6 +256,12 @@ export function useCircuit(
       if (debuggerRef.current instanceof CodeDebugger) debuggerRef.current.stepOut();
     },
   };
+}
+
+/** Sets the serial monitor's rate on each of `board`'s ports: MONITOR_BAUD, or the port's own in `bauds`. */
+function setMonitorBauds(board: Board, bauds: ReadonlyMap<number, number>) {
+  board.setMonitorBaud?.(MONITOR_BAUD);
+  for (const [port, baud] of bauds) board.setMonitorBaud?.(baud, port);
 }
 
 function setBreakpoints(
