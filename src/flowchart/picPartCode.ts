@@ -146,8 +146,8 @@ export const PIC_PART_CODE: Record<PartKind, PicPartCode> = {
     setup: (part) => [`${trisBit(part.pins.do)} = 1;  // ${part.name}'s DO is an input, HIGH while it's dark`],
     actions: {},
     readings: {
-      // Enki's library works the level out, as SDCC's PIC14 port gets 1023 - analog_read(…) wrong in a long.
-      level: (part) => ({ code: `light_level(${part.analogPins.ao})` }),
+      // AO's voltage falls as the light rises, so the level is what analog_read gives taken from 1023.
+      level: (part) => ({ code: `1023 - analog_read(${part.analogPins.ao})`, precedence: 5 }),
       dark: (part) => ({ code: `${part.pins.do} == HIGH`, precedence: 3 }),
     },
   },

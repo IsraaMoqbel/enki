@@ -82,11 +82,9 @@ void delay(unsigned long ms);
 long random(long low, long high);
 
 /* Reads A/D channel 0 to 7 (AN0–AN7), or 0 to 12 on the PIC18F4550: 0 to 1023. ADCON1 must make the channel analog
- * (on the PIC16F877A, right justified too). */
-unsigned int analog_read(unsigned char channel);
-/* A light sensor module's light level from its AO on `channel`: 1023 less what analog_read gives, so 0 to 1023,
- * higher in brighter light. */
-unsigned int light_level(unsigned char channel);
+ * (on the PIC16F877A, right justified too). An int, as Arduino's analogRead gives, so a reading taken from a smaller
+ * number is below 0: 100 - analog_read(0) is -200 at 300. */
+int analog_read(unsigned char channel);
 /* PWM at 1 kHz on PIN_RC2 (CCP1) or PIN_RC1 (CCP2): 0 is off, 255 always on. */
 void analog_write(unsigned char pin, unsigned char value);
 

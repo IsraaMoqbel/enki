@@ -4,7 +4,7 @@
 
 #ifdef ENKI_HAS_ADC
 
-unsigned int analog_read(unsigned char channel) {
+int analog_read(unsigned char channel) {
 #ifdef __SDCC_pic16
   ADCON2 = 0x81;                   // right justified, FOSC/8, acquisition timed by the wait below
   ADCON0 = (channel << 2) | 0x01;  // the channel, A/D on

@@ -2425,6 +2425,39 @@ function flowchartTests(boardId: BoardId) {
     expect(text().split('\r\n')).toEqual(['-3', '-1', '3', '1', '3', '']);
   });
 
+  // Decision 70: a number less a reading is below 0 where the reading is bigger, and right where it goes on as a long,
+  // printed, compared and waited on, as on the Uno: on the PICs, Enki's analog_read gives an int, and SDCC's PIC14
+  // port is patched (server/sdcc). The PIC16F877A printed 56 and 211 here, and the PIC18F4550 65336 for 100 - 300.
+  test.runIf(BOARDS[boardId].serial && !bare)('a number less a knob’s position works out as on the Uno', async () => {
+    const parts = onBoard([
+      { id: 'knob', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A0' }, value: 300 },
+      // The ATtiny85 has no pin 13, and its first free pin, PB0, is Serial's TX.
+      { id: 'led', kind: 'led', name: 'lamp', pins: { pin: tiny ? '3' : '13' } },
+    ]);
+    const lamp = (id: string, action: 'on' | 'off'): Block => ({ id, type: 'partAction', partId: 'led', action, settings: {} });
+    const chart: Flowchart = {
+      variables: [{ name: 'limit', type: 'whole', initial: '700' }],
+      setup: [
+        print('less', '100 - knob1.position', true),
+        print('more', '1023 - knob1.position', true),
+        { id: 'below', type: 'if', condition: '100 - knob1.position < 0', then: [print('negative', '"below 0"', true)], else: [] },
+        { id: 'over', type: 'if', condition: '1023 - knob1.position > limit', then: [print('over', '"over the limit"', true)], else: [] },
+      ],
+      loop: [
+        lamp('on', 'on'),
+        { id: 'lit', type: 'delay', milliseconds: '1023 - knob1.position' },
+        lamp('off', 'off'),
+        { id: 'dark', type: 'delay', milliseconds: '1023 - knob1.position' },
+      ],
+    };
+    const circuit = circuitOn(boardId, await compileFlowchart(boardId, chart, parts), parts);
+    const text = serialText(circuit.board);
+    const toggles = pinToggleTimes(circuit.board, parts[1].pins.pin, 2.3);
+    expect(text().split('\r\n')).toEqual(['-200', '723', 'below 0', 'over the limit', '']);
+    expect(toggles.length).toBeGreaterThanOrEqual(3);
+    for (let i = 1; i < toggles.length; i++) expect(toggles[i] - toggles[i - 1]).toBeCloseTo(0.723, 2);
+  }, 30_000);
+
   // Roadmap week 26. Lines come while the flowchart waits, as they would on a real board.
   test.runIf(BOARDS[boardId].serial)('a flowchart turns an LED on when you type “on”, whatever the line ending', async () => {
     // The ATtiny85 has no pin 13, and its first free pin, PB0, is Serial's TX.

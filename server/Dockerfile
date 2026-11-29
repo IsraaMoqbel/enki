@@ -6,20 +6,23 @@
 # Microchip files licensed only for use with Microchip devices, so nothing in the image is built from them:
 # --disable-non-free leaves them out of the PIC14 port's libraries, and of the PIC16 port's libraries only libsdcc
 # (arithmetic, from SDCC's own sources) is built, as the others compile against those headers. Enki's own register
-# headers, start-up code and runtime are in server/pic.
+# headers, start-up code and runtime are in server/pic. Enki's fixes to SDCC's code generators (server/sdcc, each patch
+# saying what it fixes) are applied to its source first; a patch that no longer applies stops the build.
 FROM node:24-slim AS sdcc
 ARG SDCC_VERSION=4.5.0
 ARG SDCC_SHA256=d5030437fb436bb1d93a8dbdbfb46baaa60613318f4fb3f5871d72815d1eed80
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl bzip2 build-essential bison flex libboost-dev \
-      zlib1g-dev texinfo gputils \
+ && apt-get install -y --no-install-recommends ca-certificates curl bzip2 patch build-essential bison flex \
+      libboost-dev zlib1g-dev texinfo gputils \
  && rm -rf /var/lib/apt/lists/*
+COPY server/sdcc/ /tmp/sdcc-patches/
 RUN set -eu; \
     cd /tmp; \
     curl -fsSL -o sdcc.tar.bz2 "https://sourceforge.net/projects/sdcc/files/sdcc/${SDCC_VERSION}/sdcc-src-${SDCC_VERSION}.tar.bz2/download"; \
     echo "${SDCC_SHA256}  sdcc.tar.bz2" | sha256sum -c -; \
     tar -xjf sdcc.tar.bz2; \
     cd "sdcc-${SDCC_VERSION}"; \
+    for fix in /tmp/sdcc-patches/*.patch; do patch --batch -p1 < "$fix"; done; \
     sed -i 's/^SUBDIRS = .*/SUBDIRS = libsdcc/' device/lib/pic16/Makefile.in; \
     ports=""; \
     for port in mcs51 z80 z180 r2k r2ka r3ka sm83 tlcs90 ez80_z80 z80n r800 ds390 ds400 hc08 s08 stm8 pdk13 pdk14 \

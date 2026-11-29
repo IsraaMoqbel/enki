@@ -1,0 +1,48 @@
+Enki's fixes to SDCC 4.5.0's PIC14 port (server/Dockerfile applies them before SDCC is built), for a sum or difference
+that goes on as a longer type, as `serial_print_number(1023 - analog_read(0))` and `delay(analog_read(0) - 512)` do.
+The port's packRegisters folds such a widening cast into the arithmetic before it, so the code generators get a long
+RESULT from int operands, and two of them got it wrong:
+
+- genMinus picked a template that copies LEFT into RESULT before it reads RIGHT, which works only where they are
+  different registers, and checked that with pic14_sameRegs, which says no for operands of different sizes. The long
+  RESULT shares the int RIGHT's registers, so 1023's high byte went where the reading's was, and 1023 - 300 came out
+  as 211. It now compares them at each byte, with the _isSameReg that genPlus uses for the same case; where they're
+  the same, a later template reads RIGHT first.
+- genAddLit, for a number added or taken away, filled RESULT's extra bytes with 0 whatever the sum's sign, so
+  300 - 512 came out as 65324. It now extends the sum's sign, as genPlus does for two registers.
+
+--- a/src/pic14/genarith.c
++++ b/src/pic14/genarith.c
+@@ -691,7 +691,10 @@
+     {
+       size = pic14_getDataSize(left);
+     } // if
+-  addSign(result, size, 0);
++  /* Enki: a RESULT longer than LEFT is a cast to it that packRegisters
++   * folded into this sum, so it takes the sum's sign, as genPlus does. */
++  addSign(result, size, !(SPEC_USIGN(getSpec(operandType(left)))
++                          || SPEC_USIGN(getSpec(operandType(IC_RIGHT(ic))))));
+ }
+ 
+ /*-----------------------------------------------------------------*/
+@@ -1388,12 +1391,19 @@
+                                     popGetAddr(left, offset, 0));
+                             emitpcode(POC_MOVWF, popGet(result, offset));
+                         } else if(IS_ITEMP(IC_RESULT(ic))
+-                                && !pic14_sameRegs(right, result)) {
++                                && !_isSameReg(right, result, offset)) {
+                             /*
+                              * This code template works if RIGHT and RESULT
+                              * are different register operands and RESULT
+                              * is not volatile/an SFR (written twice).
+                              *
++                             * Enki: they are compared at this offset, as
++                             * genPlus does: a RESULT longer than RIGHT can
++                             * share its registers, which pic14_sameRegs
++                             * doesn't count as they differ in size, and
++                             * writing LEFT there first would lose RIGHT's
++                             * byte.
++                             *
+                              * #########################################
+                              * Since we cannot determine that for sure,
+                              * we approximate via IS_ITEMP() for now.
