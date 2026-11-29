@@ -108,6 +108,25 @@ test('parts: their library calls, globals and setup, and the A/D set up for the 
   ]);
 });
 
+// Roadmap week 77.
+test('a light sensor: its level from Enki’s library on AO’s A/D channel, set up as analog, and DO an input bit', () => {
+  const parts: PartConfig[] = [{ id: 'light', kind: 'lightSensor', name: 'light1', pins: { do: 'RB0', ao: 'RA1' }, value: 500 }];
+  const loop: Block[] = [
+    { id: 'if', type: 'if', condition: 'light1.dark', then: [{ id: 'on', type: 'writePin', pin: 'RD0', level: 'HIGH' }], else: [] },
+    { id: 'quarter', type: 'delay', milliseconds: 'light1.level / 4' },
+  ];
+  const { code } = generatePic(chart(loop), parts, { pins, chip: 'pic16f877a' });
+  expect(code).toContain(`void setup(void) {
+  ADCON1 = 0x84;  // AN0, AN1 and AN3 analog, right justified; the rest digital
+  TRISB0 = 1;  // light1's DO is an input, HIGH while it's dark
+  TRISD0 = 0;  // RD0 is an output
+}`);
+  expect(loopBody(code)).toEqual(['if (RB0 == HIGH) {', '  RD0 = HIGH;', '}', 'delay(light_level(1) / 4);']);
+  // The PIC16F84A has no A/D converter, so it can't read the light, nor have the sensor at all.
+  const onF84a = picProblems(chart(loop), [{ ...parts[0], pins: { do: 'RB0', ao: 'RB1' } }], BOARDS.pic16f84a.pins, 'pic16f84a');
+  expect(onF84a.get('if')).toBe('The PIC16F84A has no A/D converter');
+});
+
 test('expressions: digitalRead reads the pin’s bit, analogRead its A/D channel, and random(n) is random(0, n)', () => {
   const { code } = generatePic(
     chart([{ id: 'w', type: 'while', condition: 'digitalRead(RB2) == HIGH and analogRead(RE0) > random(6)', body: [] }]),

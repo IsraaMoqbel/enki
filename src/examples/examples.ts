@@ -348,6 +348,32 @@ export const DIMMER: Example = {
 };
 
 /**
+ * The lamp comes on while it's dark, as a night light does, and the light level shows in the serial monitor: set the
+ * light on the sensor to try it. Needs an A/D converter, which the PIC16F84A hasn't got.
+ */
+export const NIGHT_LIGHT: Example = {
+  id: 'night-light',
+  name: 'Night light (flowchart)',
+  boards: BOARD_IDS.filter((id) => id !== 'pic16f84a'),
+  parts: [
+    { id: 'light', kind: 'lightSensor', name: 'light', pins: { do: '2', ao: 'A0' }, value: 500 },
+    { id: 'lamp', kind: 'led', name: 'lamp', pins: { pin: '4' }, variant: 'yellow' },
+  ],
+  flowchart: {
+    variables: [],
+    setup: [],
+    loop: [
+      // The sensor's DO goes HIGH below about 100 lux, where its comparator is set.
+      block({ type: 'if', condition: 'light.dark', then: [act('lamp', 'on')], else: [act('lamp', 'off')] }),
+      // 0 to 1023, higher in brighter light.
+      print('"Light level: "', false),
+      print('light.level'),
+      wait('500'),
+    ],
+  },
+};
+
+/**
  * Hold the button to roll: the face counts 1 to 6 over and over, too fast to pick, and stops where it is when you let
  * go. The ATtiny85 hasn't the pins, and the PIC16F84A hasn't the RAM for Enki's seven-segment function.
  */
@@ -854,6 +880,7 @@ export const EXAMPLES: Example[] = [
   LIGHT_SWITCH,
   DOORBELL,
   DIMMER,
+  NIGHT_LIGHT,
   DICE,
   BUTTON_COUNTER,
   DISTANCE_FLOWCHART,

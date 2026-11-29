@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import type { PinName } from '../sim/board';
 import type { BoardModel } from '../sim/boards';
 import { usesI2c } from './lcd';
-import { PART_TYPES, boardPinsUsed, partPins } from './partTypes';
+import { PART_TYPES, boardPinsUsed, partPins, settingAt, sliderPosition } from './partTypes';
 import { partReading } from './PartVisual';
 import type { PartConfig, PartOutput } from './types';
 
@@ -114,10 +114,11 @@ export function PartSettings(props: Props) {
         <label className="slider">
           <input
             type="range"
-            min={type.value.min}
-            max={type.value.max}
-            value={part.value ?? type.value.initial}
-            onChange={(event) => setValue(Number(event.target.value))}
+            aria-valuetext={reading}
+            min={sliderPosition(type.value, type.value.min)}
+            max={sliderPosition(type.value, type.value.max)}
+            value={sliderPosition(type.value, part.value ?? type.value.initial)}
+            onChange={(event) => setValue(settingAt(type.value!, Number(event.target.value)))}
           />
           <span className="reading">{reading}</span>
         </label>

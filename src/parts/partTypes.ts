@@ -3,6 +3,7 @@ import { samePin, type BoardModel } from '../sim/boards';
 import { button, buzzer, led, notDigital, potentiometer } from './basic';
 import { lcd, usesI2c } from './lcd';
 import { ledMatrix } from './ledMatrix';
+import { lightSensor } from './lightSensor';
 import { servo } from './servo';
 import { sevenSegment } from './sevenSegment';
 import type { PartConfig, PartKind, PartPin, PartType, WireLook } from './types';
@@ -18,6 +19,7 @@ export const PART_TYPES: Record<PartKind, PartType> = {
   sevenSegment,
   lcd,
   ledMatrix,
+  lightSensor,
 };
 
 /**
@@ -35,6 +37,33 @@ export function partPins(part: Pick<PartConfig, 'kind' | 'variant'>): PartPin[] 
   const type = PART_TYPES[part.kind];
   const variant = part.variant ?? type.variants?.[0].id ?? '';
   return type.pins.filter((pin) => !pin.variants || pin.variants.includes(variant));
+}
+
+/** The board pins whose voltage a part's code reads (see PartPin.analog): a knob's, a light sensor's AO. */
+export function analogPinsOf(part: PartConfig): PinName[] {
+  return partPins(part).filter((pin) => pin.analog && part.pins[pin.id] !== undefined).map((pin) => part.pins[pin.id]);
+}
+
+/** The board pins a part's code uses as HIGH and LOW: all of its own but those it reads as a voltage. */
+export function digitalPinsOf(part: PartConfig): PinName[] {
+  return partPins(part).filter((pin) => !pin.analog && part.pins[pin.id] !== undefined).map((pin) => part.pins[pin.id]);
+}
+
+/**
+ * Where a part's setting, `value`, is on its slider (see PartType.value): the setting itself, or for one that spans
+ * powers of ten, its step up from the least, which is step 0.
+ */
+export function sliderPosition(setting: NonNullable<PartType['value']>, value: number): number {
+  const { min, stepsPerTenfold } = setting;
+  return stepsPerTenfold ? Math.round(stepsPerTenfold * Math.log10(value / min)) : value;
+}
+
+/** The part's setting at slider `position`: for one that spans powers of ten, rounded to two figures, as 120 lux. */
+export function settingAt(setting: NonNullable<PartType['value']>, position: number): number {
+  const { min, max, stepsPerTenfold } = setting;
+  if (!stepsPerTenfold) return position;
+  const value = Number((min * Math.pow(10, position / stepsPerTenfold)).toPrecision(2));
+  return Math.min(Math.max(value, min), max);
 }
 
 /** The part's pins that aren't wired to the board. */

@@ -10,7 +10,8 @@ export type PartKind =
   | 'ultrasonic'
   | 'sevenSegment'
   | 'lcd'
-  | 'ledMatrix';
+  | 'ledMatrix'
+  | 'lightSensor';
 
 /** A part in the project and how it's connected. Saved with the project. */
 export interface PartConfig {
@@ -73,6 +74,8 @@ export interface PartPin {
   note?(pin: PinInfo): string | undefined;
   /** The variants that have this pin, such as an LCD wired to pins rather than I2C; left out, every variant has it. */
   variants?: string[];
+  /** Whether the program reads the pin's voltage, as a knob's wiper or a light sensor's AO, rather than HIGH and LOW. */
+  analog?: boolean;
 }
 
 export interface PartType {
@@ -84,8 +87,11 @@ export interface PartType {
   wiring: string;
   /** The part's own pins, each connected to a board pin (see partPins). An I2C part uses the board's I2C pins instead. */
   pins: PartPin[];
-  /** A setting the user adjusts while the program runs, such as a knob position. */
-  value?: { initial: number; min: number; max: number; unit?: string };
+  /**
+   * A setting the user adjusts while the program runs, such as a knob position. One that spans powers of ten, as a
+   * light sensor's lux, has `stepsPerTenfold`: its slider then moves it by the same share at each step.
+   */
+  value?: { initial: number; min: number; max: number; unit?: string; stepsPerTenfold?: number };
   /** Versions of the part to choose from, each with its own wiring text if it's wired differently. The first is the default. */
   variants?: { id: string; name: string; wiring?: string }[];
   connect(board: Board, part: PartConfig): ConnectedPart;

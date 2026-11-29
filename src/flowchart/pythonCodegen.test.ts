@@ -258,6 +258,24 @@ def turn_servo(servo, degrees):`);
   ]);
 });
 
+// Roadmap week 77.
+test('a light sensor: an ADC for AO and a Pin for DO, its level 1023 less what AO reads', () => {
+  const parts: PartConfig[] = [{ id: 'light', kind: 'lightSensor', name: 'light1', pins: { do: 'GP2', ao: 'GP27' }, value: 500 }];
+  const { code } = python(
+    chart([
+      { id: 'if', type: 'if', condition: 'light1.dark', then: [{ id: 'on', type: 'writePin', pin: 'GP13', level: 'HIGH' }], else: [] },
+      { id: 'quarter', type: 'print', text: 'light1.level / 4', newLine: true },
+    ]),
+    parts,
+  );
+  expect(code).toContain(`from machine import ADC, Pin
+
+light1_ao = ADC(27)  # read_u16() // 64 is 0 to 1023, as Arduino's analogRead gives, less in brighter light
+light1_do = Pin(2, Pin.IN)  # 1 while it's dark
+`);
+  expect(loopBody(code)).toEqual(['if light1_do.value() == 1:', '    Pin(13).value(1)', 'print((1023 - light1_ao.read_u16() // 64) // 4)']);
+});
+
 test('typed is read at the start of each pass, and each time round a loop', () => {
   const { code } = python(
     chart([
@@ -323,6 +341,20 @@ describe('what doesn’t work on the Pico', () => {
     expect(problems(flowchart, parts).blocks).toEqual({
       ring: 'On the Pico, GP9 and GP8 share a PWM slice, which has one frequency, so arm and bell can’t have their own. Move bell off GP8 and GP9.',
       b: 'On the Pico, GP0 and GP16 are one PWM output, so lamp and glow can’t both use it. Move glow to another pin.',
+    });
+  });
+
+  test('a light sensor’s AO is read as a voltage, so it can’t be read with digitalRead too', () => {
+    const parts: PartConfig[] = [{ id: 'light', kind: 'lightSensor', name: 'light1', pins: { do: 'GP3', ao: 'GP26' }, value: 500 }];
+    const flowchart = chart(
+      [
+        { id: 'a', type: 'setVariable', variable: 'x', value: 'light1.level + digitalRead(GP26)' },
+        { id: 'b', type: 'setVariable', variable: 'x', value: 'digitalRead(GP3)' },
+      ],
+      { variables: [{ name: 'x', type: 'whole', initial: '0' }] },
+    );
+    expect(problems(flowchart, parts).blocks).toEqual({
+      a: 'On the Pico, GP26 can’t be read both ways: reading its voltage turns its digital input off.',
     });
   });
 

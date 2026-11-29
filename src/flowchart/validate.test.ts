@@ -229,6 +229,17 @@ describe('on the PIC', () => {
     expect(validateChart({ variables: [], setup: [], loop: loop.slice(1) }, pic, [knob]).blocks.size).toBe(0);
   });
 
+  // Roadmap week 77.
+  test('a light sensor’s DO can’t be on a pin the A/D makes analog along with its AO', () => {
+    // Reading AN4 (RA5) makes AN0 to AN4 analog together (PCFG 0010), RA2 among them.
+    const light: PartConfig = { id: 'light', kind: 'lightSensor', name: 'light1', pins: { do: 'RA2', ao: 'RA5' } };
+    const loop: Block[] = [{ id: 'level', type: 'delay', milliseconds: 'light1.level' }];
+    const { blocks } = validateChart({ variables: [], setup: [], loop }, pic, [light]);
+    expect(blocks.get('level')).toContain('RA2 is analog on the PIC while AN4 is read');
+    // With AO on RA0, AN0 is analog alone (PCFG 1110), and DO can be on RA2.
+    expect(validateChart({ variables: [], setup: [], loop }, pic, [{ ...light, pins: { do: 'RA2', ao: 'RA0' } }]).blocks.size).toBe(0);
+  });
+
   test('brightness on RC1 can’t share CCP2 with a servo', () => {
     const parts: PartConfig[] = [
       { id: 'led', kind: 'led', name: 'lamp', pins: { pin: 'RC1' } },

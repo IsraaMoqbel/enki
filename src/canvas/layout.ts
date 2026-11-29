@@ -35,6 +35,7 @@ const PICTURES: Record<PartKind, Size> = {
   sevenSegment: { width: 48, height: 87 },
   lcd: { width: 303, height: 140 },
   ledMatrix: { width: 160, height: 128 },
+  lightSensor: { width: 174, height: 62 },
 };
 
 /** The Arduino boards' pictures; bare chips are drawn by ChipView. The Leonardo is drawn at the Uno's size. */

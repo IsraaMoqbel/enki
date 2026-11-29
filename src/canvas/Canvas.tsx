@@ -76,6 +76,7 @@ const SHORT_NAMES: Record<PartKind, string> = {
   sevenSegment: '7-segment',
   lcd: 'LCD',
   ledMatrix: 'Matrix',
+  lightSensor: 'Light',
 };
 const ARROWS: Record<string, Point> = {
   ArrowLeft: { x: -1, y: 0 },

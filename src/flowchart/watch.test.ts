@@ -23,3 +23,21 @@ test('the watch shows the readings the flowchart uses, worked out from their par
   ]);
   expect(readingsNow(chart, parts, { s: 30, b: 1 })[1]).toEqual({ name: 'button1.pressed', value: true });
 });
+
+// Roadmap week 77.
+test('a light sensor’s level and whether it’s dark, from the light set on it', () => {
+  const parts: PartConfig[] = [{ id: 'l', kind: 'lightSensor', name: 'light1', pins: { do: '2', ao: 'A0' }, value: 500 }];
+  const chart: Flowchart = {
+    variables: [],
+    setup: [],
+    loop: [{ id: 'if', type: 'if', condition: 'light1.dark or light1.level < 300', then: [], else: [] }],
+  };
+  expect(readingsNow(chart, parts, { l: 500 })).toEqual([
+    { name: 'light1.dark', value: false },
+    { name: 'light1.level', value: 773 },
+  ]);
+  expect(readingsNow(chart, parts, { l: 50 })).toEqual([
+    { name: 'light1.dark', value: true },
+    { name: 'light1.level', value: 390 },
+  ]);
+});

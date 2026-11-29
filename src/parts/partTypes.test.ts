@@ -3,12 +3,16 @@ import { BOARDS } from '../sim/boards';
 import {
   PART_TYPES,
   aPart,
+  analogPinsOf,
+  digitalPinsOf,
   fitPartToBoard,
   fitsOnBoard,
   isWired,
   keepWireLooks,
   newPart,
   pinMisfit,
+  settingAt,
+  sliderPosition,
   unwiredPins,
   withoutBends,
 } from './partTypes';
@@ -130,7 +134,40 @@ test('a part’s name reads in a sentence, its capitals kept', () => {
     'a seven-segment display',
     'an LCD 16×2',
     'an LED matrix (8×8, MAX7219)',
+    'a light sensor (LDR)',
   ]);
+});
+
+// Roadmap week 77.
+test('a light sensor takes a pin for DO and an analog pin for AO, which the PIC16F84A hasn’t got', () => {
+  const light = newPart('lightSensor', BOARDS.uno.pins, new Set(['0', '1']), new Set());
+  expect(light).toMatchObject({ name: 'light1', pins: { do: '2', ao: 'A0' }, value: 500 });
+  expect(analogPinsOf(light)).toEqual(['A0']);
+  expect(digitalPinsOf(light)).toEqual(['2']);
+  expect(analogPinsOf({ id: 'k', kind: 'potentiometer', name: 'knob1', pins: { pin: 'A3' } })).toEqual(['A3']);
+  expect(fitsOnBoard('lightSensor', BOARDS.pic16f877a.pins)).toBe(true);
+  expect(fitsOnBoard('lightSensor', BOARDS.pic16f84a.pins)).toBe(false);
+  expect(pinMisfit(PART_TYPES.lightSensor.pins[1], BOARDS.uno.pins.find((pin) => pin.name === '7')!)).toBe(
+    'Pin 7 can’t measure a voltage: AO needs an analog pin',
+  );
+});
+
+test('a slider moves a setting that spans powers of ten by the same share at each step, to two figures', () => {
+  const lux = PART_TYPES.lightSensor.value!;
+  expect([0, 1, 2, 3, 20, 54, 60, 74, 120].map((position) => settingAt(lux, position))).toEqual([
+    0.1, 0.11, 0.13, 0.14, 1, 50, 100, 500, 100_000,
+  ]);
+  expect(sliderPosition(lux, lux.min)).toBe(0);
+  expect(sliderPosition(lux, lux.max)).toBe(120);
+  expect(sliderPosition(lux, 500)).toBe(74);
+  // Every step moves it.
+  const settings = Array.from({ length: 121 }, (_, position) => settingAt(lux, position));
+  expect(new Set(settings).size).toBe(121);
+  expect(settings.every((setting, position) => sliderPosition(lux, setting) === position)).toBe(true);
+  // A knob's slider is its position.
+  const knob = PART_TYPES.potentiometer.value!;
+  expect(sliderPosition(knob, 512)).toBe(512);
+  expect(settingAt(knob, 512)).toBe(512);
 });
 
 // Roadmap week 54.

@@ -19,6 +19,7 @@ import {
   exampleOn,
   examplesFor,
   LIGHT_SWITCH,
+  NIGHT_LIGHT,
   PIC_COUNTER,
   PIC_DISTANCE_METER,
   PIC_STARTER,
@@ -447,13 +448,21 @@ const ALL_PART_BLOCKS: { chart: Flowchart; parts: PartConfig[] } = {
       pins: { a: '3', b: '4', c: '6', d: '7', e: '9', f: '10', g: '11', dp: '12' },
       variant: 'anode',
     },
+    { id: 'light', kind: 'lightSensor', name: 'light1', pins: { do: 'A2', ao: 'A1' }, value: 500 },
   ],
   chart: {
     variables: [],
     setup: [],
     loop: [
       { id: 'dim', type: 'partAction', partId: 'led', action: 'brightness', settings: { level: 'knob1.position / 4' } },
-      { id: 'show', type: 'partAction', partId: 'display', action: 'show', settings: { digit: 'knob1.position / 103' } },
+      // In the dark, the display shows the light level instead of the knob's position.
+      {
+        id: 'show',
+        type: 'if',
+        condition: 'light1.dark',
+        then: [{ id: 'level', type: 'partAction', partId: 'display', action: 'show', settings: { digit: 'light1.level / 103' } }],
+        else: [{ id: 'position', type: 'partAction', partId: 'display', action: 'show', settings: { digit: 'knob1.position / 103' } }],
+      },
       {
         id: 'beep',
         type: 'if',
@@ -2576,6 +2585,20 @@ function flowchartTests(boardId: BoardId) {
     }
   });
 
+  // Roadmap week 77: the light sensor's level from AO, and whether it's dark from DO, which goes HIGH below about 100 lux.
+  test.runIf(NIGHT_LIGHT.boards.includes(boardId))('the night light: the lamp is on while it’s dark, and the light level is printed', async () => {
+    const circuit = await runExample(boardId, NIGHT_LIGHT);
+    const lamp = exampleOn(NIGHT_LIGHT, BOARDS[boardId]).parts.find((part) => part.id === 'lamp')!.pins.pin;
+    const text = serialText(circuit.board);
+    // 1023 less what a 10-bit A/D converter reads at AO, which every board's gives alike at these.
+    for (const [lux, level, dark] of [[500, 773, false], [50, 390, true], [2000, 912, false], [2, 62, true]] as const) {
+      circuit.setInput('light', lux);
+      circuit.board.run(0.8);
+      expect(text().split('\r\n').at(-2), `at ${lux} lux`).toBe(`Light level: ${level}`);
+      expect(circuit.board.isHigh(lamp), `the lamp at ${lux} lux`).toBe(dark);
+    }
+  });
+
   test.runIf(DICE.boards.includes(boardId))('the dice rolls while the button is held and stops on 1 to 6', async () => {
     const circuit = await runExample(boardId, DICE);
     const face = () => digitShown(settle(circuit, 0.04).get('die') as number[]);
@@ -2801,6 +2824,9 @@ function flowchartTests(boardId: BoardId) {
     const lit = (outputs.get('display') as number[]).map((share) => share > 0.5);
     expect(lit).toEqual([false, true, true, false, false, true, true, false]);
     expect(outputs.get('buzzer')).toBe(0);
+    // At 50 lux it's dark, and the light level, 390, over 103 is 3.
+    circuit.setInput('light', 50);
+    expect(digitShown(settle().get('display') as number[])).toBe(3);
 
     circuit.setInput('button', 1);
     outputs = settle();

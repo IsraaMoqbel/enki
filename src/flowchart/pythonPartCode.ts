@@ -38,6 +38,7 @@ export interface PythonPartCode {
 
 /** Python's operators' precedence, as pythonCodegen.ts numbers it: `x == 0` and `x // 64`. */
 const COMPARISON = 4;
+const SUM = 5;
 const PRODUCT = 6;
 
 const pin = (part: CodePart) => part.pins.pin;
@@ -248,6 +249,21 @@ export const PYTHON_PART_CODE: Record<PartKind, PythonPartCode> = {
       matrix_dot: { code: MATRIX_DOT },
       matrix_clear: { code: MATRIX_CLEAR },
       matrix_start: { code: MATRIX_START },
+    },
+  },
+  lightSensor: {
+    globals: (part, { use }) => {
+      use('ADC');
+      use('Pin');
+      return [
+        `${part.name}_ao = ADC(${part.pins.ao})  # read_u16() // 64 is 0 to 1023, as Arduino's analogRead gives, less in brighter light`,
+        `${part.name}_do = Pin(${part.pins.do}, Pin.IN)  # 1 while it's dark`,
+      ];
+    },
+    actions: {},
+    readings: {
+      level: (part) => ({ code: `1023 - ${part.name}_ao.read_u16() // 64`, precedence: SUM }),
+      dark: (part) => ({ code: `${part.name}_do.value() == 1`, precedence: COMPARISON }),
     },
   },
 };

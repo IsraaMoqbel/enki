@@ -1,4 +1,4 @@
-import { isWired } from '../parts/partTypes';
+import { analogPinsOf, isWired } from '../parts/partTypes';
 import type { PartConfig } from '../parts/types';
 import { SKIP_WAIT, type PinInfo, type PinName } from '../sim/board';
 import { REPORT_BLOCK, SKIP_WAIT_AT, VARIABLES_AT } from '../sim/pico/debugPort';
@@ -597,8 +597,8 @@ export function picoProblems(chart: Flowchart, parts: readonly PartConfig[], pin
     for (const block of pwmBlocks.get(part.id) ?? []) if (!problems.has(block.id)) problems.set(block.id, problem);
   });
 
-  // Pins read as a voltage, by analogRead or a knob's position.
-  const analog = new Set(parts.filter((part) => part.kind === 'potentiometer' && used.has(part.id)).map((part) => part.pins.pin));
+  // Pins read as a voltage, by analogRead or a part, as a knob's position.
+  const analog = new Set(parts.filter((part) => used.has(part.id)).flatMap(analogPinsOf));
   for (const { block } of allBlocks(chart)) for (const pin of pinsReadBy(block, pinsByName, 'analogRead')) analog.add(pin);
   for (const { block } of allBlocks(chart)) {
     const noAdc = pinsReadBy(block, pinsByName, 'analogRead').find((pin) => !pinsByName.get(pin)?.analog);

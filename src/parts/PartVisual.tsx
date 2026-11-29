@@ -35,6 +35,7 @@ export function PartVisual({ part, output, soundOn, onInput, onTurn }: Props) {
       )}
       {part.kind === 'lcd' && <LcdVisual screen={output as LcdScreen | undefined} i2c={usesI2c(part)} />}
       {part.kind === 'ledMatrix' && <MatrixVisual dots={Array.isArray(output) ? output : undefined} modules={matrixModules(part)} />}
+      {part.kind === 'lightSensor' && <wokwi-photoresistor-sensor ledPower={output !== undefined} ledDO={output === 1} />}
     </>
   );
 }

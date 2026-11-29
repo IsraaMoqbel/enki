@@ -1,6 +1,7 @@
 import { toFiveVolts } from '../parts/basic';
 import { wiredToPins } from '../parts/lcd';
 import { matrixModules } from '../parts/ledMatrix';
+import { isDark, lightLevel } from '../parts/lightSensor';
 import type { PinInfo } from '../sim/board';
 import type { PartConfig, PartKind } from '../parts/types';
 import type { VariableType } from './model';
@@ -373,6 +374,29 @@ export const PART_CODE: Record<PartKind, PartCode> = {
       },
     ],
     readings: [],
+  },
+  lightSensor: {
+    setup: (part) => [`pinMode(${part.pins.do}, INPUT);  // ${part.name}'s DO, HIGH while it's dark`],
+    actions: [],
+    readings: [
+      {
+        id: 'level',
+        description: '0 to 1023, higher in brighter light',
+        type: 'whole',
+        // AO's voltage falls as the light rises, so the level is what analogRead gives taken from 1023.
+        code: (part) => `1023 - analogRead(${part.analogPins.ao})`,
+        precedence: 5,
+        now: (lux) => (lux === undefined ? undefined : lightLevel(lux)),
+      },
+      {
+        id: 'dark',
+        description: 'true while it’s darker than about 100 lux',
+        type: 'boolean',
+        code: (part) => `digitalRead(${part.pins.do}) == HIGH`,
+        precedence: 3,
+        now: (lux) => (lux === undefined ? undefined : isDark(lux)),
+      },
+    ],
   },
 };
 

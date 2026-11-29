@@ -8,6 +8,7 @@ import '@wokwi/elements/dist/esm/buzzer-element.js';
 import '@wokwi/elements/dist/esm/hc-sr04-element.js';
 import '@wokwi/elements/dist/esm/lcd1602-element.js';
 import '@wokwi/elements/dist/esm/led-element.js';
+import '@wokwi/elements/dist/esm/photoresistor-sensor-element.js';
 import '@wokwi/elements/dist/esm/potentiometer-element.js';
 import '@wokwi/elements/dist/esm/pushbutton-element.js';
 import '@wokwi/elements/dist/esm/servo-element.js';

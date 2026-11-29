@@ -1,7 +1,7 @@
 import type { PicBoardId } from '../../shared/compileApi';
 import { usesI2c, wiredToPins } from '../parts/lcd';
-import { isWired } from '../parts/partTypes';
-import type { PartConfig } from '../parts/types';
+import { PART_TYPES, analogPinsOf, digitalPinsOf, isWired } from '../parts/partTypes';
+import type { PartConfig, PartKind } from '../parts/types';
 import { SKIP_WAIT, type PinInfo, type PinName } from '../sim/board';
 import { TYPED, expressionsOf, generate, mapValues, textTypeReader, usedParts, usesSerial, type Dialect, type GeneratedCode } from './codegen';
 import { namesIn, parseExpression, type Expression } from './expression';
@@ -204,13 +204,18 @@ function picDialect(chart: Flowchart, parts: readonly PartConfig[], pins: readon
   };
 }
 
+/** Whether any of `kinds`, the kinds of part a block uses, reads a voltage, as a knob does. */
+function readsVoltage(kinds: ReadonlySet<string>): boolean {
+  return [...kinds].some((kind) => PART_TYPES[kind as PartKind]?.pins.some((pin) => pin.analog));
+}
+
 /** "AN0", "AN0 and AN1", "AN0, AN1 and AN3". */
 function listed(names: string[]): string {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
 /**
- * The A/D channels a flowchart reads (potentiometers and analogRead), the ADCON1 setting that makes the fewest pins
+ * The A/D channels a flowchart reads (parts' analog pins and analogRead), the ADCON1 setting that makes the fewest pins
  * analog for them, and the channels that setting makes analog.
  */
 function analogUse(chart: Flowchart, parts: readonly PartConfig[], pins: readonly PinInfo[], chip: PicBoardId) {
@@ -221,9 +226,11 @@ function analogUse(chart: Flowchart, parts: readonly PartConfig[], pins: readonl
   };
   const used = usedParts(chart, parts);
   let wanted = 0;
-  for (const part of parts) {
-    const channel = part.kind === 'potentiometer' && used.has(part.id) ? channelOf(part.pins.pin) : undefined;
-    if (channel !== undefined) wanted |= 1 << channel;
+  for (const part of parts.filter((p) => used.has(p.id))) {
+    for (const pin of analogPinsOf(part)) {
+      const channel = channelOf(pin);
+      if (channel !== undefined) wanted |= 1 << channel;
+    }
   }
   for (const expression of allExpressions(chart)) {
     for (const call of callsIn(expression)) {
@@ -293,7 +300,7 @@ export function picProblems(
     if (!timer1 && kinds.has('servo')) return `The ${name} has no Timer1, which servos need`;
     if (!timer1 && kinds.has('ultrasonic')) return `The ${name} has no Timer1, which distance readings need`;
     if (!timer1 && kinds.has('millis')) return `The ${name} has no Timer1, which millis() needs`;
-    if (!adc && (kinds.has('potentiometer') || kinds.has('analogRead'))) return `The ${name} has no A/D converter`;
+    if (!adc && (readsVoltage(kinds) || kinds.has('analogRead'))) return `The ${name} has no A/D converter`;
     if (!lcd && (kinds.has('lcd') || kinds.has('i2c'))) return `The ${name} has too little RAM for an LCD`;
     if (!i2c && kinds.has('i2c')) return `The ${name} has no I2C, which the LCD needs. Wire it to 6 pins instead.`;
     return undefined;
@@ -327,7 +334,7 @@ export function picProblems(
     if (block.type === 'writePin') digitalPins.push(block.pin);
     if (block.type === 'partAction') {
       const part = partsById.get(block.partId);
-      if (part && part.kind !== 'potentiometer') digitalPins.push(...Object.values(part.pins));
+      if (part) digitalPins.push(...digitalPinsOf(part));
       if (part && block.action === 'brightness' && part.pins.pin === 'RC1' && servo && !problems.has(block.id)) {
         problems.set(block.id, 'On the PIC, servos and brightness on RC1 both need CCP2. Move the LED to RC2.');
         continue;
@@ -343,7 +350,7 @@ export function picProblems(
       if (!parsed.ok) continue;
       for (const name of namesIn(parsed.expression).names) {
         const part = partsByName.get(name.split('.')[0]);
-        if (name.includes('.') && part && part.kind !== 'potentiometer') digitalPins.push(...Object.values(part.pins));
+        if (name.includes('.') && part) digitalPins.push(...digitalPinsOf(part));
         else if (!name.includes('.')) digitalPins.push(name);
       }
       for (const call of callsIn(parsed.expression)) {

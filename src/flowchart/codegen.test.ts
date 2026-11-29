@@ -326,6 +326,25 @@ test('a button wired to 5 V reads HIGH while pressed, with no pull-up', () => {
   expect(loopBody(toGround)[0]).toBe('if (digitalRead(7) == LOW) {');
 });
 
+// Roadmap week 77.
+test('a light sensor’s level is 1023 less what analogRead gives at AO, and it’s dark while DO is HIGH', () => {
+  const parts: PartConfig[] = [{ id: 'light', kind: 'lightSensor', name: 'light1', pins: { do: '7', ao: 'A2' }, value: 500 }];
+  const loop: Block[] = [
+    { id: 'if', type: 'if', condition: 'light1.dark', then: [{ id: 'on', type: 'writePin', pin: '13', level: 'HIGH' }], else: [] },
+    { id: 'quarter', type: 'print', text: 'light1.level / 4', newLine: true },
+    { id: 'less', type: 'print', text: '100 - light1.level', newLine: true },
+  ];
+  const { code } = generateArduino(chart(loop), parts);
+  expect(code).toContain("  pinMode(7, INPUT);  // light1's DO, HIGH while it's dark\n");
+  expect(loopBody(code)).toEqual([
+    'if (digitalRead(7) == HIGH) {',
+    '  digitalWrite(13, HIGH);',
+    '}',
+    'Serial.println((1023 - analogRead(A2)) / 4);',
+    'Serial.println(100 - (1023 - analogRead(A2)));',
+  ]);
+});
+
 test('an LCD wired to pins is Arduino’s LiquidCrystal, started with begin', () => {
   const pins = { rs: '12', e: '11', d4: '5', d5: '4', d6: '3', d7: '2' };
   const parts: PartConfig[] = [{ id: 'lcd', kind: 'lcd', name: 'screen', pins, variant: 'pins' }];

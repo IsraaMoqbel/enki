@@ -142,4 +142,13 @@ export const PIC_PART_CODE: Record<PartKind, PicPartCode> = {
     },
     readings: {},
   },
+  lightSensor: {
+    setup: (part) => [`${trisBit(part.pins.do)} = 1;  // ${part.name}'s DO is an input, HIGH while it's dark`],
+    actions: {},
+    readings: {
+      // Enki's library works the level out, as SDCC's PIC14 port gets 1023 - analog_read(…) wrong in a long.
+      level: (part) => ({ code: `light_level(${part.analogPins.ao})` }),
+      dark: (part) => ({ code: `${part.pins.do} == HIGH`, precedence: 3 }),
+    },
+  },
 };

@@ -88,6 +88,7 @@ export const potentiometer: PartType = {
       label: 'Pin',
       fits: (pin) => pin.analog,
       why: (pin) => `Pin ${pin.name} can’t measure a voltage: a knob needs an analog pin`,
+      analog: true,
     },
   ],
   value: { initial: 512, min: 0, max: 1023 },

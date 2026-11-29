@@ -16,6 +16,7 @@ declare module 'react' {
       'wokwi-buzzer': Element<{ hasSignal?: boolean }>;
       'wokwi-servo': Element<{ angle?: number }>;
       'wokwi-hc-sr04': Element<object>;
+      'wokwi-photoresistor-sensor': Element<{ ledPower?: boolean; ledDO?: boolean }>;
       'wokwi-7segment': Element<{ values?: number[]; color?: string }>;
       'wokwi-lcd1602': Element<{
         characters?: Uint8Array;
