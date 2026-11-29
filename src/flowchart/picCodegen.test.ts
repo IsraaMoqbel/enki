@@ -248,7 +248,7 @@ test('typed: Enki’s library reads the line into serial_line, and compares it w
     'if (!serial_line_is("off") && !serial_line_is("")) {',
     '  RB0 = HIGH;',
     '}',
-    'for (long i = 0; i < 2; i++) {',
+    'for (long i = 2; i > 0; i--) {',
     '  serial_print_text(serial_line);',
     '  serial_read_line();',
     '}',

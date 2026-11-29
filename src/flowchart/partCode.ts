@@ -40,7 +40,10 @@ export interface PartAction {
 export interface PartReading {
   id: string;
   description: string;
-  /** What kind of value it is, as a variable's type. */
+  /**
+   * What kind of value it is, as a variable's type. A whole reading is never below 0: the Pico's code divides it with
+   * Python's // and %, which round down, so they'd differ from C's below 0.
+   */
   type: VariableType;
   code(part: CodePart): string;
   /** How tightly the code's top operator binds (see codegen.ts), if it has one; a function call needs no parentheses. */

@@ -4,7 +4,7 @@ import type { PartConfig } from '../parts/types';
 import { serialPins, type BoardModel } from '../sim/boards';
 import { REGISTER_NAMES } from '../sim/pic/registers';
 import type { ProgramError } from '../sim/pico/traceback';
-import { TYPED, blockReadsTyped, typedNumber, usedParts, type LineOwner } from './codegen';
+import { TYPED, blockReadsTyped, typeReader, typedNumber, usedParts, type LineOwner } from './codegen';
 import { namesIn, parseExpression, type Expression } from './expression';
 import { allBlocks, type Block, type Flowchart, type Variable } from './model';
 import { PART_CODE, isQuotedText, type PartAction } from './partCode';
@@ -125,7 +125,20 @@ export function validateChart(chart: Flowchart, board: BoardModel, parts: readon
         return `${call.name}(…) takes ${count} value${takes.max === 1 ? '' : 's'}`;
       }
     }
-    return textProblem(result.expression, takesTyped);
+    return textProblem(result.expression, takesTyped) ?? remainderProblem(result.expression);
+  };
+  const typeOf = typeReader(chart, parts, pins);
+  /** % with a decimal, which C can't work out, so it's a problem on every board, the Pico's too (roadmap week 76). */
+  const remainderProblem = (e: Expression): string | undefined => {
+    if (e.kind === 'binary' && e.operator === '%' && (typeOf(e.left) === 'decimal' || typeOf(e.right) === 'decimal')) {
+      return '% is what’s left after dividing whole numbers, so both its sides must be whole numbers';
+    }
+    const inside = e.kind === 'call' ? e.args : e.kind === 'unary' ? [e.operand] : e.kind === 'binary' ? [e.left, e.right] : [];
+    for (const part of inside) {
+      const problem = remainderProblem(part);
+      if (problem) return problem;
+    }
+    return undefined;
   };
 
   const checkPartAction = (block: Extract<Block, { type: 'partAction' }>): string | undefined => {

@@ -20,8 +20,9 @@ import { PYTHON_PART_CODE, type PythonContext, type PythonHelper } from './pytho
 
 // Flowcharts as MicroPython for the Pico. The code reads like the Arduino version: Setup's blocks run once at the top
 // of main.py, and Loop's in a `while True:` under them. Each part is an object named after it, and pins are written as
-// their GPIO numbers. Numbers work as in C: whole numbers divide with //, values given to MicroPython where it takes a
-// whole number are made whole with int(), and decimals show with two places, as Arduino's print shows them.
+// their GPIO numbers. Numbers work as in C: whole numbers divide and give remainders toward 0, as C's / and % do (with
+// Python's // and % only where neither side can be below 0, as there they agree), values given to MicroPython where it
+// takes a whole number are made whole with int(), and decimals show with two places, as Arduino's print shows them.
 
 // Python's operators, higher binding tighter. Unlike C, `not` binds looser than comparisons, and comparisons all bind
 // alike and chain (a < b < c is a < b and b < c), so a comparison inside another is put in parentheses.
@@ -62,6 +63,21 @@ const MAP_RANGE: PythonHelper = {
     span = from_high - from_low
     quotient = abs(scaled) // abs(span)
     return (quotient if (scaled < 0) == (span < 0) else -quotient) + to_low`,
+};
+
+// Whole numbers divided as C divides them, where Python's // and % round down instead: -7 // 2 is -4 and -7 % 2 is 1.
+const WHOLE_DIVIDE: PythonHelper = {
+  code: `def whole_divide(a, b):
+    # a / b as the other boards work it out with whole numbers, toward 0: -7 / 2 is -3.
+    quotient = abs(a) // abs(b)
+    return quotient if (a < 0) == (b < 0) else -quotient`,
+};
+
+const WHOLE_REMAINDER: PythonHelper = {
+  code: `def whole_remainder(a, b):
+    # a % b as the other boards work it out, with a's sign: -7 % 2 is -1.
+    left = abs(a) % abs(b)
+    return left if a >= 0 else -left`,
 };
 
 // What a flowchart that reads typed declares: the line, and a function that reads it without waiting.
@@ -160,7 +176,8 @@ export const PYTHON_RESERVED = new Set([
   ...'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield'.split(' '),
   ...'print range int float bool str len enumerate min max abs machine time random math select sys LCD'.split(' '),
   ...MACHINE,
-  ...'map_range turn_servo read_distance_cm show_digit read_typed typed_number _typing _last_came _serial_in'.split(' '),
+  ...'map_range whole_divide whole_remainder turn_servo read_distance_cm show_digit read_typed typed_number'.split(' '),
+  ...'_typing _last_came _serial_in'.split(' '),
   ...'matrix_send matrix_row matrix_dot matrix_clear matrix_start'.split(' '),
   ...'mem32 struct uctypes _enki_at _enki_wait _enki_values'.split(' '),
 ]);
@@ -189,6 +206,29 @@ export function generatePython(
   const use = (name: string) => imports.add(name);
   const helpers = new Map<string, PythonHelper>();
   const context = (part: CodePart): PythonContext => ({ dimmed: dimmed.has(part.id), use });
+
+  /**
+   * Whether a whole number can't be below 0, so Python's // and % give what C's / and % do: numbers as typed, HIGH and
+   * LOW, pins, parts' readings (never below 0, PartReading.type), what's read from pins and millis(), and sums,
+   * products and quotients of those. A variable can be anything.
+   */
+  const neverNegative = (e: Expression): boolean => {
+    switch (e.kind) {
+      case 'number':
+      case 'boolean':
+        return true;
+      case 'name':
+        return !variables.has(e.name);
+      case 'call':
+        return ['analogRead', 'digitalRead', 'millis', 'abs'].includes(e.name);
+      case 'unary':
+        return e.operator === '!';
+      case 'binary':
+        return ['+', '*', '/', '%'].includes(e.operator) && neverNegative(e.left) && neverNegative(e.right);
+      default:
+        return false;
+    }
+  };
 
   const print = (e: Expression, outer: number): string => {
     const wrap = (text: string, precedence: number) => (precedence < outer ? `(${text})` : text);
@@ -245,6 +285,11 @@ export function generatePython(
       case 'binary': {
         const precedence = PRECEDENCE[e.operator];
         const decimal = typeOf(e.left) === 'decimal' || typeOf(e.right) === 'decimal';
+        if ((e.operator === '/' || e.operator === '%') && !decimal && !(neverNegative(e.left) && neverNegative(e.right))) {
+          const [name, helper] = e.operator === '/' ? ['whole_divide', WHOLE_DIVIDE] : ['whole_remainder', WHOLE_REMAINDER];
+          helpers.set(name, helper);
+          return `${name}(${print(e.left, 0)}, ${print(e.right, 0)})`;
+        }
         const operator = WORDS[e.operator] ?? (e.operator === '/' && !decimal ? '//' : e.operator);
         // Operators group left to right, so a right operand of equal precedence needs parentheses: a - (b - c). A
         // comparison needs them on both sides.
@@ -344,7 +389,7 @@ export function generatePython(
         return;
       case 'repeat': {
         const counter = counters[repeatDepth] ?? `count${repeatDepth + 1}`;
-        // C counts up to a decimal, so 2.5 times is 3.
+        // range() works the count out once, as the other boards do; they count a decimal down, so 2.5 times is 3.
         const times = parsed(block.times, (e) => {
           if (typeOf(e) !== 'decimal') return print(e, 0);
           use('math');

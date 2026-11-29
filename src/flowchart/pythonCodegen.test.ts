@@ -123,13 +123,29 @@ describe('expressions are written as Python', () => {
     expect(expression('1 < x < 3', 'boolean')).toBe('(1 < x) < 3');
   });
 
-  test('whole numbers divide with //, and decimals with /', () => {
+  // Roadmap week 76: Python's // and % round down, where C's / and % go toward 0, so below 0 they differ.
+  test('whole numbers divide and give remainders toward 0, as C does, and decimals divide with /', () => {
     const more = [{ name: 'd', type: 'decimal' as const, initial: '0.5' }];
-    expect(expression('x / 2 + 1', 'whole')).toBe('x // 2 + 1');
+    // x can be below 0.
+    expect(expression('x / 2 + 1', 'whole')).toBe('whole_divide(x, 2) + 1');
+    expect(expression('-7 % 2', 'whole')).toBe('whole_remainder(-7, 2)');
+    expect(expression('x - (x - 1) * 2 % 3')).toBe('x - whole_remainder((x - 1) * 2, 3)');
+    // Neither side can be, so // and % give what C's / and % do.
+    expect(expression('7 / 2 + millis() % 1000 + abs(x) / 2', 'whole')).toBe('7 // 2 + time.ticks_ms() % 1000 + abs(x) // 2');
     expect(expression('x / 2.0', 'decimal')).toBe('x / 2.0');
     expect(expression('d / 2', 'decimal', more)).toBe('d / 2');
-    expect(expression('x - (x - 1) * 2 % 3')).toBe('x - (x - 1) * 2 % 3');
     expect(expression('x - (x - 1)')).toBe('x - (x - 1)');
+  });
+
+  test('the functions that divide as C does come with the code, once', () => {
+    const variables = [{ name: 'x', type: 'whole' as const, initial: '-7' }];
+    const blocks: Block[] = [
+      { id: 'half', type: 'setVariable', variable: 'x', value: 'x / 2' },
+      { id: 'left', type: 'setVariable', variable: 'x', value: 'x % 2 + x / 3' },
+    ];
+    const { code } = python(chart(blocks, { variables }));
+    expect(code.match(/^def whole_divide\(a, b\):$/gm)).toHaveLength(1);
+    expect(code.match(/^def whole_remainder\(a, b\):$/gm)).toHaveLength(1);
   });
 
   test('pins are numbers, HIGH and LOW are 1 and 0, and a leading 0 is octal, as in C', () => {
@@ -175,7 +191,7 @@ test('values MicroPython takes as whole numbers are made whole, and decimals and
   );
   expect(loopBody(code)).toEqual([
     'time.sleep_ms(int(level * 100))',
-    // C counts up to a decimal, so 1.5 times is 2.
+    // The other boards count a decimal down, so 1.5 times is 2.
     'for i in range(math.ceil(level)):',
     '    pass',
     'screen.set_cursor(int(level), 1)',

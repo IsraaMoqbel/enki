@@ -165,6 +165,8 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
   const partsByName = new Map([...partsById.values()].map((part) => [part.name, part]));
   const variableNames = new Set(chart.variables.map((variable) => variable.name));
   const counters = COUNTER_NAMES.filter((name) => !variableNames.has(name));
+  // A pin's name is a whole number, as are names that aren't a variable's or a part's, so the pins aren't needed.
+  const typeOfText = textTypeReader(chart, parts, []);
   const usedIds = usedParts(chart, parts);
   const used = [...partsById.values()].filter((part) => usedIds.has(part.id));
 
@@ -269,8 +271,12 @@ export function generate(chart: Flowchart, parts: readonly PartConfig[], dialect
         }
         return write(depth, '}');
       case 'repeat': {
+        // The count is worked out once, as the loop starts, and counted down, as on every board (the Pico's range()
+        // works it out once too), so a count changed inside the loop, or random(…), doesn't change how many times it
+        // runs. A decimal count counts down in decimals, so 2.5 times is 3.
         const counter = counters[repeatDepth] ?? `count${repeatDepth + 1}`;
-        const header = `for (long ${counter} = 0; ${loopReport}${counter} < ${expression(block.times)}; ${counter}++)`;
+        const type = dialect.types[typeOfText(block.times) === 'decimal' ? 'decimal' : 'whole'];
+        const header = `for (${type} ${counter} = ${expression(block.times)}; ${loopReport}${counter} > 0; ${counter}--)`;
         return writeBody(header, block.body, depth, repeatDepth + 1);
       }
       case 'while':

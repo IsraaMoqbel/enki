@@ -41,6 +41,26 @@ test('a correct flowchart has no problems', () => {
   expect([...problems.blocks.values(), ...problems.variables.values()]).toEqual([]);
 });
 
+// Roadmap week 76: C can't take a decimal's remainder, so the Pico doesn't either, and a flowchart works on every board.
+test('% takes whole numbers only, on every board', () => {
+  const variables: Flowchart['variables'] = [
+    { name: 'count', type: 'whole', initial: '0' },
+    { name: 'level', type: 'decimal', initial: '0.5' },
+  ];
+  const loop: Block[] = [
+    { id: 'whole', type: 'setVariable', variable: 'count', value: 'count % 2 + -7 % 3' },
+    { id: 'decimal', type: 'setVariable', variable: 'count', value: 'count + level % 2' },
+    { id: 'point', type: 'delay', milliseconds: '1000 + 7 % 2.0' },
+  ];
+  const problem = '% is what’s left after dividing whole numbers, so both its sides must be whole numbers';
+  for (const id of ['uno', 'pic16f877a', 'pico'] as const) {
+    expect([...validateChart({ variables, setup: [], loop }, BOARDS[id]).blocks], id).toEqual([
+      ['decimal', problem],
+      ['point', problem],
+    ]);
+  }
+});
+
 test('points at the block with the problem, inside branches too', () => {
   const chart: Flowchart = {
     variables: [],

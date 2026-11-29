@@ -78,9 +78,9 @@ test('variables, If with Else, Repeat and While', () => {
     '} else {',
     '  count = count + 1;',
     '}',
-    // "i" is taken by a variable, so the counters are j and k.
-    'for (long j = 0; j < 3; j++) {',
-    '  for (long k = 0; k < count; k++) {',
+    // "i" is taken by a variable, so the counters are j and k. Each counts down from its count, worked out once.
+    'for (long j = 3; j > 0; j--) {',
+    '  for (long k = count; k > 0; k--) {',
     '    delay(10);',
     '  }',
     '}',
@@ -90,6 +90,21 @@ test('variables, If with Else, Repeat and While', () => {
   const codeLines = code.split('\n');
   expect(codeLines[lines.get('add')! - 1].trim()).toBe('count = count + 1;');
   expect(codeLines[lines.get('w')! - 1].trim()).toBe('delay(10);');
+});
+
+// Roadmap week 76: as on the Pico, whose range() works its count out once.
+test('a Repeat works its count out once, as it starts, and counts a decimal one down in decimals', () => {
+  const variables: Flowchart['variables'] = [{ name: 'level', type: 'decimal', initial: '1.5' }];
+  const repeat = (id: string, times: string): Block => ({ id, type: 'repeat', times, body: [] });
+  const repeats = chart([repeat('dice', 'random(1, 7)'), repeat('half', 'level')], { variables });
+  const pic = generatePic(repeats, [], { pins: BOARDS.pic16f877a.pins, chip: 'pic16f877a' });
+  for (const { code } of [generateArduino(repeats, []), pic]) {
+    expect(code.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('for ('))).toEqual([
+      'for (long i = random(1, 7); i > 0; i--) {',
+      // 1.5 times is 2, as with 1.5 and then 0.5.
+      'for (float i = level; i > 0; i--) {',
+    ]);
+  }
 });
 
 describe('expressions', () => {
@@ -196,7 +211,7 @@ test('debug mode reports every block before it runs, and every loop check', () =
   expect(loopBody(code)).toEqual([
     'enkiAt(1);',
     'count = count + 1;',
-    'for (long i = 0; enkiAt(2), i < 2; i++) {',
+    'for (long i = 2; enkiAt(2), i > 0; i--) {',
     '  enkiAt(3);',
     '  enkiWait(10);',
     '}',

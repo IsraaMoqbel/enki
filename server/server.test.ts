@@ -2383,6 +2383,39 @@ function flowchartTests(boardId: BoardId) {
     expect(text().split('\r\n').slice(0, 4)).toEqual(['Counting', 'count 0, half 0.00', 'count 1, half 0.50', 'count 2, half 1.00']);
   });
 
+  // Roadmap week 76: whole numbers divide and give remainders toward 0, as C's / and % do, and a Repeat works its count
+  // out once, as it starts, on every board.
+  test.runIf(BOARDS[boardId].serial)('-7 / 2, -7 % 2, and a Repeat that changes its own count work out the same', async () => {
+    const chart: Flowchart = {
+      variables: [
+        { name: 'number', type: 'whole', initial: '-7' },
+        { name: 'times', type: 'whole', initial: '3' },
+        { name: 'turns', type: 'whole', initial: '0' },
+      ],
+      setup: [
+        print('half', 'number / 2', true),
+        print('left', 'number % 2', true),
+        print('both', 'number / -2', true),
+        print('positive', '-number % -2', true),
+        {
+          id: 'count',
+          type: 'repeat',
+          times: 'times',
+          body: [
+            { id: 'fewer', type: 'setVariable', variable: 'times', value: 'times - 1' },
+            { id: 'turn', type: 'setVariable', variable: 'turns', value: 'turns + 1' },
+          ],
+        },
+        print('turns', 'turns', true),
+      ],
+      loop: [],
+    };
+    const board = BOARDS[boardId].create(await compileFlowchart(boardId, chart, []));
+    const text = serialText(board);
+    board.run(0.3);
+    expect(text().split('\r\n')).toEqual(['-3', '-1', '3', '1', '3', '']);
+  });
+
   // Roadmap week 26. Lines come while the flowchart waits, as they would on a real board.
   test.runIf(BOARDS[boardId].serial)('a flowchart turns an LED on when you type “on”, whatever the line ending', async () => {
     // The ATtiny85 has no pin 13, and its first free pin, PB0, is Serial's TX.
